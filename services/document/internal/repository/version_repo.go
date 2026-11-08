@@ -28,6 +28,34 @@ func (r *versionRepo) Create(ctx context.Context, tx pgx.Tx, v *model.Version) e
 	return mapPgError(err)
 }
 
+// MarkSignedCopy records that version id is a signed copy of source.
+func MarkSignedCopy(ctx context.Context, tx pgx.Tx, tenantID, id, source uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE document_versions SET signed_from_version_id = $3
+		 WHERE tenant_id = $1 AND id = $2`, tenantID, id, source)
+	return mapPgError(err)
+}
+
+// IsSignedCopyOf reports whether version id is a signed copy of bytes with this
+// checksum, through any number of seals. UNION ends the walk even on a loop.
+func IsSignedCopyOf(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, sha256Hash string) (bool, error) {
+	var found bool
+	err := tx.QueryRow(ctx, `
+		WITH RECURSIVE sources AS (
+			SELECT signed_from_version_id AS id
+			  FROM document_versions WHERE tenant_id = $1 AND id = $2
+			UNION
+			SELECT v.signed_from_version_id
+			  FROM document_versions v JOIN sources s ON v.id = s.id
+			 WHERE v.tenant_id = $1
+		)
+		SELECT EXISTS (
+			SELECT 1 FROM document_versions v JOIN sources s ON v.id = s.id
+			 WHERE v.tenant_id = $1 AND lower(v.sha256_hash) = lower($3)
+		)`, tenantID, id, sha256Hash).Scan(&found)
+	return found, mapPgError(err)
+}
+
 func (r *versionRepo) GetByID(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (*model.Version, error) {
 	row := tx.QueryRow(ctx, `
 		SELECT id, tenant_id, document_id, version_number, content_blob_id,

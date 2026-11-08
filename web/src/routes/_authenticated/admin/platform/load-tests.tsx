@@ -5,10 +5,12 @@
 // docs/load-tests/<date>/summary.md and emits typed records). No
 // backend endpoint — the repo IS the report database.
 import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { createFileRoute } from '@tanstack/react-router'
 import { Activity, AlertCircle, CheckCircle2, Clock, FileText, XCircle } from 'lucide-react'
 import { REPORTS, type LoadTestReport, type Verdict } from '@/generated/load-test-reports'
 import { PageHeader } from '@/components/shared/PageHeader'
+import { routeLabelKey } from '@/lib/routeMeta'
 import { DirectionalIcon } from '@/components/shared/DirectionalIcon'
 import { requirePlatformBuild } from '@/lib/platformBuild'
 
@@ -18,12 +20,13 @@ export const Route = createFileRoute('/_authenticated/admin/platform/load-tests'
 })
 
 function LoadTestsPage() {
+  const { t } = useTranslation('common')
   const [selected, setSelected] = useState<LoadTestReport | null>(REPORTS[0] ?? null)
 
   return (
     <div className="mx-auto max-w-7xl p-6">
       <PageHeader
-        title="Load test history"
+        title={t(routeLabelKey('/admin/platform/load-tests'))}
         description="Release sign-off runs. Each entry is a campaign with full ramp/hold/burst/cool protocol against 100 tenants × 1M docs. Add a new run by following docs/load-tests/RUNBOOK.md — the index here regenerates at build time."
       />
 

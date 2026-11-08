@@ -34,16 +34,16 @@ func (v *Verifier) Validate(ctx context.Context, pdf []byte) (*Report, error) {
 	ctx, cancel := context.WithTimeout(ctx, validateTimeout)
 	defer cancel()
 	now := nowOr(v.opts.Now)
-	rep := &Report{ParsedAt: now, TamperEvident: true}
+	rep := &Report{ParsedAt: now, TamperEvident: true, Signatures: []SignatureInfo{}}
 	doc, err := parsePDF(pdf)
 	if err != nil {
-		// Encrypted / object-stream errors are surfaced as report
+		// Encrypted / not-a-PDF errors are surfaced as report
 		// errors AND as a returned error so callers can branch.
 		switch {
+		case errors.Is(err, ErrNotPDF):
+			rep.Errors = append(rep.Errors, "not_a_pdf")
 		case errors.Is(err, ErrUnsupportedEncrypted):
 			rep.Errors = append(rep.Errors, "unsupported_encrypted")
-		case errors.Is(err, ErrUnsupportedObjStream):
-			rep.Errors = append(rep.Errors, "unsupported_object_stream")
 		default:
 			rep.Errors = append(rep.Errors, "parse_error")
 		}
@@ -91,6 +91,12 @@ func (v *Verifier) validateOne(ctx context.Context, doc *parsedDoc, sig signatur
 		FieldName: sig.FieldName, Reason: sig.Reason, Location: sig.Location,
 		SignerName: sig.Name, TamperEvident: true, Level: LevelBB,
 	}
+	if sig.Unreadable != nil {
+		info.TamperEvident = false
+		info.CertStatus = StatusUnknown
+		info.Errors = append(info.Errors, "signature_unreadable: "+sig.Unreadable.Error())
+		return info
+	}
 
 	signed, err := signedBytes(doc.Bytes, sig.ByteRange)
 	if err != nil {
@@ -114,8 +120,17 @@ func (v *Verifier) validateOne(ctx context.Context, doc *parsedDoc, sig signatur
 
 	signerCert, chain, err := verifyCMS(sig.Contents, signed)
 	if err != nil {
-		info.Errors = append(info.Errors, "cms_invalid: "+err.Error())
 		info.CertStatus = StatusUnknown
+		switch {
+		case errors.Is(err, errDigestMismatch):
+			info.TamperEvident = false
+			info.Errors = append(info.Errors, "digest_mismatch")
+		case errors.Is(err, errCMSUnsupported):
+			info.Errors = append(info.Errors, "cms_unsupported: "+err.Error())
+		default:
+			info.TamperEvident = false
+			info.Errors = append(info.Errors, "cms_invalid: "+err.Error())
+		}
 		return info
 	}
 	if signerCert != nil {
@@ -472,6 +487,11 @@ func (e *Embedder) Embed(ctx context.Context, pdf []byte, opts EmbedOptions) ([]
 	}
 	if len(doc.Signatures) == 0 {
 		return nil, ErrNoSignatures
+	}
+	// embedDSS appends a classic xref table, which cannot chain from a
+	// cross-reference stream.
+	if doc.HasObjStm || len(doc.revisions(ctx).xrefStrm) > 0 {
+		return nil, ErrUnsupportedObjStream
 	}
 
 	// Build LTV material per signature: chain certs + OCSP + CRL.

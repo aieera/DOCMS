@@ -295,6 +295,7 @@ def test_stream_ask_with_no_chunks_shows_no_citations():
             tenant_id="t1", user_id="u1", user_groups=[],
             question="q", scope="document", scope_id=DOC_A,
         ))
+    events = [e for e in events if e[0] != "status"]  # progress: test_rag_stream_progress
     assert all(not p.get("citations") for t, p in events if t in ("citations", "done"))
     assert "couldn't find" in events[1][1]["text"].lower()
 

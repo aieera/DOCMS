@@ -66,6 +66,9 @@ type PutSignedBlobInput struct {
 	// (ensureUploadPermission needs exactly one of doc/folder/workspace).
 	// For a new version of an existing document this is that document.
 	DocumentID string
+	// SourceVersionID is the version these bytes are a signed copy of. The
+	// document service keeps an approval only when that is still the head.
+	SourceVersionID string
 }
 
 // PutSignedBlobResult is returned by the storage round-trip.
@@ -82,6 +85,8 @@ type CreateVersionFromBlobInput struct {
 	DocumentID    string
 	ContentBlobID string
 	ChangeSummary string
+	// SignedFromVersionID: see PutSignedBlobInput.SourceVersionID.
+	SignedFromVersionID string
 }
 
 // ingestPipeline is what the QES + esign post-completion paths
@@ -125,7 +130,8 @@ func (p *ingestPipeline) PutAndCreateVersion(ctx context.Context, in PutSignedBl
 	versionID, err := p.client.CreateVersionFromBlob(ctx, CreateVersionFromBlobInput{
 		TenantID: in.TenantID, UserID: userID,
 		DocumentID: documentID, ContentBlobID: put.ContentBlobID,
-		ChangeSummary: changeSummary,
+		ChangeSummary:       changeSummary,
+		SignedFromVersionID: in.SourceVersionID,
 	})
 	if err != nil {
 		return "", "", fmt.Errorf("create version: %w", err)

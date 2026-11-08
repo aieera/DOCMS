@@ -32,6 +32,13 @@ import { readErrorMessage } from '@/api/client'
 import type { User } from '@/types/api'
 import { formatRelativeTime } from '@/lib/formatters'
 
+// The status pill's words, `common` keys. A status the client does not know shows as it comes.
+const STATUS_LABEL: Record<string, string> = {
+  active: 'identity.users.status_active',
+  suspended: 'identity.users.status_suspended',
+  deactivated: 'identity.users.status_deactivated',
+}
+
 const ROLE_OPTIONS = [
   { value: 'owner',              label: 'Owner — full tenant control' },
   { value: 'admin',              label: 'Admin — manage users + settings' },
@@ -156,9 +163,12 @@ export function UserTable({ users, isLoading }: { users: User[]; isLoading?: boo
                 // label; the red border/tint still reads as a warning.
                 ? 'border-destructive/40 bg-destructive/10 text-foreground'
                 : 'border-border bg-muted text-muted-foreground'
-        const label = neverLoggedIn ? 'Never logged in' : s
+        const label = neverLoggedIn
+          ? t('identity.users.status_never_signed_in')
+          : STATUS_LABEL[s] ? t(STATUS_LABEL[s]) : s
+        // No `capitalize`: the words come from the catalogue in sentence case ("Never signed in").
         return (
-          <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium capitalize ${cls}`}>
+          <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${cls}`}>
             {label}
           </span>
         )
@@ -175,10 +185,10 @@ export function UserTable({ users, isLoading }: { users: User[]; isLoading?: boo
     },
     {
       accessorKey: 'last_login_at',
-      header: t('identity.users.col_last_login'),
+      header: t('identity.users.col_last_sign_in'),
       cell: ({ row }) => (
         <span className="text-sm text-muted-foreground">
-          {row.original.last_login_at ? formatRelativeTime(row.original.last_login_at) : 'Never'}
+          {row.original.last_login_at ? formatRelativeTime(row.original.last_login_at) : t('identity.users.never')}
         </span>
       ),
     },

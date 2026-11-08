@@ -19,9 +19,9 @@
 //                                               components/layout/app-topbar
 //                  ['notif-recent']             routes/_authenticated/index
 //                                               ("Recent activity")
-//   trash          ['my-trash']                 components/trash
-//                  ['admin-trash']              routes/_authenticated/trash
-//                  ['admin-trash-folders']      routes/_authenticated/trash
+//   trash          ['my-trash']                 hooks/useTrash (both views)
+//                  ['admin-trash']              components/trash/AdminTrash
+//                  ['admin-trash-folders']      components/trash/AdminTrash
 //   documents      ['documents', …]             hooks/useDocuments
 //                  ['folders', wsId, …]         hooks/useFolders (card counts)
 //                  ['workspace', wsId]          workspace summary
@@ -67,21 +67,23 @@ export function invalidateTrash(qc: QueryClient): Promise<void> {
 
 /** Document lists plus the per-folder / per-workspace counts rendered
  *  beside them. Bare ['documents'] on purpose — it is the only prefix
- *  that also reaches ['documents','infinite',…]. */
+ *  that also reaches ['documents','infinite',…]. Bare ['folder'] too: a
+ *  document write changes the document_count on any folder's detail
+ *  (the explorer's total for the open folder), and a delete or move
+ *  carries no folder id to scope by. The explorer's ancestors chain is
+ *  ['folder-ancestors', id, parentId], deliberately outside that prefix: a document
+ *  write does not change who a folder's parents are. */
 export function invalidateDocuments(
   qc: QueryClient,
   scope: { workspaceId?: string; folderId?: string } = {},
 ): Promise<void> {
-  const work = [qc.invalidateQueries({ queryKey: ['documents'] })]
+  const work = [qc.invalidateQueries({ queryKey: ['documents'] }), qc.invalidateQueries({ queryKey: ['folder'] })]
   if (scope.workspaceId) {
     // Folder cards carry document_count / child_folder_count, and the
     // workspace summary carries the rollup — both go stale on any
     // document write.
     work.push(qc.invalidateQueries({ queryKey: ['folders', scope.workspaceId] }))
     work.push(qc.invalidateQueries({ queryKey: ['workspace', scope.workspaceId] }))
-  }
-  if (scope.folderId) {
-    work.push(qc.invalidateQueries({ queryKey: ['folder', scope.folderId] }))
   }
   return Promise.all(work).then(() => undefined)
 }

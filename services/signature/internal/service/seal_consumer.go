@@ -9,6 +9,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/aieera/sedoc/pkg/auth"
@@ -103,6 +104,14 @@ func (c *SealConsumer) handle(msg *nats.Msg) {
 	// redelivery — alreadySealed=true means the workflow (or a prior delivery)
 	// won the claim, so this is an idempotent no-op.
 	res, alreadySealed, err := c.svc.SealCeremonyForRequest(ctx, env.TenantID, data.DocumentID, data.VersionID, data.InitiatedBy, data.RequestID)
+	if errors.Is(err, ErrNotSealable) {
+		// Not a failure: the ceremony is recorded, and a non-PDF has no seal
+		// to apply. Redelivering would only ask the same question again.
+		c.log.Info().Str("document_id", data.DocumentID).Str("request_id", data.RequestID).
+			Msg("seal consumer: not a PDF; ceremony recorded without a PAdES seal")
+		_ = msg.Ack()
+		return
+	}
 	if err != nil {
 		// Back the retry off instead of Nak'ing bare. A bare Nak redelivers
 		// immediately, so a failure that cannot resolve itself (this one was

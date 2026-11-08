@@ -46,8 +46,12 @@ interface Props {
 export function ManageFolderAccessDialog({ open, onOpenChange, folder }: Props) {
   const { t } = useTranslation('folders')
   const grants = useFolderGrants(open ? folder.id : null)
-  const addGrant = useAddFolderGrant()
-  const removeGrant = useRemoveFolderGrant()
+  // A refused grant or revoke is worded here (the server's reason, else the dialog's own sentence).
+  // The handler is the hooks', not `mutate`'s: react-query runs both, so a per-call one would raise a
+  // second toast beside each hook's default.
+  const reportFailure = (e: unknown) => toast.error(readErrorMessage(e) ?? t('toasts.error'))
+  const addGrant = useAddFolderGrant({ onError: reportFailure })
+  const removeGrant = useRemoveFolderGrant({ onError: reportFailure })
 
   const [tab, setTab] = useState<'user' | 'group'>('user')
   const [query, setQuery] = useState('')
@@ -121,20 +125,14 @@ export function ManageFolderAccessDialog({ open, onOpenChange, folder }: Props) 
   const handleAdd = (granteeType: 'user' | 'group', granteeId: string) => {
     addGrant.mutate(
       { folderId: folder.id, granteeType, granteeId },
-      {
-        onSuccess: () => toast.success(t('toasts.grant_added')),
-        onError: (e: unknown) => toast.error(readErrorMessage(e) ?? t('toasts.error')),
-      },
+      { onSuccess: () => toast.success(t('toasts.grant_added')) },
     )
   }
 
   const handleRemove = (granteeType: 'user' | 'group', granteeId: string) => {
     removeGrant.mutate(
       { folderId: folder.id, granteeType, granteeId },
-      {
-        onSuccess: () => toast.success(t('toasts.grant_removed')),
-        onError: (e: unknown) => toast.error(readErrorMessage(e) ?? t('toasts.error')),
-      },
+      { onSuccess: () => toast.success(t('toasts.grant_removed')) },
     )
   }
 

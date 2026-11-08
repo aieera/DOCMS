@@ -1,6 +1,9 @@
+import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Trash2 } from 'lucide-react'
 
+import { listUserDirectory } from '@/api/auth'
+import { AssigneePicker } from '@/components/tasks/AssigneePicker'
 import { Input } from '@/components/ui/shadcn/input'
 import { Button } from '@/components/ui/shadcn/button'
 import { Badge } from '@/components/ui/shadcn/badge'
@@ -28,6 +31,13 @@ interface Props {
 // branch referencing it elsewhere in the chain.
 export function StepConfigPanel({ step, onChange, onRemove, issues }: Props) {
   const { t } = useTranslation('workflows')
+  // Names a stored approver whatever the picker is searching for. The picker's own
+  // empty-search query: one cached request.
+  const people = useQuery({
+    queryKey: ['mention-search', ''],
+    queryFn: () => listUserDirectory(''),
+    staleTime: 60_000,
+  })
   return (
     <div className="space-y-3 text-sm" data-testid="step-config-panel">
       <div className="flex items-center justify-between">
@@ -52,43 +62,13 @@ export function StepConfigPanel({ step, onChange, onRemove, issues }: Props) {
       </Field>
 
       {(step.type === 'approval' || step.type === 'signature') && (
-        <>
-          <Field label={t('editor.fields.assignee_type')}>
-            <Select
-              value={step.assignee?.type ?? 'user'}
-              onValueChange={(v) =>
-                onChange({
-                  assignee: {
-                    type: v as ADR0073Step['assignee'] extends infer A ? A extends { type: infer T } ? T : never : never,
-                    value: step.assignee?.value ?? '',
-                  } as ADR0073Step['assignee'],
-                })
-              }
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="user">{t('editor.fields.assignee_user')}</SelectItem>
-                <SelectItem value="group">{t('editor.fields.assignee_group')}</SelectItem>
-                <SelectItem value="dynamic">{t('editor.fields.assignee_dynamic')}</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field
-            label={t('editor.fields.assignee_value')}
-            help={t('editor.fields.assignee_value_help')}
-          >
-            <Input
-              value={step.assignee?.value ?? ''}
-              onChange={(e) =>
-                onChange({
-                  assignee: { type: step.assignee?.type ?? 'user', value: e.target.value },
-                })
-              }
-            />
-          </Field>
-        </>
+        // One approver, a person: picking another replaces the first.
+        <AssigneePicker
+          label={t('editor.fields.assignee_value')}
+          value={step.assignee_id ? [step.assignee_id] : []}
+          onChange={(ids) => onChange({ assignee_id: ids[ids.length - 1] })}
+          known={people.data ?? []}
+        />
       )}
 
       {step.type === 'parallel' && (
@@ -109,22 +89,12 @@ export function StepConfigPanel({ step, onChange, onRemove, issues }: Props) {
               </SelectContent>
             </Select>
           </Field>
-          <Field
+          <AssigneePicker
             label={t('editor.fields.approvers')}
-            help={t('editor.fields.approvers_help')}
-          >
-            <Input
-              value={(step.approvers ?? []).join(',')}
-              onChange={(e) =>
-                onChange({
-                  approvers: e.target.value
-                    .split(',')
-                    .map((s) => s.trim())
-                    .filter(Boolean),
-                })
-              }
-            />
-          </Field>
+            value={step.approvers ?? []}
+            onChange={(approvers) => onChange({ approvers })}
+            known={people.data ?? []}
+          />
         </>
       )}
 
@@ -230,7 +200,7 @@ export function StepConfigPanel({ step, onChange, onRemove, issues }: Props) {
           {issues.map((i, k) => (
             <li key={k} className="flex items-start gap-1.5">
               <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-              <span>{i.message}</span>
+              <span>{t(`editor.issues.${i.code}`, i.values)}</span>
             </li>
           ))}
         </ul>

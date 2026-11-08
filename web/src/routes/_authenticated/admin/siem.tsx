@@ -60,6 +60,7 @@ export function SIEMPage() {
   return (
     <div>
       <PageHeader
+        variant="section"
         title={t('adm.siem.title')}
         description={t('adm.siem.description')}
       />

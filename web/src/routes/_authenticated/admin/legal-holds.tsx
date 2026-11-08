@@ -48,6 +48,7 @@ export function LegalHoldsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         noMargin
         title={t('adm.hold.title')}
         description={t('adm.hold.description')}

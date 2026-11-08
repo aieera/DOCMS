@@ -1,17 +1,24 @@
 import { useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { useShallow } from 'zustand/react/shallow'
 import { useUploadStore } from '@/store/uploadStore'
 import { initiateUpload, uploadToPresigned, completeUpload } from '@/api/upload'
-import { createDocument, createVersion, deleteDocument, findDuplicateDocuments } from '@/api/documents'
+import { findNameConflict, type NameConflict } from './uploadConflicts'
+import { createDocument, createVersion, deleteDocument, findDuplicateDocuments, getDocument } from '@/api/documents'
 import { getFolders, createFolder } from '@/api/workspaces'
 import { findRootFolder } from '@/lib/rootFolder'
 import { sendFilingFeedback } from '@/api/predictiveFiling'
 import { sha256HexOfFile } from '@/lib/hash'
 import { randomId } from '@/lib/id'
+import { shortFileName } from '@/lib/uploadNames'
 import { invalidateDocuments, invalidateNotifications } from './queryInvalidation'
 import type { FilingDecision } from '@/components/documents/FilingSuggestionPanel'
 import { toast } from 'sonner'
+import i18n from '@/i18n'
+import { isolate } from '@/lib/bidi'
+import { formatNumber } from '@/lib/formatters'
 import { readErrorMessage } from '@/api/client'
+import type { Document } from '@/types/api'
 
 // Mirrors services/storage/internal/scanner/mimecheck.go ExecutableMIMEBlocklist
 const BLOCKED_MIME_TYPES = new Set([
@@ -34,22 +41,26 @@ const BLOCKED_EXTENSIONS = new Set([
   '.pif', '.msi', '.dll', '.sys', '.vbs', '.js', '.jar', '.app',
 ])
 
+// The upload flow reports every failure itself ("<file> — <reason>"), so the client's generic
+// per-request toast stays off for the calls it makes after initiate (SD-08).
+const QUIET = { suppressErrorToast: true }
+
 // Default ceiling from services/storage/internal/service/service.go (5 GiB)
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024 * 1024
 
 export function preflightFile(file: File): string | null {
   if (file.size > MAX_UPLOAD_BYTES) {
-    const gb = (file.size / (1024 ** 3)).toFixed(1)
-    return `File size (${gb} GB) exceeds the 5 GiB upload limit`
+    const gb = formatNumber(file.size / (1024 ** 3), { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+    return i18n.t('upload.err_size', { gb })
   }
   if (file.type && BLOCKED_MIME_TYPES.has(file.type)) {
-    return 'Executable file types are not permitted'
+    return i18n.t('upload.err_type')
   }
   const dotIdx = file.name.lastIndexOf('.')
   if (dotIdx >= 0) {
     const ext = file.name.slice(dotIdx).toLowerCase()
     if (BLOCKED_EXTENSIONS.has(ext)) {
-      return `File extension "${ext}" is not permitted`
+      return i18n.t('upload.err_ext', { ext: isolate(ext) })
     }
   }
   // SD-06: the server refuses zero-byte uploads anyway (size_bytes must
@@ -57,7 +68,7 @@ export function preflightFile(file: File): string | null {
   // instead of a gRPC code, and no document row to roll back. Checked
   // last so a blocked type is reported as blocked, not merely empty.
   if (file.size === 0) {
-    return 'This file is empty — pick a file with content.'
+    return i18n.t('upload.err_empty')
   }
   return null
 }
@@ -77,7 +88,18 @@ export function preflightFile(file: File): string | null {
 // tags empty. The UI can grow a "rename / metadata" pre-upload dialog
 // later.
 export function useUpload(workspaceId?: string, folderId?: string) {
-  const { addUpload, updateProgress, setStatus, removeUpload, requestDuplicateDecision } = useUploadStore()
+  // Only the actions: they never change, so a progress tick (a new `uploads` map) does not re-render
+  // the component that uploads. Asking the store for everything would re-render it on every tick.
+  const { addUpload, updateProgress, setStatus, requestDuplicateDecision, requestNameConflictDecision } =
+    useUploadStore(
+      useShallow((s) => ({
+        addUpload: s.addUpload,
+        updateProgress: s.updateProgress,
+        setStatus: s.setStatus,
+        requestDuplicateDecision: s.requestDuplicateDecision,
+        requestNameConflictDecision: s.requestNameConflictDecision,
+      })),
+    )
   const qc = useQueryClient()
 
   // Everything a completed upload makes stale, in one place.
@@ -98,6 +120,41 @@ export function useUpload(workspaceId?: string, folderId?: string) {
     await invalidateNotifications(qc)
   }, [qc, workspaceId, folderId])
 
+  // The part of every upload that touches only the bytes, shared by uploadFiles and uploadVersion:
+  // initiate (server-side content validation), PUT to the presigned URL, complete (scan + persist
+  // the blob). Returns the blob id; throws, with nothing created, when any step refuses. `sha256`
+  // is computed by the caller (uploadFiles needs it earlier, for the duplicate prompt): initiate
+  // gets it, and complete uses it to verify the stored bytes.
+  const storeBlob = useCallback(async (
+    file: File,
+    target: { workspaceId: string; folderId?: string },
+    rowId: string,
+    sha256: string | null,
+  ): Promise<string> => {
+    // This runs BEFORE any document row exists (SD-06): initiate carries the server-side content
+    // validation (size > 0, policy check), so a refused upload fails here with nothing created.
+    const session = await initiateUpload({
+      filename: file.name,
+      mime_type: file.type || 'application/octet-stream',
+      size_bytes: file.size,
+      ...(sha256 ? { sha256_hash: sha256 } : {}),
+      workspace_id: target.workspaceId,
+      folder_id: target.folderId,
+    })
+    // PUT the bytes. Always — storage never hands back an existing blob at initiate (DEC-12), so
+    // there is no skip-the-PUT dedup path.
+    setStatus(rowId, 'uploading')
+    await uploadToPresigned(session.presigned_put_url, file, (pct) => updateProgress(rowId, pct))
+    // Complete the upload (scan + persist blob). The client hash lets the server verify that the
+    // uploaded bytes match.
+    const completion = await completeUpload(session.upload_id, sha256 ?? undefined)
+    const blobID = (completion as { content_blob_id?: string } | null)?.content_blob_id
+    if (!blobID) {
+      throw new Error(i18n.t('errors.upload_not_stored', { ns: 'common' }))
+    }
+    return blobID
+  }, [updateProgress, setStatus])
+
   // ADR 0102 — optional per-file filing decisions from
   // UploadReviewDialog. Same length & index as `files` when supplied;
   // a null entry means "no prediction available for this file, use
@@ -116,7 +173,7 @@ export function useUpload(workspaceId?: string, folderId?: string) {
     onComplete?: (file: File, docId: string) => void,
   ) => {
     if (!workspaceId) {
-      toast.error('Pick a workspace before uploading')
+      toast.error(i18n.t('upload.pick_workspace'))
       return
     }
     // Resolve target folder once for the batch. The CreateDocument
@@ -153,11 +210,13 @@ export function useUpload(workspaceId?: string, folderId?: string) {
       }
     }
     if (!resolvedFolderId) {
-      toast.error('No folder available in this workspace — create one first or contact an admin.')
+      toast.error(i18n.t('upload.no_folder'))
       return
     }
     for (let i = 0; i < files.length; i++) {
       const file = files[i]
+      // The file as a toast names it. The whole name stays on its row in the upload panel.
+      const label = isolate(shortFileName(file.name))
 
       // Reject files that violate backend upload limits before touching the server.
       const preflightError = preflightFile(file)
@@ -165,7 +224,7 @@ export function useUpload(workspaceId?: string, folderId?: string) {
         const failId = randomId()
         addUpload({ id: failId, file, progress: 0, status: 'pending' })
         setStatus(failId, 'failed', preflightError)
-        toast.error(`${file.name} — ${preflightError}`)
+        toast.error(i18n.t('upload.file_failed', { file: label, reason: preflightError }))
         continue
       }
 
@@ -199,72 +258,99 @@ export function useUpload(workspaceId?: string, folderId?: string) {
         // or insecure contexts — those fall back to the no-hash path.
         const sha256 = await sha256HexOfFile(file)
 
-        // Step 0b: warn on an exact-content duplicate before creating a
-        // document row. If the user skips, drop the upload entirely so
-        // no redundant document is created. Best-effort: a failed lookup
-        // must not block uploads, so we swallow its error and proceed.
-        if (sha256) {
+        // Step 0b: look for a collision before anything is stored or created, and let the user
+        // decide. A document with this NAME already in the target folder (QA 2026-11-04 #13) asks
+        // for a new version / keep both / skip; failing that, an exact-CONTENT duplicate (same
+        // SHA-256 in the workspace) asks to skip or upload anyway. At most one question per file.
+        // Both lookups are best-effort: a failed one must not block uploads, so its error is
+        // swallowed and the upload proceeds.
+        let conflict: NameConflict | null = null
+        try {
+          conflict = await findNameConflict(workspaceId, targetFolderId, file.name)
+        } catch (e) {
+          console.warn('name check failed; proceeding with upload', e)
+        }
+
+        let documentTitle = file.name
+        let versionOfDocumentId: string | null = null
+        if (conflict) {
+          const { existing, suggestedName } = conflict
+          // Is the document that holds the name also byte-identical? Only worth saying when known.
+          let sameContent = false
+          if (sha256) {
+            try {
+              const dups = await findDuplicateDocuments(sha256, workspaceId)
+              sameContent = dups.some((d) => d.document_id === existing.document_id)
+            } catch (e) {
+              console.warn('duplicate check failed; proceeding without it', e)
+            }
+          }
+          setStatus(id, 'waiting')
+          const choice = await requestNameConflictDecision(file.name, { existing, suggestedName, sameContent })
+          if (choice === 'skip') {
+            setStatus(id, 'skipped')
+            toast.info(i18n.t('upload.file_skipped', { file: label }))
+            continue
+          }
+          setStatus(id, 'pending')
+          if (choice === 'keep_both') documentTitle = suggestedName
+          else versionOfDocumentId = existing.document_id
+        } else if (sha256) {
           try {
             const dups = await findDuplicateDocuments(sha256, workspaceId)
             if (dups.length > 0) {
+              setStatus(id, 'waiting')
               const proceed = await requestDuplicateDecision(file.name, dups)
               if (!proceed) {
-                removeUpload(id)
-                toast.info(`${file.name} — skipped (duplicate)`)
+                setStatus(id, 'skipped')
+                toast.info(i18n.t('upload.file_skipped', { file: label }))
                 continue
               }
+              setStatus(id, 'pending')
             }
           } catch (e) {
             console.warn('duplicate check failed; proceeding with upload', e)
           }
         }
 
-        // Step 1: get a presigned URL. This runs BEFORE any document row
-        // exists (SD-06): initiate carries the server-side content
-        // validation (size > 0, policy check), so a refused upload fails
-        // here with nothing created — the old order created the row
-        // first and rolled it back into Trash, leaving a phantom entry
-        // for every upload the user was told had failed. BUG-C3: pass
-        // the SAME resolved folder id that createDocument (below) uses
-        // (targetFolderId), not the raw `folderId` prop — the documents
-        // row and the storage upload session must agree on folder
-        // context.
-        const session = await initiateUpload({
-          filename: file.name,
-          mime_type: file.type || 'application/octet-stream',
-          size_bytes: file.size,
-          ...(sha256 ? { sha256_hash: sha256 } : {}),
-          workspace_id: workspaceId,
-          folder_id: targetFolderId,
-        })
-        // Step 2: PUT bytes to MinIO. Always — storage never hands back
-        // an existing blob at initiate (DEC-12), so there is no
-        // skip-the-PUT dedup path.
-        setStatus(id, 'uploading')
-        await uploadToPresigned(
-          session.presigned_put_url,
-          file,
-          (pct) => updateProgress(id, pct),
-        )
+        // Steps 1-3: initiate, PUT, complete. BUG-C3: pass the SAME resolved folder id that
+        // createDocument (below) uses (targetFolderId), not the raw `folderId` prop — the
+        // documents row and the storage upload session must agree on folder context.
+        const blobID = await storeBlob(file, { workspaceId, folderId: targetFolderId }, id, sha256)
 
-        // Step 3: complete the upload (scan + persist blob). Pass the
-        // client hash so the server verifies the uploaded bytes match.
-        const completion = await completeUpload(session.upload_id, sha256 ?? undefined)
-        const blobID = (completion as { content_blob_id?: string } | null)?.content_blob_id
-        if (!blobID) {
-          throw new Error('storage did not return a content_blob_id')
+        // "Upload as new version": the bytes become the newest version of the document that holds
+        // the name. No row is created, so there is nothing to roll back (the catch below only
+        // deletes a row this loop made), and the enrichment/filing hooks, which are for new
+        // documents, are skipped.
+        if (versionOfDocumentId) {
+          await createVersion({
+            document_id: versionOfDocumentId,
+            content_blob_id: blobID,
+            change_summary: file.name,
+          }, QUIET)
+          setStatus(id, 'completed')
+          toast.success(i18n.t('upload.version_done', { file: label }))
+          await Promise.all([
+            qc.invalidateQueries({ queryKey: ['versions', versionOfDocumentId] }),
+            qc.invalidateQueries({ queryKey: ['document', versionOfDocumentId] }),
+            refreshAfterUpload(),
+          ])
+          continue
         }
 
         // Step 4: create the document row — only now that the bytes are
         // safely stored (SD-06). Everything that can refuse an upload
         // (validation, scan) is behind us, so a refused upload leaves no
         // row to roll back into Trash.
-        const doc = await createDocument({
-          workspace_id: workspaceId,
-          folder_id: targetFolderId,
-          title: file.name,
-          tags: initialTags,
-        })
+        const doc = await createDocument(
+          {
+            workspace_id: workspaceId,
+            folder_id: targetFolderId,
+            title: documentTitle,
+            tags: initialTags,
+          },
+          QUIET,
+        )
         createdDocId = doc.id
 
         // Step 5: link the blob to the document.
@@ -272,10 +358,14 @@ export function useUpload(workspaceId?: string, folderId?: string) {
           document_id: doc.id,
           content_blob_id: blobID,
           change_summary: 'initial',
-        })
+        }, QUIET)
 
         setStatus(id, 'completed')
-        toast.success(`${file.name} uploaded`)
+        toast.success(
+          documentTitle === file.name
+            ? i18n.t('upload.file_done', { file: label })
+            : i18n.t('upload.kept_both_done', { file: label, name: isolate(shortFileName(documentTitle)) }),
+        )
         await refreshAfterUpload()
         onComplete?.(file, doc.id)
 
@@ -333,10 +423,61 @@ export function useUpload(workspaceId?: string, folderId?: string) {
           }
         }
         setStatus(id, 'failed', detail)
-        toast.error(`${file.name} — ${detail}`)
+        toast.error(i18n.t('upload.file_failed', { file: label, reason: detail }))
       }
     }
-  }, [workspaceId, folderId, addUpload, updateProgress, setStatus, removeUpload, requestDuplicateDecision, refreshAfterUpload])
+  }, [workspaceId, folderId, qc, addUpload, setStatus, requestDuplicateDecision, requestNameConflictDecision, refreshAfterUpload, storeBlob])
 
-  return { uploadFiles }
+  // A new version of a document that already exists (the explorer's "Upload new version").
+  //
+  // The document is the target, so the bytes go to ITS workspace and folder, whatever this hook was
+  // built with: the document comes from the cache when the page already has it (a minute's grace),
+  // else from the server. The same order as above (store the bytes, then link them), minus the
+  // step that creates a row: no document is created here, so there is none to roll back, and a
+  // failure never deletes the document the version was meant for. Never rejects: a refusal or a
+  // failure is a toast and a failed row in the upload tray.
+  const uploadVersion = useCallback(async (file: File, documentId: string): Promise<void> => {
+    const refusal = preflightFile(file)
+    if (refusal) {
+      toast.error(refusal)
+      return
+    }
+
+    let doc: Document
+    try {
+      doc = await qc.fetchQuery({
+        queryKey: ['document', documentId],
+        // This hook reports the failure itself, so the client's generic toast stays off.
+        queryFn: () => getDocument(documentId, { suppressErrorToast: true }),
+        staleTime: 60_000,
+      })
+    } catch (e) {
+      toast.error(readErrorMessage(e) ?? (e as Error).message ?? String(e))
+      return
+    }
+
+    const id = randomId()
+    addUpload({ id, file, progress: 0, status: 'pending' })
+    try {
+      const sha256 = await sha256HexOfFile(file)
+      const blobID = await storeBlob(file, { workspaceId: doc.workspace_id, folderId: doc.folder_id }, id, sha256)
+      await createVersion({ document_id: documentId, content_blob_id: blobID, change_summary: file.name }, QUIET)
+      setStatus(id, 'completed')
+    } catch (e) {
+      const detail = readErrorMessage(e) ?? (e as Error).message ?? String(e)
+      setStatus(id, 'failed', detail)
+      toast.error(detail)
+      return
+    }
+
+    // The version list and the document's own card, then every list, folder count and workspace
+    // total that shows the document (a new version changes its size and its modified time).
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['versions', documentId] }),
+      qc.invalidateQueries({ queryKey: ['document', documentId] }),
+      invalidateDocuments(qc, { workspaceId: doc.workspace_id, folderId: doc.folder_id }),
+    ])
+  }, [qc, addUpload, setStatus, storeBlob])
+
+  return { uploadFiles, uploadVersion }
 }

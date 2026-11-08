@@ -29,6 +29,9 @@ func TestValidateTransition(t *testing.T) {
 		{"superseded -> archive = retained", model.StateSuperseded, model.ActionArchive, model.StateRetained, false},
 		{"retained -> archive = archived", model.StateRetained, model.ActionArchive, model.StateArchived, false},
 		{"retained -> restore = active", model.StateRetained, model.ActionRestore, model.StateActive, false},
+		{"active -> revise = draft", model.StateActive, model.ActionRevise, model.StateDraft, false},
+		{"draft -> revise (invalid)", model.StateDraft, model.ActionRevise, "", true},
+		{"in_review -> revise (invalid)", model.StateInReview, model.ActionRevise, "", true},
 		{"archived -> dispose = disposed", model.StateArchived, model.ActionDispose, model.StateDisposed, false},
 
 		// legal hold: enterable from every non-disposed state

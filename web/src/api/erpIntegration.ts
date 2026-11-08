@@ -62,8 +62,12 @@ export interface ErpDocumentDetail {
 
 // listErpCustomers — provisioned customers for the picker. Admin-gated by the
 // BFF; the "customer" concept lives in the ERP, so this is the only enumeration.
+// The page reports a failure itself, so the client's own toast stays off.
 export async function listErpCustomers(): Promise<ErpCustomer[]> {
-  const { data } = await api.get<{ items?: ErpCustomer[] }>('/integrations/erp/customers')
+  const { data } = await api.get<{ items?: ErpCustomer[] }>(
+    '/integrations/erp/customers',
+    { suppressErrorToast: true } as Parameters<typeof api.get>[1],
+  )
   return data?.items ?? []
 }
 

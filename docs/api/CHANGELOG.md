@@ -9,6 +9,31 @@ before merge. "Touch" = route added, request field added, response
 field added, status code added. Bug fixes that don't change the
 contract don't need an entry.
 
+## Unreleased
+
+### Changed
+- `POST /api/v1/workflows/definitions`, `PUT .../definitions/{id}`,
+  `POST /api/v1/workflows/instances`: `422` when a step could not run (no
+  approver in `assignee_id`, a step type the engine does not run), naming the
+  step. `400` now says why a body did not decode instead of "name required".
+- `GET /api/v1/workflows/documents/{id}`: the document's latest run, ended or
+  not; `204` only when it has never had one.
+- `GET /api/v1/workflows/definitions`, `.../definitions/{id}`: a deleted
+  template is gone from both.
+
+### Added
+- `outcome` on a workflow instance: `approved`, `rejected`, `recalled`,
+  `cancelled`, `failed`.
+- `dms.workflow.completed.v1` also fires for a rejected run (`outcome:
+  rejected`). `dms.workflow.step_transition.v1` carries `document_id`,
+  `step_name`, `actor_name`, `resource_type`, `resource_id`.
+- `dms.document.state_changed.v1` action `revise`: new content took an approved
+  document back to draft.
+- `dms.workflow.lifecycle_failed.v1`: a decision that never reached its document
+  after a day of retries. The run ends `failed`.
+- Audit actions `dms.workflow.step_{approved,rejected,delegated,escalated,recalled,expired,cancelled}.v1`
+  replace `dms.workflow.step_transition.v1` on new rows.
+
 ## 1.0.0 — 2026-04-19 (unreleased)
 
 Baseline. First numbered release. Subject to change until the

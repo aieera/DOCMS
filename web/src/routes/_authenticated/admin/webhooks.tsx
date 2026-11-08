@@ -98,6 +98,7 @@ export function WebhooksPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         title={t('adm.whk.title')}
         description={t('adm.whk.description')}
       />

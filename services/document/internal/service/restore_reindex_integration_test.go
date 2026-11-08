@@ -12,10 +12,12 @@ package service_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	vdmserr "github.com/aieera/sedoc/pkg/errors"
 	"github.com/aieera/sedoc/services/document/internal/service"
 )
 
@@ -56,4 +58,28 @@ func TestRestoreFolder_ReemitsSearchProjectionForDocs(t *testing.T) {
 	payload := outboxPayload(t, h, "dms.document.reindexed.v1", doc.ID)
 	require.Equal(t, doc.ID.String(), payload["document_id"])
 	require.Equal(t, "Cascade doc", payload["title"])
+}
+
+// Restoring a folder puts it back in its workspace. A deleted workspace can
+// no longer be opened, so Trash offers no Restore there; the API must not
+// offer one either, or the folder comes back where nobody can reach it.
+func TestRestoreFolder_RefusedWhenItsWorkspaceIsDeleted(t *testing.T) {
+	h := newHarness(t, true)
+	wsID := uuid.Must(uuid.NewV7())
+	folder := mustCreateFolder(t, h, wsID, "Root")
+	require.NoError(t, h.svc.DeleteFolder(h.ctx, folder.ID))
+	_, err := h.pool.Exec(h.ctx, `UPDATE workspaces SET deleted_at = now() WHERE tenant_id = $1 AND id = $2`, h.tenant, wsID)
+	require.NoError(t, err)
+
+	err = h.svc.RestoreFolder(h.ctx, folder.ID)
+
+	var typed *vdmserr.Error
+	require.ErrorAs(t, err, &typed)
+	require.Equal(t, vdmserr.KindConflict, typed.Kind)
+	require.Contains(t, typed.Message, "workspace")
+
+	var deletedAt *time.Time
+	require.NoError(t, h.pool.QueryRow(h.ctx,
+		`SELECT deleted_at FROM folders WHERE tenant_id = $1 AND id = $2`, h.tenant, folder.ID).Scan(&deletedAt))
+	require.NotNil(t, deletedAt, "the folder stays in Trash")
 }

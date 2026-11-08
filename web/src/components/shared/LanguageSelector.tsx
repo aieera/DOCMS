@@ -24,23 +24,12 @@ import {
   SelectValue,
 } from '@/components/ui/shadcn/select'
 import { updateLocale } from '@/api/auth'
-import { SUPPORTED_LOCALES, applyDocumentDir, type SupportedLocale } from '@/i18n'
+import { SUPPORTED_LOCALES, applyDocumentDir, visibleLocales, type SupportedLocale } from '@/i18n'
+import { OWN_NAME } from '@/lib/languageNames'
 import { useAuthStore } from '@/store/authStore'
 
-const LABELS: Record<SupportedLocale, string> = {
-  en: 'English',
-  ar: 'العربية',
-}
-
-// QA SD-07 (retest): the Arabic catalogue covers navigation only —
-// ~180 page-content strings across Dashboard/Reports/Clauses/Workspaces/
-// Tasks/Trash are still English. A switcher that promises Arabic and
-// delivers a mixed page is worse than no switcher, so incomplete locales
-// hide behind VITE_INCOMPLETE_LOCALES=true (translation-QA builds) until
-// the catalogue is finished. A user already ON such a locale keeps it
-// listed — hiding their current language would strand the picker.
-const SHOW_INCOMPLETE_LOCALES = import.meta.env.VITE_INCOMPLETE_LOCALES === 'true'
-const INCOMPLETE_LOCALES: ReadonlySet<string> = new Set(['ar'])
+// Each language in its own script (lib/languageNames).
+const LABELS = OWN_NAME
 
 interface LanguageSelectorProps {
   /**
@@ -97,7 +86,7 @@ export function LanguageSelector({ labelClassName }: LanguageSelectorProps = {})
           hovered; focus is the Button's 1px ring + shared halo. */}
       <SelectTrigger
         className={cn(
-          'h-9 w-auto justify-start gap-1.5 rounded-md border-0 bg-transparent px-2 py-0 text-sm text-foreground',
+          'h-9 w-auto justify-start gap-1.5 rounded-md border-0 bg-transparent px-2 py-0 text-sm text-foreground shadow-none',
           'hover:bg-accent hover:text-accent-foreground',
           'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-0 focus-visible:shadow-focus-halo',
           '[&_svg]:text-muted-foreground',
@@ -112,11 +101,9 @@ export function LanguageSelector({ labelClassName }: LanguageSelectorProps = {})
         </SelectValue>
       </SelectTrigger>
       <SelectContent align="end">
-        {SUPPORTED_LOCALES
-          .filter((l) => SHOW_INCOMPLETE_LOCALES || !INCOMPLETE_LOCALES.has(l) || l === current)
-          .map((l) => (
-            <SelectItem key={l} value={l}>{LABELS[l]}</SelectItem>
-          ))}
+        {visibleLocales(current).map((l) => (
+          <SelectItem key={l} value={l}>{LABELS[l]}</SelectItem>
+        ))}
       </SelectContent>
     </Select>
   )

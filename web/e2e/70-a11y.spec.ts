@@ -7,24 +7,21 @@
 // states hide most labelling/contrast bugs.
 
 import { test, expect, type Page } from '@playwright/test'
-import AxeBuilder from '@axe-core/playwright'
+
+import { mockAskRich } from './support/ask-mocks'
+import { AUTH_PAGES, openAuthPage, openSettingsPage, SETTINGS_PAGES, settleAuthCard, settlePage } from './support/auth-pages'
+import { forceDark, scan, scanArabicContrast } from './support/axe'
+import { ARABIC_NAME, INDEMNITY, LONG_NAME, mockClauses, row, seed, uuid } from './support/clauses-mocks'
+import { FILE, FOLDER, MSA_TITLE, mockExplorer } from './support/explorer-mocks'
+import { mockApp } from './support/list-pages-mocks'
+import { settle } from './support/ready'
+import { mockReports } from './support/reports-mocks'
+import { expectViewerReady, mockViewer, VIEWER, VIEWER_PAGES, viewerPath } from './support/viewerMocks'
 
 const TENANT = 't-1'
 const USER = 'u-1'
 const WS = '00000000-0000-0000-0000-00000000aaaa'
 const DOC = '00000000-0000-0000-0000-00000000bbbb'
-
-async function scan(page: Page, context: string) {
-  const results = await new AxeBuilder({ page })
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-    .analyze()
-  const summary = results.violations
-    .map((v) => `${v.id} [${v.impact}] ${v.help}\n${v.nodes
-      .map((n) => `    ${JSON.stringify(n.target)} — ${n.failureSummary?.split('\n')[1] ?? ''}`)
-      .join('\n')}`)
-    .join('\n')
-  expect(results.violations, `axe violations on ${context}:\n${summary}`).toEqual([])
-}
 
 function json(body: unknown) {
   return { status: 200, contentType: 'application/json', body: JSON.stringify(body) }
@@ -53,38 +50,6 @@ async function mockCore(page: Page) {
   })))
 }
 
-// The auth card is painted and fully opaque before axe samples it. axe
-// reads COMPUTED colours, so a scan taken while the card is still fading
-// would measure every element against a half-transparent card and report
-// contrast failures that do not exist. The card no longer animates in
-// (sign-in restyle, 2026-10-27), so today this resolves at once; it stays
-// as a guard should an entrance transition ever come back.
-async function settleAuthCard(page: Page) {
-  await page.waitForFunction(() => {
-    const el = document.querySelector('[data-testid="auth-card"]')
-    return !!el && getComputedStyle(el).opacity === '1'
-  })
-}
-
-// Force the dark palette. Dark is reachable in the app (the header's theme
-// button, named "Theme: <mode>", cycles light -> dark -> system), but the gate
-// sets `.dark` directly so every dark scan is deterministic and does not
-// depend on the toggle's cycle order or the stored preference. The class
-// is added AFTER the app has mounted (the caller awaits visible content
-// first): ThemeProvider re-applies its class only when the stored mode or
-// (in system mode) the OS colour scheme changes, and neither does here, so
-// nothing removes it again. This audits the `.dark` token block in
-// globals.css, which ADR 0120 left unscanned (light-only gate).
-async function forceDark(page: Page) {
-  await page.evaluate(() => {
-    const root = document.documentElement
-    root.classList.add('dark')
-    root.style.colorScheme = 'dark'
-  })
-  // Let the token swap paint before axe samples computed colors.
-  await page.waitForTimeout(150)
-}
-
 // Shared mock bodies so light + dark variants (and future specs) don't
 // drift apart.
 async function mockSearch(page: Page) {
@@ -100,44 +65,196 @@ async function mockSearch(page: Page) {
   await page.route('**/api/v1/search/**', (r) => r.fulfill(json({ documents: [], tags: [], people: [], recent: [] })))
 }
 
-async function mockBrowse(page: Page) {
-  await page.route(`**/api/v1/workspaces/${WS}`, (r) => r.fulfill(json({
-    id: WS, name: 'Contracts', description: 'Legal contracts', member_count: 3,
-    document_count: 1, created_at: new Date().toISOString(),
-  })))
-  await page.route(`**/api/v1/workspaces/${WS}/folders**`, (r) => r.fulfill(json({
-    folders: [{ id: 'f-1', name: 'NDAs', workspace_id: WS, visibility: 'shared', created_at: new Date().toISOString() }],
-  })))
-  await page.route(`**/api/v1/workspaces/${WS}/documents**`, (r) => r.fulfill(json({
-    documents: [{
-      id: DOC, workspace_id: WS, folder_id: 'f-1', title: 'Master Services Agreement',
-      lifecycle_state: 'LIFECYCLE_STATE_ACTIVE', mime_type: 'application/pdf',
-      total_size_bytes: 12345, tags: ['contract'], created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(), version_count: 3,
-    }],
-    total_count: 1,
-    page_token: '',
+// A page of tasks that exercises every tone the Tasks page draws: an overdue
+// urgent task with two assignees and a linked document, an in-progress one, a
+// finished one and a cancelled one. Shared by the list-free scans (board,
+// approvals) and their dark twin so they cannot drift apart.
+async function mockTasksPage(page: Page) {
+  await mockCore(page)
+  const at = new Date().toISOString()
+  const base = { description: '', source: 'user', created_by: USER, created_at: at, updated_at: at }
+  const assignee = (id: string) => ({ user_id: id, added_by: USER, added_at: at })
+  await page.route('**/api/v1/tasks?**', (r) => r.fulfill(json({
+    items: [
+      { ...base, id: 't-1', title: 'Review the NDA', description: 'Second pass', status: 'open',
+        priority: 'urgent', due_at: '2026-01-05T09:00:00Z', assignees: [assignee(USER), assignee('u-2')],
+        documents: [{ document_id: DOC, workspace_id: WS, title: 'Master Services Agreement', linked_by: USER, linked_at: at }] },
+      { ...base, id: 't-2', title: 'Countersign the renewal', status: 'in_progress', priority: 'high',
+        due_at: null, assignees: [assignee(USER)], documents: [] },
+      { ...base, id: 't-3', title: 'File the signed copy', status: 'done', priority: 'low',
+        completed_at: at, due_at: null, assignees: [], documents: [] },
+      { ...base, id: 't-4', title: 'Chase the vendor', status: 'cancelled', priority: 'normal',
+        due_at: null, assignees: [assignee(USER)], documents: [] },
+    ],
+    total: 4, limit: 50, offset: 0,
   })))
 }
 
-// Document-detail (/workspaces/:ws/documents/:doc) renders its shell from
-// the REST document; the GraphQL aggregate (POST /api/v1/graphql) is
-// fire-and-forget with a REST fallback, so the catch-all abort is fine.
-async function mockDoc(page: Page) {
-  await page.route(`**/api/v1/documents/${DOC}`, (r) => r.fulfill(json({
-    id: DOC, workspace_id: WS, folder_id: 'f-1', title: 'Master Services Agreement',
-    description: 'The master agreement governing all statements of work.',
-    lifecycle_state: 'active', region_pin: 'us-east-1', document_class: 'contract',
-    mime_type: 'application/pdf', total_size_bytes: 128934, tags: ['contract', 'legal'],
-    sha256_hash: 'a'.repeat(64), version_count: 3, current_version_id: 'v-3',
-    created_by_name: 'Alice', created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-  })))
-  await page.route(`**/api/v1/workspaces/${WS}`, (r) => r.fulfill(json({
-    id: WS, name: 'Contracts', description: 'Legal contracts', member_count: 3,
-    document_count: 1, created_at: new Date().toISOString(),
-  })))
-  // Empty schema → the custom-fields sidebar card self-hides (no shape guessing).
-  await page.route('**/api/v1/tenants/metadata-schema', (r) => r.fulfill(json({ properties: [] })))
+// The administrator's Trash with every row kind it draws: documents (one the deleter
+// has cleared from their own trash, one under legal hold, one the viewer deleted), and a
+// private folder cohort the viewer deleted. mockCore signs in an owner, so the admin view
+// renders.
+//
+// ORDER MATTERS: Playwright tries the last-registered route first, and the documents glob
+// (`/admin/trash**`) also matches `/admin/trash/folders`. The folders route is registered
+// AFTER it, or the folder request is answered with the document rows and the scan never
+// sees a folder. `/trash` (the viewer's own list, read by the admin view too) does not
+// match either admin glob.
+async function mockTrashPage(page: Page) {
+  await mockCore(page)
+  await page.route('**/api/v1/trash**', (r) => r.fulfill(json({ items: [
+    { id: 'tr-3', title: 'Signed renewal — Contoso', workspace_id: WS, mime_type: 'application/pdf',
+      total_size_bytes: 52310, lifecycle_state: 'LIFECYCLE_STATE_ACTIVE', deleted_by_name: 'Me',
+      deleted_at: '2026-09-23T10:00:00Z' },
+  ] })))
+  await page.route('**/api/v1/admin/trash**', (r) => r.fulfill(json({ items: [
+    { id: 'tr-1', title: 'Master Services Agreement (executed)', workspace_id: WS, mime_type: 'application/pdf',
+      total_size_bytes: 128934, lifecycle_state: 'LIFECYCLE_STATE_ACTIVE', deleted_by_name: 'Alice Administrator',
+      deleted_at: '2026-09-20T09:00:00Z', user_cleared: true },
+    { id: 'tr-2', title: 'Q3 board pack (draft)', workspace_id: WS, mime_type: 'application/pdf',
+      total_size_bytes: 884120, lifecycle_state: 'LIFECYCLE_STATE_LEGAL_HOLD', deleted_by_name: 'Bob Reviewer',
+      deleted_at: '2026-09-18T14:30:00Z' },
+    { id: 'tr-3', title: 'Signed renewal — Contoso', workspace_id: WS, mime_type: 'application/pdf',
+      total_size_bytes: 52310, lifecycle_state: 'LIFECYCLE_STATE_ACTIVE', deleted_by_name: 'Me',
+      deleted_at: '2026-09-23T10:00:00Z' },
+  ] })))
+  await page.route('**/api/v1/admin/trash/folders**', (r) => r.fulfill(json({ items: [
+    { id: 'tf-1', name: 'Non-disclosure agreements', workspace_id: WS, workspace_name: 'Contracts',
+      visibility: 'private', deleted_by: USER, deleted_at: '2026-09-24T09:00:00Z', cohort_docs: 4,
+      restorable: true },
+  ] })))
+}
+
+// Waits until the page has drawn what the scans are about: the folder cohort, the
+// cleared-by-user badge, the legal-hold badge and the resolved workspace name in a meta line.
+async function expectTrashPopulated(page: Page) {
+  await expect(page.getByTestId('trash-folder-row-tf-1')).toBeVisible()
+  await expect(page.getByTestId('trash-row-tr-1').getByTestId('trash-cleared-badge')).toBeVisible()
+  await expect(page.getByTestId('trash-row-tr-2').getByTestId('lifecycle-badge')).toBeVisible()
+  await expect(page.getByTestId('trash-row-tr-3').getByTestId('trash-menu-tr-3')).toBeVisible()
+  await expect(page.getByTestId('trash-row-tr-1')).toContainText('Contracts')
+}
+
+// A selection and the typed confirm the bar's Delete forever opens (a portalled dialog:
+// axe scans the whole page, so it is included).
+async function openBulkPurge(page: Page) {
+  await page.getByRole('checkbox', { name: /Q3 board pack/ }).check()
+  await page.getByRole('button', { name: 'Delete forever' }).click()
+  await expect(page.getByRole('alertdialog')).toBeVisible()
+  await expect(page.getByTestId('typed-confirm-input')).toBeFocused()
+}
+
+// Shared with me with both sources and every row kind it draws: a document the viewer can
+// edit, a group-shared document named by a sharer the directory knows, a folder shared
+// through a group and a plain one. mockCore signs in `u-1` and lists the Contracts workspace,
+// so the documents' "in Contracts" resolves.
+//
+// Route order: mockCore registers the abort-everything catch-all first, so every route
+// below outranks it (Playwright tries the last-registered route first). None of these globs
+// matches another's request (`/folders/shared-with-me`, `/permissions/mine`, one route per
+// document id, the directory), so their order among themselves does not matter; the
+// folder source's failure is a branch inside its one handler.
+const SHARED_DOC_A = '00000000-0000-0000-0000-00000000c001'
+const SHARED_DOC_B = '00000000-0000-0000-0000-00000000c002'
+
+async function mockSharedPage(page: Page, { failFolders = false }: { failFolders?: boolean } = {}) {
+  await mockCore(page)
+  const grant = (id: string, resource: string, over: Record<string, unknown>) => ({
+    id, resource_type: 'document', resource_id: resource, principal_type: 'user', principal_id: USER,
+    capability: 'view', granted_by: 'u-2', granted_at: '2026-10-24T09:00:00Z', ...over,
+  })
+  await page.route('**/api/v1/permissions/mine', (r) => r.fulfill(json([
+    grant('g-1', SHARED_DOC_A, { capability: 'edit', granted_by: 'u-2', granted_at: '2026-10-24T09:00:00Z' }),
+    grant('g-2', SHARED_DOC_B, { principal_type: 'group', granted_by: 'u-3', granted_at: '2026-10-19T09:00:00Z' }),
+  ])))
+  const document = (id: string, title: string, over: Record<string, unknown>) => ({
+    id, workspace_id: WS, folder_id: 'f-1', title, lifecycle_state: 'active', mime_type: 'application/pdf',
+    total_size_bytes: '128934', tags: [], version_count: 1, created_by: 'u-2',
+    created_at: '2026-09-01T09:00:00Z', ...over,
+  })
+  await page.route(`**/api/v1/documents/${SHARED_DOC_A}`, (r) => r.fulfill(json(
+    document(SHARED_DOC_A, 'Vendor onboarding checklist.pdf', {}),
+  )))
+  await page.route(`**/api/v1/documents/${SHARED_DOC_B}`, (r) => r.fulfill(json(
+    document(SHARED_DOC_B, 'Budget forecast Q4.xlsx', {
+      mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', total_size_bytes: '52310',
+    }),
+  )))
+  await page.route('**/api/v1/auth/users/directory**', (r) => r.fulfill(json({ users: [
+    { id: 'u-2', display_name: 'Priya Nair', email: 'priya@example.com' },
+    { id: 'u-3', display_name: 'Omar Haddad', email: 'omar@example.com' },
+  ] })))
+  await page.route('**/api/v1/folders/shared-with-me', (r) => failFolders
+    ? r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'down' }) })
+    : r.fulfill(json({ items: [
+      { folder: { id: 'f-1', name: 'Non-disclosure agreements', workspace_id: WS, visibility: 'shared', depth: 1 },
+        workspace: { id: WS, name: 'Contracts' }, granted_via: 'group', granted_at: '2026-10-20T09:00:00Z' },
+      { folder: { id: 'f-2', name: 'Board minutes', workspace_id: WS, visibility: 'shared', depth: 1 },
+        workspace: { id: WS, name: 'Contracts' }, granted_via: 'user', granted_at: '2026-10-15T09:00:00Z' },
+    ] })))
+}
+
+// Waits until the page has drawn what the scans are about, in either language: both document
+// rows with their sharers (the names come from the document service and the directory) and,
+// when the folder source answers, a folder row.
+async function expectSharedPopulated(page: Page, { folders = true }: { folders?: boolean } = {}) {
+  await expect(page.getByTestId(`shared-doc-${SHARED_DOC_A}`)).toContainText('Priya Nair')
+  await expect(page.getByTestId(`shared-doc-${SHARED_DOC_B}`)).toContainText('Omar Haddad')
+  if (folders) await expect(page.getByTestId('shared-folder-f-1')).toBeVisible()
+}
+
+// The workspace explorer, populated: the shared explorer mock (support/explorer-mocks.ts) for this
+// file's workspace. The root view lists the folders Drafts and NDAs (the designated root folder is
+// hidden) above the root's two files, the header reads the workspace's three members, and the pane
+// reads a pending tag suggestion on the Master Services Agreement. Call after mockCore: that is
+// where the catch-all that aborts anything unmocked is registered.
+async function mockBrowse(page: Page) {
+  await mockExplorer(page, { workspaceId: WS, workspaceName: 'Contracts' })
+}
+
+// A row or a tile, by the item it stands for (`doc:<id>` / `folder:<id>`): the same in Details and
+// Tiles, and in either language.
+const explorerItem = (page: Page, key: string) => page.locator(`[data-explorer-key="${key}"]`)
+
+// The explorer at rest: the header's members, the rows and the pane settled. Menus, selects and the
+// folders Sheet are scanned CLOSED (real Chromium flags an open Radix menu with aria-hidden-focus
+// shell-wide; that is the primitive's, not this page's).
+async function expectExplorerSettled(page: Page) {
+  await expect(explorerItem(page, `doc:${FILE.msa}`)).toBeVisible()
+  await expect(page.getByTestId('workspace-members')).toBeVisible()
+  await expect(page.getByTestId('explorer-pane-loading')).toHaveCount(0)
+  await page.evaluate(() => document.fonts.ready)
+}
+
+// The document viewer (/workspaces/:ws/documents/:doc, SP4) on a real three-page PDF drawn by
+// pdf.js, with every call it makes mocked (support/viewerMocks.ts; its shell comes from mockApp, so
+// these scans do NOT call mockCore: a second catch-all would outrank the viewer's routes). Scanned
+// in each view mode a manager has: Preview (thumbnails, the drawn page, the inspector's Overview),
+// Text (the extracted text) and Redaction (the band and the Compliance tab's review queue).
+// Menus and selects stay closed (open Radix layers fail aria-hidden-focus in Chromium, SP1-owner).
+type ViewerScanMode = 'preview' | 'text' | 'redact'
+
+async function scanViewer(page: Page, mode: ViewerScanMode, dark: boolean) {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await mockViewer(page, { role: 'owner' })
+  await page.goto(viewerPath(mode === 'preview' ? '' : `?mode=${mode}`))
+  await expect(page.getByRole('heading', { level: 1, name: VIEWER.title })).toBeVisible()
+  await expect(page.getByRole('complementary', { name: 'Document information' })).toBeVisible()
+  if (mode === 'text') {
+    await expect(page.getByText(VIEWER_PAGES[2].split('\n')[0])).toBeVisible()
+  } else {
+    await expectViewerReady(page)
+  }
+  if (mode === 'preview') {
+    await expect(page.getByRole('navigation', { name: 'Pages' }).locator('canvas')).toHaveCount(3)
+  }
+  if (mode === 'redact') {
+    await expect(page.getByText('Redaction mode.')).toBeVisible()
+    await expect(page.getByRole('tab', { name: 'Compliance' })).toHaveAttribute('aria-selected', 'true')
+  }
+  await settle(page)
+  if (dark) await forceDark(page)
+  await scan(page, `${dark ? 'dark ' : ''}/workspaces/:id/documents/:id (${mode})`)
 }
 
 async function mockUsers(page: Page) {
@@ -148,6 +265,39 @@ async function mockUsers(page: Page) {
     ],
     next_cursor: '',
   })))
+}
+
+// ---- Command palette (spec SP1 8.2) ----------------------------------------
+// Scanned OPEN and populated: the default view is three lists - recent
+// searches (browser storage), saved searches (the server) and Go to (the
+// sidebar's nav) - and each draws its own row shape (a recent search is a
+// three-option grid row with Save and Remove icons), so an empty palette
+// would leave most of that unscanned.
+async function mockPalette(page: Page) {
+  await page.addInitScript(() => {
+    try {
+      localStorage.setItem('sedoc-recent-searches', JSON.stringify(['supplier NDA', 'title:"annual report"']))
+    } catch { /* storage blocked: the scan then just misses the recents */ }
+  })
+  // Registered after mockCore's empty saved-searches mock, so it wins.
+  await page.route('**/api/v1/saved-searches**', (r) => r.fulfill(json([{
+    id: 's-1', name: 'Recent contracts', query: 'contract', filters: {},
+    notify: false, notify_interval_minutes: 15, alert_frequency_cron: '',
+    created_at: new Date().toISOString(), subscribers: [],
+  }])))
+}
+
+// Ctrl+K once the shell (which mounts the palette and its key handler) is on
+// screen; then wait until the dialog holds focus and all three lists are drawn,
+// so the scan never samples the palette mid-open or before its data arrives.
+async function openPalette(page: Page) {
+  await expect(page.getByTestId('header-search-trigger')).toBeVisible()
+  await page.keyboard.press('Control+k')
+  await expect(page.getByTestId('command-palette')).toBeVisible()
+  await expect(page.getByTestId('command-palette-input')).toBeFocused()
+  await expect(page.getByTestId('palette-group-recent')).toBeVisible()
+  await expect(page.getByTestId('palette-group-saved')).toBeVisible()
+  await expect(page.getByTestId('suggest-group-nav')).toBeVisible()
 }
 
 // ---- Dashboard (/) ---------------------------------------------------------
@@ -256,7 +406,7 @@ async function expectDashboardPopulated(page: Page) {
   await expect(attention.getByText('Mentioned in a comment')).toBeVisible()
   await expect(attention.getByText('Approve the Q3 invoice batch')).toBeVisible()
   const library = page.getByRole('region', { name: 'Library breakdown' })
-  await expect(library.getByText('Active', { exact: true }).first()).toBeVisible()
+  await expect(library.getByText('Approved', { exact: true }).first()).toBeVisible()
   await expect(library.getByRole('group', { name: 'File types' }).getByRole('listitem')).toHaveCount(4)
   await expect(library.getByRole('group', { name: 'Top contributors' }).getByText('Alice Admin')).toBeVisible()
   await expect(page.getByRole('region', { name: 'Ask a question' }).getByRole('textbox', { name: 'Your question' })).toBeVisible()
@@ -265,7 +415,7 @@ async function expectDashboardPopulated(page: Page) {
 test.describe('Journey 70 — accessibility (axe AA)', () => {
   test('login page', async ({ page }) => {
     await page.goto('/login')
-    await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Sign in to SeDoc' })).toBeVisible()
     await settleAuthCard(page)
     await scan(page, '/login')
   })
@@ -314,6 +464,82 @@ test.describe('Journey 70 — accessibility (axe AA)', () => {
     await scan(page, '/tasks')
   })
 
+  test('tasks board', async ({ page }) => {
+    await mockTasksPage(page)
+    await page.goto('/tasks')
+    await page.getByTestId('view-kanban').click()
+    await expect(page.getByTestId('kanban-card-t-1')).toBeVisible()
+    await expect(page.getByTestId('kanban-card-t-4')).toBeVisible()
+    await scan(page, '/tasks (board)')
+  })
+
+  test('tasks approvals', async ({ page }) => {
+    await mockTasksPage(page)
+    const at = new Date().toISOString()
+    await page.route('**/api/v1/workflows/tasks**', (r) => r.fulfill(json([
+      { id: 'wt-1', tenant_id: TENANT, instance_id: 'inst-1', document_id: DOC, document_title: 'NDA.pdf',
+        step_name: 'Legal review', assignee_id: USER, status: 'pending', created_at: at },
+      { id: 'wt-2', tenant_id: TENANT, instance_id: 'inst-2', document_id: DOC, document_title: 'MSA.pdf',
+        step_name: 'Finance review', assignee_id: USER, status: 'rejected', created_at: at },
+    ])))
+    await page.goto('/tasks')
+    await page.getByTestId('tab-approvals').click()
+    await expect(page.getByTestId('approve-wt-1')).toBeVisible()
+    await scan(page, '/tasks (approvals)')
+  })
+
+  test('trash (admin)', async ({ page }) => {
+    await mockTrashPage(page)
+    await page.goto('/trash')
+    await expectTrashPopulated(page)
+    await scan(page, '/trash (admin: documents, a folder, a cleared-by-user row)')
+  })
+
+  test('trash (admin) with a selection and the typed confirm open', async ({ page }) => {
+    await mockTrashPage(page)
+    await page.goto('/trash')
+    await expectTrashPopulated(page)
+    await openBulkPurge(page)
+    await scan(page, '/trash (admin, selection and typed confirm open)')
+  })
+
+  // The People card is drawn from 1320px; the scan runs at 1440 so it is on the page.
+  test('shared with me', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await mockSharedPage(page)
+    await page.goto('/shared-with-me')
+    await expectSharedPopulated(page)
+    await expect(page.getByTestId(`shared-doc-${SHARED_DOC_A}`)).toContainText('in Contracts')
+    await expect(page.getByTestId('shared-folder-f-1')).toContainText('Via group')
+    await expect(page.getByRole('region', { name: 'People' })).toBeVisible()
+    await scan(page, '/shared-with-me (documents, folders, the People card)')
+  })
+
+  // Below 1320px the "Shared by" select does the People card's job. It is scanned closed: an
+  // open Radix Select hides the rest of the page with aria-hidden but leaves it focusable
+  // (aria-hidden-focus on the whole shell, on the Workspaces sort select as well), a trait of
+  // the primitive and not of this page.
+  test('shared with me at a narrow width (the Shared by select in place of the card)', async ({ page }) => {
+    await mockSharedPage(page)
+    await page.goto('/shared-with-me')
+    await expectSharedPopulated(page)
+    await expect(page.getByRole('combobox', { name: 'Shared by' })).toBeVisible()
+    await expect(page.getByRole('region', { name: 'People' })).toBeHidden()
+    await scan(page, '/shared-with-me (1280px: Shared by select, no People card)')
+  })
+
+  // One source down: the alert banner above the page, the other source's rows still drawn.
+  // The app retries a failed query once (about a second), so the banner is waited for.
+  test('shared with me with a failed source', async ({ page }) => {
+    await mockSharedPage(page, { failFolders: true })
+    await page.goto('/shared-with-me')
+    await expectSharedPopulated(page, { folders: false })
+    await expect(page.getByRole('alert').filter({ hasText: 'Some shared folders could not be loaded.' })).toBeVisible({
+      timeout: 15_000,
+    })
+    await scan(page, '/shared-with-me (folders failed, partial banner)')
+  })
+
   test('saved searches', async ({ page }) => {
     await mockCore(page)
     await page.unroute('**/api/v1/saved-searches**')
@@ -327,12 +553,15 @@ test.describe('Journey 70 — accessibility (axe AA)', () => {
     await scan(page, '/saved-searches')
   })
 
-  test('workspace browse (docs + folders grid)', async ({ page }) => {
+  // The explorer at rest: Details, the folders above the files, the folder tree, and the pane open
+  // on the workspace's root folder.
+  test('workspace explorer (Details, the pane open)', async ({ page }) => {
     await mockCore(page)
     await mockBrowse(page)
     await page.goto(`/workspaces/${WS}`)
-    await expect(page.getByText('Master Services Agreement').first()).toBeVisible()
-    await scan(page, '/workspaces/:id browse')
+    await expectExplorerSettled(page)
+    await expect(page.getByTestId('folder-pane')).toBeVisible()
+    await scan(page, '/workspaces/:id explorer (Details, pane open)')
   })
 
   test('templates gallery + editor dialog', async ({ page }) => {
@@ -363,20 +592,44 @@ test.describe('Journey 70 — accessibility (axe AA)', () => {
       columns: ['document_class', 'count'],
       rows: [['contract', 42], ['invoice', 17]],
     })))
-    await page.goto('/reports')
+    await page.goto('/reports?tab=custom')
     await expect(page.getByTestId('run-query')).toBeVisible()
     await page.getByTestId('run-query').click()
     await expect(page.getByTestId('result-table')).toBeVisible()
     await scan(page, '/reports with results')
+    // The donut is aria-hidden, its table carries the figures: scan what that leaves.
+    await page.getByTestId('chart-pie').click()
+    await expect(page.locator('.recharts-pie-sector').first()).toBeVisible()
+    await scan(page, '/reports with the donut')
+  })
+
+  test('reports overview', async ({ page }) => {
+    await mockCore(page)
+    await mockDashboard(page)
+    await page.goto('/reports')
+    await expect(page.getByRole('heading', { level: 1, name: 'Reports' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Export CSV' })).toBeEnabled()
+    await expect(page.getByTestId('kpi-hint')).toHaveCount(4)
+    await expect(page.getByRole('region', { name: 'Documents added' })
+      .getByRole('img', { name: /^29 documents added from / })).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Highlights' }).getByRole('listitem').first()).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Breakdown' }).getByText('Contracts')).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Workspace summary' }).getByRole('link', { name: /Contracts/ })).toBeVisible()
+    await settleDashboard(page)
+    await scan(page, '/reports overview')
   })
 
   // ---- Document detail (ADR 0120 named this route as unscanned) ----------
   test('document detail', async ({ page }) => {
-    await mockCore(page)
-    await mockDoc(page)
-    await page.goto(`/workspaces/${WS}/documents/${DOC}`)
-    await expect(page.getByRole('heading', { name: 'Master Services Agreement' })).toBeVisible()
-    await scan(page, '/workspaces/:id/documents/:id')
+    await scanViewer(page, 'preview', false)
+  })
+
+  test('document detail, Text mode', async ({ page }) => {
+    await scanViewer(page, 'text', false)
+  })
+
+  test('document detail, Redaction mode (manager)', async ({ page }) => {
+    await scanViewer(page, 'redact', false)
   })
 
   // ---- Admin (ADR 0120 named admin pages as unscanned) -------------------
@@ -426,12 +679,25 @@ test.describe('Journey 70 — accessibility (axe AA)', () => {
     await scan(page, '/ dashboard, search down')
   })
 
+  // The shell's command palette, open over the page (Ctrl+K). Dark and Arabic
+  // scans of the same view are in their own describe blocks below.
+  test('shell with the command palette open', async ({ page }) => {
+    await mockCore(page)
+    await mockPalette(page)
+    await page.goto('/')
+    await openPalette(page)
+    await scan(page, '/ with the command palette open')
+  })
+
   // ---- Unauthenticated routes ------------------------------------------
-  // Sign-in, forgot-password and accept-invite share AuthShell: one centred
-  // column on the page background, the brand mark above a bordered card (no
-  // animated stage since the 2026-10-27 restyle). Each is scanned in light
-  // and again below in dark, so a token change that breaks one auth page is
-  // caught on all of them.
+  // Sign-in, forgot-password, reset-password and accept-invite share AuthShell:
+  // the form column (brand row, a step card with no border or animation, a
+  // footer) beside the product panel from 961px. At this viewport (1280x720)
+  // the panel's sample card is display:none (it hides under 760px tall), so the
+  // scans below never lay it out: the matrix at the end of this file scans every
+  // sign-in step and every My settings state at 1440x900, 1180x820 and 390x844 in
+  // light, dark and Arabic, where the card is drawn. These stay as the quick
+  // gate, and so a token change that breaks one auth page is caught here too.
 
   // DEF-09: there is no self-service sign-up page any more. /register only
   // forwards to sign-in (keeping a ?tenant= hint), so there is nothing of
@@ -440,8 +706,8 @@ test.describe('Journey 70 — accessibility (axe AA)', () => {
   test('register redirects to login', async ({ page }) => {
     await page.goto('/register?tenant=acme')
     await expect(page).toHaveURL(/\/login\?tenant=acme$/)
-    await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible()
-    await expect(page.getByLabel('Tenant')).toHaveValue('acme')
+    await expect(page.getByRole('heading', { level: 1, name: 'Sign in to SeDoc' })).toBeVisible()
+    await expect(page.getByTestId('tenant-chip')).toContainText('acme')
     await expect(page.getByRole('link', { name: /create an account/i })).toHaveCount(0)
   })
   test('forgot password', async ({ page }) => {
@@ -471,6 +737,43 @@ test.describe('Journey 70 — accessibility (axe AA, dark palette)', () => {
     await scan(page, 'dark / dashboard')
   })
 
+  test('dark: tasks board', async ({ page }) => {
+    await mockTasksPage(page)
+    await page.goto('/tasks')
+    await page.getByTestId('view-kanban').click()
+    await expect(page.getByTestId('kanban-card-t-1')).toBeVisible()
+    await forceDark(page)
+    await scan(page, 'dark / tasks (board)')
+  })
+
+  test('dark: trash (admin)', async ({ page }) => {
+    await mockTrashPage(page)
+    await page.goto('/trash')
+    await expectTrashPopulated(page)
+    await forceDark(page)
+    await scan(page, 'dark / trash (admin: documents, a folder, a cleared-by-user row)')
+  })
+
+  test('dark: trash (admin) with a selection and the typed confirm open', async ({ page }) => {
+    await mockTrashPage(page)
+    await page.goto('/trash')
+    await expectTrashPopulated(page)
+    await openBulkPurge(page)
+    await forceDark(page)
+    await scan(page, 'dark / trash (admin, selection and typed confirm open)')
+  })
+
+  test('dark: shared with me', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await mockSharedPage(page)
+    await page.goto('/shared-with-me')
+    await expectSharedPopulated(page)
+    await expect(page.getByTestId('shared-folder-f-1')).toContainText('Via group')
+    await expect(page.getByRole('region', { name: 'People' })).toBeVisible()
+    await forceDark(page)
+    await scan(page, 'dark / shared with me (documents, folders, the People card)')
+  })
+
   test('dark: workspaces home', async ({ page }) => {
     await mockCore(page)
     await page.goto('/workspaces')
@@ -488,22 +791,26 @@ test.describe('Journey 70 — accessibility (axe AA, dark palette)', () => {
     await scan(page, 'dark /search')
   })
 
-  test('dark: workspace browse', async ({ page }) => {
+  test('dark: workspace explorer (Details, the pane open)', async ({ page }) => {
     await mockCore(page)
     await mockBrowse(page)
     await page.goto(`/workspaces/${WS}`)
-    await expect(page.getByText('Master Services Agreement').first()).toBeVisible()
+    await expectExplorerSettled(page)
+    await expect(page.getByTestId('folder-pane')).toBeVisible()
     await forceDark(page)
-    await scan(page, 'dark /workspaces/:id browse')
+    await scan(page, 'dark /workspaces/:id explorer (Details, pane open)')
   })
 
   test('dark: document detail', async ({ page }) => {
-    await mockCore(page)
-    await mockDoc(page)
-    await page.goto(`/workspaces/${WS}/documents/${DOC}`)
-    await expect(page.getByRole('heading', { name: 'Master Services Agreement' })).toBeVisible()
-    await forceDark(page)
-    await scan(page, 'dark /workspaces/:id/documents/:id')
+    await scanViewer(page, 'preview', true)
+  })
+
+  test('dark: document detail, Text mode', async ({ page }) => {
+    await scanViewer(page, 'text', true)
+  })
+
+  test('dark: document detail, Redaction mode (manager)', async ({ page }) => {
+    await scanViewer(page, 'redact', true)
   })
 
   test('dark: admin users table', async ({ page }) => {
@@ -515,9 +822,18 @@ test.describe('Journey 70 — accessibility (axe AA, dark palette)', () => {
     await scan(page, 'dark /admin/users')
   })
 
+  test('dark: shell with the command palette open', async ({ page }) => {
+    await mockCore(page)
+    await mockPalette(page)
+    await page.goto('/')
+    await openPalette(page)
+    await forceDark(page)
+    await scan(page, 'dark / with the command palette open')
+  })
+
   test('dark: login', async ({ page }) => {
     await page.goto('/login')
-    await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Sign in to SeDoc' })).toBeVisible()
     await settleAuthCard(page)
     await forceDark(page)
     await scan(page, 'dark /login')
@@ -525,7 +841,7 @@ test.describe('Journey 70 — accessibility (axe AA, dark palette)', () => {
   test('dark: register redirects to login', async ({ page }) => {
     await page.goto('/register')
     await expect(page).toHaveURL(/\/login$/)
-    await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Sign in to SeDoc' })).toBeVisible()
   })
   test('dark: forgot password', async ({ page }) => {
     await page.goto('/forgot-password')
@@ -548,7 +864,8 @@ test.describe('Journey 70 — accessibility (axe AA, dark palette)', () => {
 
 // Arabic (RTL). The same populated dashboard with every card mirrored: the
 // translated copy is longer and set in IBM Plex Sans Arabic, and the chart
-// axes and progress fills run from the inline start. Light palette.
+// axes and progress fills run from the inline start. The command palette is
+// scanned open as well. Light palette.
 test.describe('Journey 70 — accessibility (axe AA, Arabic RTL)', () => {
   test('rtl: dashboard (populated)', async ({ page }) => {
     // The i18n detector reads the dms_locale cookie first (src/i18n), as
@@ -575,4 +892,278 @@ test.describe('Journey 70 — accessibility (axe AA, Arabic RTL)', () => {
     await settleDashboard(page)
     await scan(page, 'rtl / dashboard')
   })
+
+  // The administrator's Trash in Arabic: the segments, the select and name columns at the
+  // inline start, the actions at the inline end, the mirrored "›" in the meta line and the
+  // Latin DELETE/EMPTY words kept dir=ltr.
+  test('rtl: trash (admin)', async ({ page }) => {
+    await page.context().addCookies([{ name: 'dms_locale', value: 'ar', url: 'http://localhost:4173' }])
+    await mockTrashPage(page)
+    await page.goto('/trash')
+    await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+    await expect(page.locator('html')).toHaveAttribute('lang', 'ar')
+    await expect(page.getByTestId('trash-folder-row-tf-1')).toBeVisible()
+    await expect(page.getByTestId('trash-row-tr-1').getByTestId('trash-cleared-badge')).toBeVisible()
+    await expect(page.getByTestId('trash-row-tr-1')).toContainText('Contracts')
+    await page.evaluate(() => document.fonts.ready)
+    await scan(page, 'rtl / trash (admin: documents, a folder, a cleared-by-user row)')
+  })
+
+  // Shared with me in Arabic: the People card at the inline end (the left), the name, avatar and
+  // badge columns following dir, names kept under dir=auto and the sizes and dates in <bdi>.
+  test('rtl: shared with me', async ({ page }) => {
+    await page.context().addCookies([{ name: 'dms_locale', value: 'ar', url: 'http://localhost:4173' }])
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await mockSharedPage(page)
+    await page.goto('/shared-with-me')
+    await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+    await expect(page.locator('html')).toHaveAttribute('lang', 'ar')
+    await expectSharedPopulated(page)
+    await expect(page.getByTestId('shared-folder-f-1')).toContainText('عبر مجموعة')
+    await expect(page.getByTestId(`shared-doc-${SHARED_DOC_A}`)).toContainText('في Contracts')
+    await expect(page.getByTestId('people-card')).toBeVisible()
+    await page.evaluate(() => document.fonts.ready)
+    await scan(page, 'rtl / shared with me (documents, folders, the People card)')
+  })
+
+  // The palette open in Arabic: the translated placeholder, headings and
+  // hints, the Save / Remove icons at the row's inline end.
+  test('rtl: shell with the command palette open', async ({ page }) => {
+    await page.context().addCookies([{ name: 'dms_locale', value: 'ar', url: 'http://localhost:4173' }])
+    await mockCore(page)
+    await mockPalette(page)
+    await page.goto('/')
+    await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+    await expect(page.locator('html')).toHaveAttribute('lang', 'ar')
+    await openPalette(page)
+    await page.evaluate(() => document.fonts.ready)
+    await scan(page, 'rtl / with the command palette open')
+  })
 })
+
+// The workspace explorer across the widths the design draws (1440, the 1180 where the tree becomes a
+// Sheet, the 390 phone canvas) in the light and dark palettes and in Arabic (RTL), each scanned in
+// the four states that draw different parts of the card: Details with a file's pane, Tiles, a
+// multi-selection (its pane) and a folder's pane. The states build on each other in one session,
+// so every scan sees what a user would. Items are found by their `data-explorer-key`, which is the
+// same in both views and both languages. Menus, selects and the folders Sheet are scanned closed; on
+// the phone the details pane IS a sheet (QA #10), and each pane is scanned open in it.
+type ExplorerMode = 'light' | 'dark' | 'rtl'
+const EXPLORER_WIDTHS = [1440, 1180, 390] as const
+const EXPLORER_MODES: ExplorerMode[] = ['light', 'dark', 'rtl']
+
+test.describe('Journey 70 — accessibility: workspace explorer matrix', () => {
+  for (const width of EXPLORER_WIDTHS) {
+    for (const mode of EXPLORER_MODES) {
+      test(`${width}px, ${mode}`, async ({ page }) => {
+        test.slow()
+        await page.setViewportSize({ width, height: width < 600 ? 844 : 900 })
+        if (mode === 'rtl') {
+          await page.context().addCookies([{ name: 'dms_locale', value: 'ar', url: 'http://localhost:4173' }])
+        }
+        await mockCore(page)
+        await mockBrowse(page)
+        await page.goto(`/workspaces/${WS}`)
+        if (mode === 'rtl') {
+          await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+          await expect(page.locator('html')).toHaveAttribute('lang', 'ar')
+        }
+        await expectExplorerSettled(page)
+        if (mode === 'dark') await forceDark(page)
+        const at = `/workspaces/:id explorer at ${width}px (${mode})`
+        // On a phone (≤640px, QA #10) the pane is a bottom sheet the bar's pane toggle opens: each pane
+        // is scanned in its open sheet, which is closed again before the next state is set up.
+        const phone = width <= 640
+        const showPane = async () => {
+          if (phone) await page.getByTestId('explorer-pane-toggle').click()
+        }
+        // Escape until the sheet is gone: the first one may only close the tooltip of the button the
+        // sheet focused on opening (Radix dismisses the top layer first).
+        const hidePane = async () => {
+          if (!phone) return
+          await expect(async () => {
+            await page.keyboard.press('Escape')
+            await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 1000 })
+          }).toPass()
+        }
+
+        // 1. Details, a file selected: the file pane with its suggestion callout.
+        const suggestions = page.waitForResponse('**/tag-suggestions')
+        await explorerItem(page, `doc:${FILE.msa}`).click()
+        await showPane()
+        await suggestions
+        await expect(page.getByRole('complementary').getByRole('heading', { name: MSA_TITLE })).toBeVisible()
+        await expect(page.getByTestId('tag-suggestion-callout')).toBeVisible()
+        await settle(page)
+        await scan(page, `${at}: Details with the file pane`)
+        await hidePane()
+
+        // 2. Tiles (the view toggle's second button; its labels are translated).
+        await page.getByTestId('view-mode-toggle').getByRole('button').nth(1).click()
+        await expect(page.getByRole('listbox')).toBeVisible()
+        await expect(explorerItem(page, `doc:${FILE.msa}`)).toHaveAttribute('aria-selected', 'true')
+        await settle(page)
+        await scan(page, `${at}: Tiles`)
+
+        // 3. Two files selected: the multi-selection pane.
+        await explorerItem(page, `doc:${FILE.supplier}`).click({ modifiers: ['Control'] })
+        await showPane()
+        await expect(page.getByTestId('multi-pane')).toBeVisible()
+        await settle(page)
+        await scan(page, `${at}: a multi-selection`)
+        await hidePane()
+
+        // 4. A folder selected: the folder pane with its recent activity.
+        await explorerItem(page, `folder:${FOLDER.drafts}`).click()
+        await showPane()
+        await expect(page.getByTestId('folder-pane').getByRole('heading', { name: 'Drafts' })).toBeVisible()
+        await expect(page.getByTestId('folder-activity').getByRole('listitem')).toHaveCount(2)
+        await settle(page)
+        await scan(page, `${at}: the folder pane`)
+        await hidePane()
+      })
+    }
+  }
+})
+
+// The knowledge pages (SP5): Ask, Clauses and the Reports Overview, at the widths the design draws,
+// in the light and dark palettes and in Arabic (RTL). Each page is scanned populated, in the state
+// that draws the most: Ask in a reloaded conversation with source chips, then a refused question
+// (the error row); Clauses with a clause open beside a long and an Arabic name; Reports with a
+// month past 1,000 (Arabic compact axis labels). On a phone the Ask history is a sheet, scanned
+// open (a Dialog scans clean; menus and selects are scanned closed, as everywhere in this gate).
+type KnowledgeMode = 'light' | 'dark' | 'rtl'
+const KNOWLEDGE_WIDTHS = [1440, 1180, 390] as const
+const KNOWLEDGE_MODES: KnowledgeMode[] = ['light', 'dark', 'rtl']
+
+/** Opens `path` in `mode`: the Arabic cookie before the first load, the dark class after the page is up. */
+async function visitKnowledge(page: Page, mode: KnowledgeMode, path: string, ready: () => Promise<void>) {
+  if (mode === 'rtl') {
+    await page.context().addCookies([{ name: 'dms_locale', value: 'ar', url: 'http://localhost:4173' }])
+  }
+  await page.goto(path)
+  if (mode === 'rtl') {
+    await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+    await expect(page.locator('html')).toHaveAttribute('lang', 'ar')
+  }
+  await ready()
+  if (mode === 'dark') await forceDark(page)
+  await settle(page)
+}
+
+test.describe('Journey 70 — accessibility: knowledge pages', () => {
+  for (const width of KNOWLEDGE_WIDTHS) {
+    for (const mode of KNOWLEDGE_MODES) {
+      test.describe(`${width}px, ${mode}`, () => {
+        test.use({ viewport: { width, height: width < 600 ? 844 : 900 } })
+        const at = (page: string) => `${page} at ${width}px (${mode})`
+        const phone = width <= 1100
+
+        test('/ask: a reloaded conversation with sources, then a refused question', async ({ page }) => {
+          await mockAskRich(page)
+          await page.route('**/api/v1/intelligence/qa', (r) =>
+            r.fulfill({ status: 429, headers: { 'Retry-After': '7' }, contentType: 'application/json', body: '{}' }))
+          await visitKnowledge(page, mode, '/ask', async () => {
+            await expect(page.getByTestId('ask-composer')).toBeVisible()
+            await expect(page.getByRole('list', { name: /Suggested questions|أسئلة مقترحة/ }).getByRole('button')).toHaveCount(4)
+          })
+          // The list sits beside the chat from 1101px up and behind a button below it.
+          if (phone) await page.getByTestId('ask-history-open').click()
+          await page.getByTestId('ask-conv-c-rich').click()
+          await expect(page.getByTestId('ask-msg-assistant')).toHaveCount(2)
+          await expect(page.getByTestId('ask-msg-assistant').first().getByRole('list').last().getByRole('listitem')).toHaveCount(2)
+          await settle(page)
+          await scan(page, at('/ask in a reloaded conversation'))
+
+          await page.getByTestId('ask-input').fill('When does it renew?')
+          await page.getByTestId('ask-input').press('Enter')
+          await expect(page.getByRole('alert').filter({ hasText: /7/ })).toBeVisible()
+          await settle(page)
+          await scan(page, at('/ask with the error row'))
+        })
+
+        test('/clauses: the list with a clause open', async ({ page }) => {
+          await mockApp(page, 'owner')
+          await mockClauses(page, [...seed(), row(uuid(5), LONG_NAME, { tags: ['liability'] }), row(uuid(6), ARABIC_NAME, { tags: ['سرية'] })])
+          await visitKnowledge(page, mode, `/clauses?clause=${INDEMNITY}`, async () => {
+            await expect(page.getByTestId('clause-detail').getByRole('heading', { level: 2 })).toBeVisible()
+            await expect(page.locator('[data-clause-id]')).toHaveCount(6)
+          })
+          await scan(page, at('/clauses with a clause open'))
+        })
+
+        test('/reports: the Overview', async ({ page }) => {
+          await mockReports(page, 'owner', 1234)
+          await visitKnowledge(page, mode, '/reports', async () => {
+            await expect(page.getByTestId('kpi-hint')).toHaveCount(4)
+            await expect(page.getByRole('region', { name: /Highlights|أبرز/ }).getByRole('listitem').first()).toBeVisible()
+            await expect(page.getByRole('button', { name: /Export CSV|تصدير/ })).toBeEnabled()
+          })
+          await scan(page, at('/reports Overview'))
+        })
+
+        if (width === 390) {
+          test('/ask: the history sheet open', async ({ page }) => {
+            await mockAskRich(page)
+            await visitKnowledge(page, mode, '/ask', async () => {
+              await expect(page.getByTestId('ask-history-open')).toBeVisible()
+            })
+            await page.getByTestId('ask-history-open').click()
+            const sheet = page.getByRole('dialog')
+            await expect(sheet.getByTestId('ask-conv-c-rich')).toBeVisible()
+            await expect(sheet.getByTestId('ask-conv-c-ar')).toBeVisible()
+            await settle(page)
+            await scan(page, at('/ask with the history sheet open'))
+          })
+        }
+      })
+    }
+  }
+})
+
+// Sign-in and My settings (SP6). Every sign-in step (start, password, SSO, the MFA picker, the code and
+// the recovery code), the three link pages (accept invite, forgot, reset: the last two are the "ask your
+// administrator" state while `auth.passwordReset` is off, BB-604) and the four settings sections, with Notifications once more with its unsaved-changes bar open, at the widths the spec
+// names (1440, 1180, 390), in light, dark and Arabic. The heights keep the product panel's sample card
+// laid out at the two wide widths (it hides under 760px tall: at 1280x720 the quick scans above never
+// draw it, so its contrast was never measured). Each state is opened by support/auth-pages.ts, which
+// finds controls by test id and field name, so the same driver runs in Arabic. In Arabic each page is
+// scanned twice: axe never measures colour contrast on Arabic-only text, so a second pass swaps the Arabic
+// letters for Latin ones (the colours stay) and measures that (support/axe.ts, scanArabicContrast).
+const IDENTITY_VIEWPORTS = [
+  { width: 1440, height: 900 },
+  { width: 1180, height: 820 },
+  { width: 390, height: 844 },
+] as const
+const IDENTITY_MODES = ['light', 'dark', 'rtl'] as const
+
+for (const { width, height } of IDENTITY_VIEWPORTS) {
+  for (const mode of IDENTITY_MODES) {
+    test.describe(`Journey 70 — accessibility: sign-in and My settings, ${width}px, ${mode}`, () => {
+      test.use({ viewport: { width, height } })
+      test.beforeEach(async ({ page }) => {
+        if (mode === 'rtl') await page.context().addCookies([{ name: 'dms_locale', value: 'ar', url: 'http://localhost:4173' }])
+      })
+
+      for (const which of AUTH_PAGES) {
+        test(`sign-in: ${which}`, async ({ page }) => {
+          await openAuthPage(page, which)
+          await settlePage(page, mode === 'rtl')
+          if (mode === 'dark') await forceDark(page)
+          await scan(page, `${mode} ${width}px sign-in ${which}`)
+          if (mode === 'rtl') await scanArabicContrast(page, `${mode} ${width}px sign-in ${which}`)
+        })
+      }
+
+      for (const which of SETTINGS_PAGES) {
+        test(`settings: ${which}`, async ({ page }) => {
+          await openSettingsPage(page, which)
+          await settlePage(page, mode === 'rtl')
+          if (mode === 'dark') await forceDark(page)
+          await scan(page, `${mode} ${width}px settings ${which}`)
+          if (mode === 'rtl') await scanArabicContrast(page, `${mode} ${width}px settings ${which}`)
+        })
+      }
+    })
+  }
+}

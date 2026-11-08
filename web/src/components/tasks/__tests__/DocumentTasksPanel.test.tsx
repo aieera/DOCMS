@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
 
+import { formatDayMonth } from '@/lib/formatters'
 import { server } from '@/test/mocks/server'
 import { DocumentTasksPanel } from '@/components/tasks/DocumentTasksPanel'
 import { useAuthStore } from '@/store/authStore'
@@ -74,6 +75,57 @@ describe('DocumentTasksPanel', () => {
 
     expect(await screen.findByText('No open tasks for this document.')).toBeInTheDocument()
     expect(screen.getByTestId('document-new-task')).toBeInTheDocument()
+  })
+
+  it('is headed by an h2 and an "Add task" ghost button of 28px at 13px', async () => {
+    server.use(
+      http.get('*/api/v1/tasks', () => HttpResponse.json({ items: [], total: 0, limit: 20, offset: 0 })),
+    )
+    renderPanel()
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Tasks' })).toBeInTheDocument()
+    const add = screen.getByRole('button', { name: 'Add task' })
+    expect(add).toBe(screen.getByTestId('document-new-task'))
+    expect(add).toHaveClass('h-7', 'text-[13px]')
+    await screen.findByText('No open tasks for this document.')
+  })
+
+  it('draws the empty note as a dashed box', async () => {
+    server.use(
+      http.get('*/api/v1/tasks', () => HttpResponse.json({ items: [], total: 0, limit: 20, offset: 0 })),
+    )
+    renderPanel()
+
+    expect(await screen.findByText('No open tasks for this document.')).toHaveClass('border-dashed')
+  })
+
+  it('names a task\'s status and due date in words', async () => {
+    server.use(
+      http.get('*/api/v1/tasks', () =>
+        HttpResponse.json({
+          items: [{ ...TASK, status: 'in_progress', due_at: '2999-01-01T12:00:00Z' }],
+          total: 1,
+          limit: 20,
+          offset: 0,
+        }),
+      ),
+    )
+    renderPanel()
+
+    const row = await screen.findByTestId('document-task-t1')
+    expect(within(row).getByText('In progress')).toBeInTheDocument()
+    expect(within(row).getByTestId('task-due')).toHaveTextContent(formatDayMonth('2999-01-01T12:00:00Z'))
+  })
+
+  it('shows no due date for a task without one', async () => {
+    server.use(
+      http.get('*/api/v1/tasks', () => HttpResponse.json({ items: [TASK], total: 1, limit: 20, offset: 0 })),
+    )
+    renderPanel()
+
+    const row = await screen.findByTestId('document-task-t1')
+    expect(within(row).getByText('To do')).toBeInTheDocument()
+    expect(within(row).queryByTestId('task-due')).not.toBeInTheDocument()
   })
 
   it('opens the create dialog pre-linked to this document', async () => {

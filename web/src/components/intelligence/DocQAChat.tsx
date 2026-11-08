@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { History, MessageSquare, Send, Sparkles, Square } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { ArrowUp, History, Plus, Sparkles, Square } from 'lucide-react'
 
 import {
   getQAHistory,
@@ -11,10 +12,10 @@ import {
   type QAStreamEvent,
 } from '@/api/doc-qa'
 import { Button } from '@/components/ui/shadcn/button'
-import { AnswerMarkdown } from '@/components/ai/AnswerMarkdown'
-import { CitationList } from './CitationHighlight'
+import { Bubble } from './DocQABubble'
+import { updateLastAssistant, type UIMessage } from './docQAMessages'
 import { SuggestedQuestions } from './SuggestedQuestions'
-import { formatUsd } from '@/lib/formatters'
+import { formatDateTime } from '@/lib/formatters'
 
 interface Props {
   documentId: string
@@ -23,23 +24,8 @@ interface Props {
   onJumpToCitation?: (c: Citation) => void
 }
 
-interface UIMessage {
-  role: 'user' | 'assistant'
-  content: string
-  citations?: Citation[]
-  pending?: boolean
-  // Filled from the SSE 'done' event so the bubble can show
-  // tokens/cost/latency under the answer.
-  usage?: {
-    model: string
-    input_tokens: number
-    output_tokens: number
-    cost_usd: number
-    elapsed_ms: number
-  }
-}
-
 export function DocQAChat({ documentId, onJumpToCitation }: Props) {
+  const { t } = useTranslation('documents')
   const qc = useQueryClient()
   const [input, setInput] = useState('')
   const [conversationId, setConversationId] = useState<string | undefined>()
@@ -47,7 +33,9 @@ export function DocQAChat({ documentId, onJumpToCitation }: Props) {
   const [streaming, setStreaming] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
+  const mounted = useRef(true)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const titleId = useId()
 
   const { data: history } = useQuery({
     queryKey: ['qa-history', documentId],
@@ -55,8 +43,20 @@ export function DocQAChat({ documentId, onJumpToCitation }: Props) {
     enabled: showHistory,
   })
 
-  // Auto-scroll to latest message when content changes.
+  // Switching away from the tab unmounts the chat: stop the stream rather than let it keep spending
+  // tokens, and let nothing that is still in flight set state on a component that is gone.
   useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      abortRef.current?.abort()
+    }
+  }, [])
+
+  // Auto-scroll to latest message when content changes. The list is there before the first message
+  // now (it is the live log), so an empty list has nothing to follow.
+  useEffect(() => {
+    if (messages.length === 0) return
     scrollRef.current?.scrollTo({
       top: scrollRef.current.scrollHeight,
       behavior: 'smooth',
@@ -83,6 +83,7 @@ export function DocQAChat({ documentId, onJumpToCitation }: Props) {
         conversationId,
         signal: ctrl.signal,
         onEvent: (evt: QAStreamEvent) => {
+          if (!mounted.current) return
           if (evt.type === 'conversation') {
             setConversationId(evt.conversation_id)
             return
@@ -108,6 +109,7 @@ export function DocQAChat({ documentId, onJumpToCitation }: Props) {
               content: evt.full_text || a.content,
               citations: evt.citations,
               pending: false,
+              notSearched: Number(evt.not_indexed_count) > 0,
               usage: {
                 model: evt.model,
                 input_tokens: evt.input_tokens ?? 0,
@@ -123,20 +125,22 @@ export function DocQAChat({ documentId, onJumpToCitation }: Props) {
             setMessages((m) => updateLastAssistant(m, (a) => ({
               ...a,
               content: a.content
-                ? `${a.content}\n\n> ⚠️ The answer was cut off (${evt.message}). Try asking again.`
-                : `Error: ${evt.message}`,
+                ? `${a.content}\n\n> ⚠️ ${t('viewer.qa.cut_off', { message: evt.message })}`
+                : t('viewer.qa.error', { message: evt.message }),
               pending: false,
             })))
           }
         },
       })
     } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Request failed'
+      // The abort of an unmount is not a failure to show.
+      if (!mounted.current) return
+      const msg = e instanceof Error ? e.message : t('viewer.qa.failed')
       setMessages((m) => updateLastAssistant(m, (a) => ({
-        ...a, content: a.content || `Error: ${msg}`, pending: false,
+        ...a, content: a.content || t('viewer.qa.error', { message: msg }), pending: false,
       })))
     } finally {
-      setStreaming(false)
+      if (mounted.current) setStreaming(false)
       abortRef.current = null
       qc.invalidateQueries({ queryKey: ['qa-history', documentId] })
     }
@@ -173,29 +177,30 @@ export function DocQAChat({ documentId, onJumpToCitation }: Props) {
   }
 
   return (
-    <div className="flex h-[600px] flex-col rounded-2xl bg-card shadow-sm">
-      <div className="flex items-center justify-between border-b border-border px-4 py-2 text-sm font-medium">
-        <div className="flex items-center gap-2">
-          <MessageSquare className="h-4 w-4 text-primary" />
-          Ask about this document
-        </div>
-        <div className="flex items-center gap-2">
-          <Button size="sm" variant="ghost" onClick={() => setShowHistory((v) => !v)}>
-            <History className="me-1 h-4 w-4" />
-            History
+    <div className="flex flex-col gap-3" data-testid="doc-qa">
+      {/* The section titles itself, like the tags and the description: the inspector adds no heading. */}
+      <div className="flex items-center justify-between gap-2">
+        <h2 id={titleId} className="flex items-center gap-2 text-sm leading-5 font-semibold">
+          <Sparkles aria-hidden className="h-4 w-4 text-primary" />
+          {t('viewer.qa.title')}
+        </h2>
+        <div className="flex items-center gap-1">
+          <Button size="sm" variant="ghost" aria-expanded={showHistory} onClick={() => setShowHistory((v) => !v)}>
+            <History aria-hidden />
+            {t('viewer.qa.history')}
           </Button>
           <Button size="sm" variant="ghost" onClick={newConversation}>
-            <Sparkles className="me-1 h-4 w-4" />
-            New
+            <Plus aria-hidden />
+            {t('viewer.qa.new')}
           </Button>
         </div>
       </div>
 
       {showHistory && (
-        <div className="border-b border-border px-4 py-2 text-xs">
-          <div className="mb-1 text-muted-foreground">Previous conversations</div>
+        <div className="rounded-lg border border-border px-3 py-2 text-xs">
+          <div className="mb-1 text-muted-foreground">{t('viewer.qa.previous')}</div>
           {(history?.conversations ?? []).length === 0 ? (
-            <div className="text-muted-foreground">No history yet.</div>
+            <div className="text-muted-foreground">{t('viewer.qa.no_history')}</div>
           ) : (
             <ul className="space-y-1">
               {history!.conversations.map((c) => (
@@ -204,10 +209,8 @@ export function DocQAChat({ documentId, onJumpToCitation }: Props) {
                     onClick={() => loadConversation(c)}
                     className="block w-full truncate rounded-md px-2 py-1 text-start hover:bg-muted"
                   >
-                    <span className="text-foreground">{c.title}</span>
-                    <span className="ms-2 text-muted-foreground">
-                      {new Date(c.updated_at).toLocaleString()}
-                    </span>
+                    <span dir="auto" className="text-foreground">{c.title}</span>
+                    <span className="ms-2 text-muted-foreground">{formatDateTime(c.updated_at)}</span>
                   </button>
                 </li>
               ))}
@@ -216,26 +219,31 @@ export function DocQAChat({ documentId, onJumpToCitation }: Props) {
         </div>
       )}
 
-      <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
-        {messages.length === 0 && !streaming && (
-          <div className="text-sm text-muted-foreground">
-            Ask a question to start. Answers cite the document.
-          </div>
+      {/* The answers sit above the question box, in a log a screen reader announces as it grows
+          (C-M-11). It is there from the start, so the first answer is announced too; it holds the
+          hint until the first question, and is busy while an answer streams in. */}
+      <div
+        ref={scrollRef}
+        role="log"
+        aria-labelledby={titleId}
+        aria-busy={streaming || undefined}
+        className="max-h-[360px] space-y-3 overflow-y-auto"
+      >
+        {messages.length === 0 && !streaming ? (
+          <p className="text-sm text-muted-foreground">{t('viewer.qa.empty')}</p>
+        ) : (
+          messages.map((m, i) => <Bubble key={i} message={m} onJumpToCitation={onJumpToCitation} />)
         )}
-        {messages.map((m, i) => (
-          <Bubble
-            key={i}
-            message={m}
-            onJumpToCitation={onJumpToCitation}
-          />
-        ))}
       </div>
 
       {messages.length === 0 && (
-        <SuggestedQuestions onPick={(q) => submit(q)} />
+        // The chips carry their own 16px of padding, which the section already provides.
+        <div className="-mx-4 -my-2">
+          <SuggestedQuestions onPick={(q) => submit(q)} />
+        </div>
       )}
 
-      <div className="flex items-end gap-2 border-t border-border bg-background/40 px-3 py-3">
+      <div className="flex flex-col gap-2">
         <textarea
           value={input}
           onChange={(e) => setInput(e.target.value)}
@@ -245,106 +253,27 @@ export function DocQAChat({ documentId, onJumpToCitation }: Props) {
               submit()
             }
           }}
-          placeholder="Ask a question…"
-          rows={1}
-          className="flex-1 resize-none rounded-xl border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-1 focus:ring-offset-background"
+          aria-label={t('viewer.qa.input_label')}
+          placeholder={t('viewer.qa.placeholder')}
+          // An empty field has no text to take a direction from: the placeholder follows the page.
+          dir={input ? 'auto' : undefined}
+          rows={3}
+          className="w-full resize-none rounded-md border border-input bg-outline-bg px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:shadow-focus-halo focus-visible:outline-none"
         />
-        {streaming ? (
-          <Button size="sm" variant="outline" onClick={cancel} aria-label="Stop">
-            <Square className="h-4 w-4" />
-          </Button>
-        ) : (
-          <Button size="sm" disabled={!input.trim()} onClick={() => submit()} aria-label="Send">
-            <Send className="h-4 w-4" />
-          </Button>
-        )}
+        <div className="flex justify-end">
+          {streaming ? (
+            <Button size="sm" variant="outline" onClick={cancel}>
+              <Square aria-hidden />
+              {t('viewer.qa.stop')}
+            </Button>
+          ) : (
+            <Button size="sm" disabled={!input.trim()} onClick={() => submit()}>
+              <ArrowUp aria-hidden />
+              {t('viewer.qa.ask')}
+            </Button>
+          )}
+        </div>
       </div>
     </div>
   )
-}
-
-function Bubble({
-  message,
-  onJumpToCitation,
-}: {
-  message: UIMessage
-  onJumpToCitation?: (c: Citation) => void
-}) {
-  const isUser = message.role === 'user'
-  return (
-    <div className={['flex', isUser ? 'justify-end' : 'justify-start'].join(' ')}>
-      <div
-        className={[
-          'max-w-[85%] rounded-2xl px-3 py-2 text-sm shadow-xs',
-          isUser
-            ? 'bg-primary text-primary-foreground'
-            : 'bg-muted text-foreground',
-        ].join(' ')}
-      >
-        {!isUser && message.content ? (
-          // Assistant answers arrive as Markdown — render it instead of
-          // showing raw `**bold**` / `-` syntax. User bubbles stay plain.
-          <AnswerMarkdown
-            text={message.content}
-            className="prose prose-sm max-w-none dark:prose-invert"
-          />
-        ) : (
-          <div className="whitespace-pre-wrap">
-            {message.content || (message.pending ? <TypingDots /> : '')}
-          </div>
-        )}
-        {!isUser && message.citations && message.citations.length > 0 && (
-          <CitationList
-            citations={message.citations}
-            onJumpTo={onJumpToCitation}
-          />
-        )}
-        {!isUser && message.usage && !message.pending && (
-          <UsageChip usage={message.usage} />
-        )}
-      </div>
-    </div>
-  )
-}
-
-function UsageChip({ usage }: { usage: NonNullable<UIMessage['usage']> }) {
-  const cost = formatUsd(usage.cost_usd)
-  const seconds = (usage.elapsed_ms / 1000).toFixed(1)
-  return (
-    <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-border/60 pt-1.5 text-[10px] text-muted-foreground">
-      <span className="font-mono">{usage.model}</span>
-      <span>·</span>
-      <span title={`${usage.input_tokens.toLocaleString()} input + ${usage.output_tokens.toLocaleString()} output`}>
-        {usage.input_tokens.toLocaleString()} → {usage.output_tokens.toLocaleString()} tok
-      </span>
-      <span>·</span>
-      <span>{cost}</span>
-      <span>·</span>
-      <span>{seconds}s</span>
-    </div>
-  )
-}
-
-function TypingDots() {
-  return (
-    <span className="inline-flex gap-1">
-      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
-      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current [animation-delay:120ms]" />
-      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current [animation-delay:240ms]" />
-    </span>
-  )
-}
-
-function updateLastAssistant(
-  msgs: UIMessage[],
-  fn: (m: UIMessage) => UIMessage,
-): UIMessage[] {
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    if (msgs[i].role === 'assistant') {
-      const next = [...msgs]
-      next[i] = fn(msgs[i])
-      return next
-    }
-  }
-  return msgs
 }

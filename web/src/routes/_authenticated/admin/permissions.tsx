@@ -62,6 +62,7 @@ export function PermissionsPage() {
     return (
       <div>
         <PageHeader
+          variant="section"
           title={t('identity.permissions.title')}
           description={t('identity.permissions.description')}
         />
@@ -75,6 +76,7 @@ export function PermissionsPage() {
   return (
     <div>
       <PageHeader
+        variant="section"
         title={t('identity.permissions.title')}
         description={t('identity.permissions.description')}
       />

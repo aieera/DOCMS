@@ -25,6 +25,10 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   icon?: ReactNode
 }
 
+// A number, an address or a link reads left to right in any language. In an RTL page a typed
+// "+971…" otherwise shows its sign after the digits (QA 2026-11-07).
+const LTR_TYPES = new Set(['tel', 'email', 'url'])
+
 const InputBase = forwardRef<
   HTMLInputElement,
   Omit<InputProps, 'label' | 'error'> & { hasError?: boolean }
@@ -33,6 +37,7 @@ const InputBase = forwardRef<
     <input
       ref={ref}
       type={type}
+      dir={type && LTR_TYPES.has(type) ? 'ltr' : undefined}
       aria-invalid={hasError || undefined}
       className={cn(
         'flex h-9 w-full rounded-md border border-input bg-outline-bg px-3 py-1 text-sm text-foreground transition-shadow',

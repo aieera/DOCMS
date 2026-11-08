@@ -1,6 +1,8 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { PageHeader } from '@/components/shared/PageHeader'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/shadcn/tabs'
+import { routeLabelKey } from '@/lib/routeMeta'
 import { BillingPage } from './billing'
 import { LicensePage } from './tenant/license'
 
@@ -18,6 +20,8 @@ function SubscriptionPage() {
   const active: Tab = tab ?? 'plan'
   return (
     <div className="space-y-4">
+      {/* The hub owns the one h1, named as its card and crumb are; the tabs' panels are sections. */}
+      <PageHeader noMargin title={t(routeLabelKey('/admin/subscription'))} description={t('admin.card.admin_subscription.desc')} />
       <Tabs value={active} onValueChange={(v) => navigate({ to: '/admin/subscription', search: { tab: v as Tab } })}>
         <TabsList>
           <TabsTrigger value="plan">{t('adm.sub.tab_plan')}</TabsTrigger>

@@ -321,13 +321,7 @@ func (h *WatermarkHandler) download(w http.ResponseWriter, r *http.Request) {
 // inlineSafeMime reports whether a media type is safe to serve with an inline
 // disposition (cannot execute script in our origin). Notably excludes text/html
 // and image/svg+xml.
-func inlineSafeMime(mime string) bool {
-	switch mime {
-	case "application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp":
-		return true
-	}
-	return false
-}
+func inlineSafeMime(mime string) bool { return storage.InlineSafeMIME(mime) }
 
 // ---- helpers ------------------------------------------------------------
 

@@ -42,7 +42,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/workflows/instances/{id}/timeline", h.getInstanceTimeline)
 	mux.HandleFunc("POST /api/v1/workflows/instances/{id}/signal", h.signalStep)
 	mux.HandleFunc("POST /api/v1/workflows/instances/{id}/cancel", h.cancelInstance)
-	mux.HandleFunc("GET /api/v1/workflows/documents/{document_id}", h.getActiveInstanceByDocument)
+	mux.HandleFunc("GET /api/v1/workflows/documents/{document_id}", h.getLatestInstanceByDocument)
 	mux.HandleFunc("GET /api/v1/workflows/tasks/mine", h.listMyTasks)
 	mux.HandleFunc("GET /api/v1/workflows/tasks", h.listTasks)
 }
@@ -75,17 +75,45 @@ func (h *Handler) createDefinition(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "X-Tenant-ID and X-User-ID required")
 		return
 	}
-	var body createDefBody
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" {
-		writeError(w, http.StatusBadRequest, "name required")
+	body, ok := decodeDefinition(w, r)
+	if !ok {
 		return
 	}
 	def, err := h.svc.CreateDefinition(r.Context(), tenantID, body.Name, body.Description, userID, body.Visibility, body.Steps)
 	if err != nil {
+		if writeInvalidDefinition(w, err) {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "create failed")
 		return
 	}
 	writeJSON(w, http.StatusCreated, def)
+}
+
+// decodeDefinition reads a create/update body. A body that does not decode
+// and a body with no name are different mistakes, and say so.
+func decodeDefinition(w http.ResponseWriter, r *http.Request) (createDefBody, bool) {
+	var body createDefBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid workflow definition: "+err.Error())
+		return body, false
+	}
+	if body.Name == "" {
+		writeError(w, http.StatusBadRequest, "name required")
+		return body, false
+	}
+	return body, true
+}
+
+// writeInvalidDefinition answers 422 with the steps' problems when err is a
+// template the engine could not run, and reports whether it did.
+func writeInvalidDefinition(w http.ResponseWriter, err error) bool {
+	var invalid *model.InvalidDefinitionError
+	if !errors.As(err, &invalid) {
+		return false
+	}
+	writeError(w, http.StatusUnprocessableEntity, invalid.Error())
+	return true
 }
 
 type startBody struct {
@@ -105,6 +133,9 @@ func (h *Handler) startInstance(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, service.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		if writeInvalidDefinition(w, err) {
 			return
 		}
 		h.log.Error().Err(err).Msg("start instance")
@@ -291,9 +322,8 @@ func (h *Handler) updateDefinition(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "X-Tenant-ID required")
 		return
 	}
-	var body createDefBody
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" {
-		writeError(w, http.StatusBadRequest, "name required")
+	body, ok := decodeDefinition(w, r)
+	if !ok {
 		return
 	}
 	def, err := h.svc.UpdateDefinition(r.Context(), tenantID, id, body.Name, body.Description, body.Steps)
@@ -327,6 +357,7 @@ func (h *Handler) writeDefinitionWriteError(w http.ResponseWriter, err error, op
 		writeError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, service.ErrForbidden):
 		writeError(w, http.StatusForbidden, "only the template owner or an admin may change it")
+	case writeInvalidDefinition(w, err):
 	default:
 		h.log.Error().Err(err).Str("op", op).Msg("workflow definition write")
 		writeError(w, http.StatusInternalServerError, op+" failed")
@@ -363,19 +394,19 @@ func (h *Handler) listInstances(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, insts)
 }
 
-// getActiveInstanceByDocument is the per-document Workflow tab read.
-// Returns {instance, tasks} bundle so the FE renders the timeline
-// without a second round trip. 204 (no body) when the document has
-// no active workflow — distinct from 404 "document doesn't exist"
-// which the doc service handles.
-func (h *Handler) getActiveInstanceByDocument(w http.ResponseWriter, r *http.Request) {
+// getLatestInstanceByDocument is the per-document Workflow tab read: the
+// document's most recent run, running or ended. Returns {instance, tasks}
+// bundle so the FE renders the timeline without a second round trip. 204
+// (no body) when the document has never had a workflow — distinct from 404
+// "document doesn't exist" which the doc service handles.
+func (h *Handler) getLatestInstanceByDocument(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	docID := r.PathValue("document_id")
 	if tenantID == "" {
 		writeError(w, http.StatusBadRequest, "X-Tenant-ID required")
 		return
 	}
-	inst, tasks, err := h.svc.GetActiveInstanceByDocument(r.Context(), tenantID, docID)
+	inst, tasks, err := h.svc.GetLatestInstanceByDocument(r.Context(), tenantID, docID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "lookup failed")
 		return

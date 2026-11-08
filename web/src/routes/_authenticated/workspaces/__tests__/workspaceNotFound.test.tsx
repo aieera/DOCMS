@@ -25,12 +25,9 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ),
 }))
 
-// The route module transitively imports the document viewer, which
-// pulls pdf.js — it touches DOMMatrix at import time and jsdom has no
-// such global. Nothing under test renders it.
-vi.mock('@/components/viewer/DocumentPreview', () => ({ DocumentPreview: () => null }))
-vi.mock('@/components/viewer/PDFViewer', () => ({ PDFViewer: () => null }))
-vi.mock('@/components/viewer/PDFLayoutViewer', () => ({ PDFLayoutViewer: () => null }))
+// The route module transitively imports the document viewer (Quick look), which pulls pdf.js: it
+// touches DOMMatrix at import time and jsdom has no such global (PF-9). Nothing under test renders it.
+vi.mock('@/components/viewer/document/DocumentViewer', () => ({ DocumentViewer: () => null }))
 
 import {
   WorkspaceUnavailable,

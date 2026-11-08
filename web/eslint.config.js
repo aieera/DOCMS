@@ -86,6 +86,22 @@ export default tseslint.config(
           caughtErrorsIgnorePattern: '^_',
         },
       ],
+      // Formatting that falls back to the browser locale ignores the UI
+      // language and the Latin-digit rule: `new Intl.X(undefined, …)` and
+      // an argument-less `toLocaleString()`. Use intlLocale() and the
+      // helpers in lib/formatters (spec SP1 §4). A warning, not an error:
+      // existing call sites are migrated by the work that touches them.
+      'no-restricted-syntax': [
+        'warn',
+        {
+          selector: "NewExpression[callee.object.name='Intl'][arguments.0.name='undefined']",
+          message: 'Use intlLocale() / lib/formatters (spec SP1 §4)',
+        },
+        {
+          selector: "CallExpression[callee.property.name='toLocaleString'][arguments.length=0]",
+          message: 'Use intlLocale() / lib/formatters (spec SP1 §4)',
+        },
+      ],
       // React fast-refresh — only allow component exports + hook
       // exports from .tsx files (default Vite recommendation).
       'react-refresh/only-export-components': [

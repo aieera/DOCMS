@@ -1,4 +1,4 @@
-import { useId, useState, type KeyboardEvent } from 'react'
+import { useId, useRef, useState, type KeyboardEvent } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { Sparkles } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -7,6 +7,8 @@ import { Button } from '@/components/ui/shadcn/button'
 import { Textarea } from '@/components/ui/shadcn/textarea'
 import { Label } from '@/components/ui/label'
 import { MAX_QUESTION_LEN } from '@/lib/askLimits'
+import { ComposerHint } from '@/components/ask/ComposerHint'
+import { focusBoxFromFrame, isSendEnter } from '@/components/ask/composer'
 import { WidgetCard } from './WidgetCard'
 
 /**
@@ -15,11 +17,15 @@ import { WidgetCard } from './WidgetCard'
  * page asks once on arrival, so the answer streams in the full chat view with
  * its history and scope selector. Not `/ask?q=`: a URL can be crafted by
  * anyone, so the Ask page only ever prefills from `q` and never sends it.
+ *
+ * Its keys and hint are the Ask page composer's (components/ask/composer.ts): Enter sends,
+ * Shift+Enter is a newline, and a press anywhere on the composer focuses the box.
  */
 export function AskCard() {
   const { t } = useTranslation('common')
   const navigate = useNavigate()
   const [text, setText] = useState('')
+  const boxRef = useRef<HTMLTextAreaElement>(null)
   const inputId = useId()
   const hintId = useId()
   const question = text.trim()
@@ -30,13 +36,7 @@ export function AskCard() {
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== 'Enter' || e.shiftKey) return
-    // Enter is also how a composing input method (CJK, Indic and
-    // transliteration keyboards) accepts its candidate text, and that Enter
-    // must not send. Chromium and Firefox flag it with `isComposing`. Safari
-    // ends the composition before `keydown`, so there `isComposing` is already
-    // false and the event reports `keyCode` 229 instead.
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    if (!isSendEnter(e)) return
     e.preventDefault()
     submit()
   }
@@ -55,10 +55,15 @@ export function AskCard() {
         </span>
       }
     >
-      <div className="flex flex-1 flex-col gap-3">
+      <div
+        className="flex flex-1 cursor-text flex-col gap-3"
+        onMouseDown={(e) => focusBoxFromFrame(e, boxRef.current)}
+        data-testid="ask-card-composer"
+      >
         <div className="space-y-1.5">
           <Label htmlFor={inputId}>{t('dashboard.ask.label')}</Label>
           <Textarea
+            ref={boxRef}
             id={inputId}
             dir="auto"
             rows={3}
@@ -73,7 +78,7 @@ export function AskCard() {
         </div>
         {/* mt-auto: when the grid row stretches the card, the footer stays at its bottom. */}
         <div className="mt-auto flex items-center justify-between gap-3">
-          <p id={hintId} className="min-w-0 text-caption text-muted-foreground">{t('dashboard.ask.hint')}</p>
+          <ComposerHint id={hintId} className="min-w-0" />
           <Button type="button" onClick={submit} disabled={!question} className="shrink-0">
             {t('dashboard.ask.submit')}
           </Button>

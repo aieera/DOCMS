@@ -1,6 +1,7 @@
 import { PasswordInput } from '@/components/ui/PasswordInput'
 import { copyText } from '@/lib/clipboard'
 import { useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Dialog } from '@/components/ui/Dialog'
 import { Button } from '@/components/ui/shadcn/button'
@@ -15,6 +16,7 @@ import { listUserDirectory, type DirectoryUser } from '@/api/auth'
 import { grantPermission } from '@/api/permissions'
 import { readErrorMessage } from '@/api/client'
 import { useAuthStore } from '@/store/authStore'
+import { isolate } from '@/lib/bidi'
 
 interface Props { open: boolean; onOpenChange: (o: boolean) => void; documentId: string; documentTitle: string }
 
@@ -42,6 +44,7 @@ const PEOPLE_CAPABILITIES = [
 ] as const
 
 export function ShareDialog({ open, onOpenChange, documentId, documentTitle }: Props) {
+  const { t } = useTranslation()
   const qc = useQueryClient()
   const selfId = useAuthStore((s) => s.user?.id)
   const [expiryHours, setExpiryHours] = useState('168')
@@ -93,13 +96,13 @@ export function ShareDialog({ open, onOpenChange, documentId, documentTitle }: P
       try {
         await grantPermission('document', documentId, 'user', u.id, capability)
       } catch (err: unknown) {
-        failed.push({ name, reason: readErrorMessage(err) ?? 'the server rejected the request' })
+        failed.push({ name, reason: readErrorMessage(err) ?? t('documents.share.rejected') })
       }
     }
     setCreating(false)
     qc.invalidateQueries({ queryKey: ['permissions', 'document', documentId] })
     if (failed.length === 0) {
-      toast.success(`Shared with ${selected.length} ${selected.length === 1 ? 'person' : 'people'}`)
+      toast.success(t('documents.share.shared', { count: selected.length }))
       setSelected([])
       onOpenChange(false)
       return
@@ -108,8 +111,11 @@ export function ShareDialog({ open, onOpenChange, documentId, documentTitle }: P
     // reason, since a batch usually fails for one shared cause.
     toast.error(
       failed.length === 1
-        ? `Could not share with ${failed[0].name}: ${failed[0].reason}`
-        : `Could not share with ${failed.map((f) => f.name).join(', ')} — ${failed[0].reason}`,
+        ? t('documents.share.failed_single', { name: isolate(failed[0].name), reason: failed[0].reason })
+        : t('documents.share.failed_batch', {
+          names: failed.map((f) => isolate(f.name)).join(t('documents.share.names_separator')),
+          reason: failed[0].reason,
+        }),
     )
     const failedNames = new Set(failed.map((f) => f.name))
     setSelected((prev) => prev.filter((u) => failedNames.has(u.display_name || u.email)))
@@ -120,7 +126,7 @@ export function ShareDialog({ open, onOpenChange, documentId, documentTitle }: P
     try {
       if (mode === 'zt') {
         if (!ztRecipientEmail) {
-          toast.error('Recipient email required for zero-trust share')
+          toast.error(t('documents.share.zt_email_required'))
           return
         }
         // Get the latest version_id — the ZT endpoint pins to a
@@ -128,7 +134,7 @@ export function ShareDialog({ open, onOpenChange, documentId, documentTitle }: P
         const versions = await getVersions(documentId)
         const latest = versions[0]
         if (!latest?.id) {
-          toast.error('Document has no versions to share')
+          toast.error(t('documents.share.zt_no_versions'))
           return
         }
         const result = await createZTShare({
@@ -139,7 +145,7 @@ export function ShareDialog({ open, onOpenChange, documentId, documentTitle }: P
           max_views: Number(ztMaxViews) || 0,
         })
         setShareUrl(result.share_url)
-        toast.success('Zero-trust share created')
+        toast.success(t('documents.share.zt_created'))
         return
       }
 
@@ -149,11 +155,11 @@ export function ShareDialog({ open, onOpenChange, documentId, documentTitle }: P
         permissions: permissionOptions[permission],
       })
       if (!link.token) {
-        toast.error('Share link created, but token missing from response')
+        toast.error(t('documents.share.link_no_token'))
         return
       }
       setShareUrl(`${window.location.origin}/shared/${link.token}`)
-      toast.success('Share link created')
+      toast.success(t('documents.share.link_created'))
     } catch (err: unknown) {
       // Turn-1 follow-up: getVersions now THROWS UnknownListShapeError
       // on malformed list responses (Wave 5 pattern 3); creating a
@@ -161,7 +167,7 @@ export function ShareDialog({ open, onOpenChange, documentId, documentTitle }: P
       // the backend's envelope so the user sees the actual cause
       // ("link limit reached", "no versions to share", etc.) rather
       // than a generic 'Failed to create share link'.
-      toast.error(readErrorMessage(err) ?? 'Failed to create share link')
+      toast.error(readErrorMessage(err) ?? t('documents.share.link_failed'))
     } finally {
       setCreating(false)
     }
@@ -169,7 +175,7 @@ export function ShareDialog({ open, onOpenChange, documentId, documentTitle }: P
 
   const copyLink = () => {
     copyText(shareUrl)
-    toast.success('Link copied to clipboard')
+    toast.success(t('documents.share.link_copied'))
   }
 
   return (

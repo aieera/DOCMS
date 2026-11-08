@@ -63,6 +63,7 @@ export function ResidencyPage() {
   return (
     <div>
       <PageHeader
+        variant="section"
         title={t('adm.res.title')}
         description={t('adm.res.description')}
       />

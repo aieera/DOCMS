@@ -346,6 +346,19 @@ func defaultOrder(n, fallback int) int {
 	return n
 }
 
+// DocumentTitleTx returns the document's title, "" when RLS hides it or it is
+// gone. Run it in the caller's tenant tx: documents is FORCE-RLS.
+func (r *Repository) DocumentTitleTx(ctx context.Context, q RowQuerier, tenantID, documentID string) (string, error) {
+	var title string
+	err := q.QueryRow(ctx,
+		`SELECT COALESCE(title, '') FROM documents WHERE tenant_id = $1 AND id = $2`,
+		tenantID, documentID).Scan(&title)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return title, err
+}
+
 // UpdateStatus sets the request status. ErrNotFound when no row matched —
 // an unknown id, another tenant's id, or a row RLS hides — so a caller never
 // reports a transition that did not happen.

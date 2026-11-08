@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/aieera/sedoc/pkg/auth"
+	"github.com/aieera/sedoc/services/signature/internal/service"
 )
 
 // RegisterSeal mounts the internal server-seal endpoint (ADR 0025). main.go
@@ -66,7 +68,7 @@ func (h *Handler) sealCeremony(w http.ResponseWriter, r *http.Request) {
 	}
 	res, alreadySealed, err := h.svc.SealCeremonyForRequest(r.Context(), tenantID, body.DocumentID, body.VersionID, initiatedBy, body.RequestID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeSealError(w, err)
 		return
 	}
 	if alreadySealed {
@@ -100,8 +102,18 @@ func (h *Handler) sealVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.svc.SealVersion(r.Context(), tenantID, body.DocumentID, body.VersionID, userID, body.SignerName, body.Reason)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeSealError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// writeSealError answers a seal that failed. A version that is not a PDF can
+// never carry a PAdES seal: the request is at fault and no retry will help.
+func writeSealError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	if errors.Is(err, service.ErrNotSealable) {
+		status = http.StatusUnprocessableEntity
+	}
+	writeError(w, status, err.Error())
 }

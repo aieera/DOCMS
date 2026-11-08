@@ -11,6 +11,7 @@ import (
 
 	"github.com/aieera/sedoc/pkg/auth"
 	vdmserr "github.com/aieera/sedoc/pkg/errors"
+	"github.com/aieera/sedoc/pkg/middleware"
 	sedocv1 "github.com/aieera/sedoc/proto/gen/go/sedoc/v1"
 	"github.com/aieera/sedoc/services/storage/internal/model"
 	"github.com/aieera/sedoc/services/storage/internal/service"
@@ -39,6 +40,19 @@ func scopeFromMetadata(ctx context.Context) (*uuid.UUID, *uuid.UUID, *uuid.UUID)
 		return &id
 	}
 	return parse("x-document-id"), parse("x-folder-id"), parse("x-workspace-id")
+}
+
+// signedCopyFromMetadata reports whether the signing pipeline made this call
+// (services/signature PutSignedBlob). Only an internal caller can set the key:
+// no gateway fronts this service, and the document service's storage proxy
+// builds its outbound metadata from scratch.
+func signedCopyFromMetadata(ctx context.Context) bool {
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return false
+	}
+	v := md.Get(middleware.UploadOriginMetadataKey)
+	return len(v) > 0 && v[0] == middleware.UploadOriginSignature
 }
 
 // Handler is the gRPC boundary.
@@ -75,6 +89,7 @@ func (h *Handler) InitiateUpload(ctx context.Context, req *sedocv1.InitiateUploa
 		DocumentID:  docID,
 		FolderID:    folderID,
 		WorkspaceID: workspaceID,
+		SignedCopy:  signedCopyFromMetadata(ctx),
 	})
 	if err != nil {
 		return nil, vdmserr.ToGRPCError(err)
@@ -108,6 +123,7 @@ func (h *Handler) CompleteUpload(ctx context.Context, req *sedocv1.CompleteUploa
 		UploadID:   id,
 		SHA256Hash: req.GetChecksumSha256(),
 		SizeBytes:  req.GetSizeBytes(),
+		SignedCopy: signedCopyFromMetadata(ctx),
 	})
 	if err != nil {
 		return nil, vdmserr.ToGRPCError(err)

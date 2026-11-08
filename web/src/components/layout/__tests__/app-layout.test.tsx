@@ -2,17 +2,30 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 
 import { AppLayout } from '../app-layout'
-import { useUIStore } from '@/store/uiStore'
 
 // The shell's offset logic is what is under test; the rail and header
 // have their own suites, so they are stubbed to keep this one about the
-// layout wrapper.
+// layout wrapper. The route metadata is mocked too: it is a mutable
+// fixture here, and route-shell.test.ts covers how it is derived.
 vi.mock('../app-sidebar', () => ({
   AppSidebar: () => <aside data-testid="sidebar-stub" />,
   MobileSidebar: () => null,
 }))
 vi.mock('../app-topbar', () => ({
   AppTopbar: () => <header data-testid="topbar-stub" />,
+}))
+// The palette has its own suite; here only where AppLayout mounts it matters.
+vi.mock('@/components/ui/CommandPalette', () => ({
+  CommandPalette: () => <div data-testid="palette-stub" />,
+}))
+
+const shell = vi.hoisted(() => ({
+  current: { shell: 'app', flush: false } as { shell: 'app' | 'bare'; flush: boolean },
+  collapsed: false,
+}))
+vi.mock('../route-shell', () => ({
+  useRouteShell: () => shell.current,
+  useRailCollapsed: () => shell.collapsed,
 }))
 
 // <main>'s parent is the padded wrapper that reserves room for the rail.
@@ -21,7 +34,8 @@ function contentColumn() {
 }
 
 beforeEach(() => {
-  useUIStore.setState({ sidebarCollapsed: false })
+  shell.current = { shell: 'app', flush: false }
+  shell.collapsed = false
 })
 
 describe('AppLayout offset', () => {
@@ -29,16 +43,17 @@ describe('AppLayout offset', () => {
     render(<AppLayout><p>page</p></AppLayout>)
     const col = contentColumn()
     expect(col).toHaveClass('shell:ps-60')
-    expect(col).not.toHaveClass('shell:ps-14')
+    expect(col).not.toHaveClass('shell:ps-16')
     expect(col.className).not.toMatch(/\blg:ps-/)
   })
 
-  it('reserves 56px when the rail is collapsed (the collapsed offset wins)', () => {
-    useUIStore.setState({ sidebarCollapsed: true })
+  it('reserves 64px when the rail is collapsed (the collapsed offset wins)', () => {
+    shell.collapsed = true
     render(<AppLayout><p>page</p></AppLayout>)
     const col = contentColumn()
-    expect(col).toHaveClass('shell:ps-14')
+    expect(col).toHaveClass('shell:ps-16')
     expect(col).not.toHaveClass('shell:ps-60')
+    expect(col).not.toHaveClass('shell:ps-14')
     expect(col.className).not.toMatch(/\blg:ps-/)
   })
 
@@ -53,5 +68,88 @@ describe('AppLayout offset', () => {
   it('renders the page inside the main landmark', () => {
     render(<AppLayout><p>page</p></AppLayout>)
     expect(screen.getByRole('main')).toHaveTextContent('page')
+  })
+
+  it('keeps the rail, the header and the skip link in the app shell', () => {
+    render(<AppLayout><p>page</p></AppLayout>)
+    expect(screen.getByTestId('sidebar-stub')).toBeInTheDocument()
+    expect(screen.getByTestId('topbar-stub')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Skip to content' })).toHaveAttribute('href', '#main-content')
+  })
+})
+
+describe('AppLayout command palette', () => {
+  it('mounts exactly one palette in the app shell, outside the content column', () => {
+    render(<AppLayout><p>page</p></AppLayout>)
+    expect(screen.getAllByTestId('palette-stub')).toHaveLength(1)
+    expect(contentColumn()).not.toContainElement(screen.getByTestId('palette-stub'))
+  })
+
+  it('mounts exactly one palette in the bare shell too, where there is no header trigger', () => {
+    shell.current = { shell: 'bare', flush: false }
+    render(<AppLayout><p>page</p></AppLayout>)
+    expect(screen.getAllByTestId('palette-stub')).toHaveLength(1)
+    expect(screen.queryByTestId('topbar-stub')).toBeNull()
+  })
+
+  it('mounts it in a flush app shell', () => {
+    shell.current = { shell: 'app', flush: true }
+    render(<AppLayout><p>page</p></AppLayout>)
+    expect(screen.getAllByTestId('palette-stub')).toHaveLength(1)
+  })
+})
+
+describe('AppLayout bare shell', () => {
+  beforeEach(() => {
+    shell.current = { shell: 'bare', flush: false }
+  })
+
+  it('renders no rail and no header, only the page in a full-viewport main', () => {
+    render(<AppLayout><p>page</p></AppLayout>)
+    expect(screen.queryByTestId('sidebar-stub')).toBeNull()
+    expect(screen.queryByTestId('topbar-stub')).toBeNull()
+    const main = screen.getByRole('main')
+    expect(main).toHaveAttribute('id', 'main-content')
+    expect(main).toHaveClass('h-dvh', 'overflow-auto', 'bg-background')
+    // No padding wrapper: the route owns its layout.
+    expect(main.firstElementChild).toBe(screen.getByText('page'))
+    expect(main.className).not.toMatch(/\bp-\d/)
+  })
+
+  it('keeps the skip link', () => {
+    render(<AppLayout><p>page</p></AppLayout>)
+    expect(screen.getByRole('link', { name: 'Skip to content' })).toHaveAttribute('href', '#main-content')
+  })
+
+  it('ignores the rail state', () => {
+    shell.collapsed = true
+    const { container } = render(<AppLayout><p>page</p></AppLayout>)
+    expect(container.innerHTML).not.toMatch(/shell:ps-/)
+  })
+})
+
+describe('AppLayout flush', () => {
+  beforeEach(() => {
+    shell.current = { shell: 'app', flush: true }
+  })
+
+  it('drops the padding wrapper so the page is a direct child of main, which stops scrolling from the shell breakpoint', () => {
+    render(<AppLayout><p>page</p></AppLayout>)
+    const main = screen.getByRole('main')
+    expect(screen.getByText('page').parentElement).toBe(main)
+    expect(main).toHaveClass('shell:overflow-hidden')
+    expect(main.innerHTML).not.toMatch(/shell:p-6/)
+  })
+
+  it('keeps the rail and the header', () => {
+    render(<AppLayout><p>page</p></AppLayout>)
+    expect(screen.getByTestId('sidebar-stub')).toBeInTheDocument()
+    expect(screen.getByTestId('topbar-stub')).toBeInTheDocument()
+  })
+
+  it('padded pages do not get shell:overflow-hidden', () => {
+    shell.current = { shell: 'app', flush: false }
+    render(<AppLayout><p>page</p></AppLayout>)
+    expect(screen.getByRole('main')).not.toHaveClass('shell:overflow-hidden')
   })
 })

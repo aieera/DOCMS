@@ -23,6 +23,7 @@ import { Card } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/Spinner'
 import { ConfirmDialog } from '@/components/ui/shadcn/confirm-dialog'
 import { formatDateTime } from '@/lib/formatters'
+import { routeLabelKey } from '@/lib/routeMeta'
 import {
   listSyncDevices,
   registerSyncDevice,
@@ -32,7 +33,8 @@ import {
   type SyncDevice,
   type SyncPlatform,
 } from '@/api/sync'
-import { getWorkspaces, getFolders } from '@/api/workspaces'
+import { getWorkspaces } from '@/api/workspaces'
+import { getFolderChoices } from '@/lib/folderChoices'
 
 // /admin/tenant/sync — "Devices & Sync". Manage the headless
 // selective-sync clients that mirror a chosen set of folders to a
@@ -57,7 +59,7 @@ function SyncDevicesPage() {
     <div className="space-y-6">
       <PageHeader
         noMargin
-        title={t('adm.sync.title')}
+        title={t(routeLabelKey('/admin/tenant/sync'))}
         description={t('adm.sync.description')}
       />
 
@@ -336,7 +338,7 @@ function FolderPicker({ device, onDone }: { device: SyncDevice; onDone: () => vo
     queryFn: async () => {
       const lists = await Promise.all(
         workspaces.map(async (w) => {
-          const folders = await getFolders(w.id)
+          const folders = await getFolderChoices(w.id)
           return folders.map((f) => ({ workspaceName: w.name, folder: f }))
         }),
       )

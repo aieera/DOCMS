@@ -20,6 +20,7 @@
 // tasks-list "N people editing" hint that lives outside the modal.
 
 import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Pencil, ExternalLink, X, AlertTriangle } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -27,39 +28,32 @@ import { startCoauthSession, probeEditorReachable, type CoauthSession } from '@/
 import { readErrorMessage } from '@/api/client'
 import { Button } from '@/components/ui/shadcn/button'
 import { Spinner } from '@/components/ui/Spinner'
+import { OFFICE_MIMES } from '@/components/viewer/document/typeCaps'
+import { isolate } from '@/lib/bidi'
+import { saveVersionFile } from '@/lib/download'
 
 interface CoauthorEditorProps {
   documentId: string
   versionId: string
   mimeType: string
   fileName: string
-  // Caller passes a download URL we can offer as the desktop-app
-  // fallback. The backend exposes one at
-  // /documents/{id}/versions/{vid}/download already.
-  downloadUrl: string
   // Whether the user has edit permission. The button still shows in
   // view-only mode (renders "Open in editor (read-only)").
   canEdit: boolean
 }
 
-const SUPPORTED = new Set([
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',  // docx
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',         // xlsx
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation', // pptx
-  'application/msword',
-  'application/vnd.ms-excel',
-  'application/vnd.ms-powerpoint',
-])
-
+// The Office types it opens are OFFICE_MIMES (viewer/document/typeCaps.ts), the one list the
+// viewer's type matrix shares.
 export function CoauthorEditor({
-  documentId, versionId, mimeType, fileName, downloadUrl, canEdit,
+  documentId, versionId, mimeType, fileName, canEdit,
 }: CoauthorEditorProps) {
+  const { t } = useTranslation('documents')
   const [open, setOpen] = useState(false)
   const [session, setSession] = useState<CoauthSession | null>(null)
   const [loading, setLoading] = useState(false)
   const [unreachable, setUnreachable] = useState(false)
 
-  if (!SUPPORTED.has(mimeType)) {
+  if (!OFFICE_MIMES.has(mimeType)) {
     return null // not an editable Office format; don't show the button
   }
 
@@ -68,9 +62,10 @@ export function CoauthorEditor({
     setUnreachable(false)
     try {
       const mode = canEdit ? 'edit' : 'view'
-      const s = await startCoauthSession(documentId, versionId, mode)
+      // Quiet: a failure is reported in the catch below, once.
+      const s = await startCoauthSession(documentId, versionId, mode, { suppressErrorToast: true })
       if (s.provider === 'disabled') {
-        toast('Co-authoring is disabled by your administrator.', { icon: 'ℹ️' })
+        toast(t('viewer.coauthor.disabled'), { icon: 'ℹ️' })
         return
       }
       // Probe before opening so we can fall back cleanly.
@@ -82,7 +77,7 @@ export function CoauthorEditor({
       setSession(s)
       setOpen(true)
     } catch (e: unknown) {
-      toast.error(readErrorMessage(e) ?? 'Failed to start editor session')
+      toast.error(readErrorMessage(e) ?? t('viewer.coauthor.start_failed'))
     } finally {
       setLoading(false)
     }
@@ -92,7 +87,7 @@ export function CoauthorEditor({
     <>
       <Button onClick={start} disabled={loading} data-testid="edit-in-browser">
         {loading ? <Spinner /> : <Pencil className="h-4 w-4" />}
-        {canEdit ? 'Edit in browser' : 'Open in editor'}
+        {canEdit ? t('viewer.coauthor.edit') : t('viewer.coauthor.open')}
       </Button>
 
       {/* Fallback: editor unreachable. Show desktop-app option. */}
@@ -100,17 +95,19 @@ export function CoauthorEditor({
         <div className="mt-2 flex items-start gap-2 rounded border border-warning/40 bg-warning/10 p-3 text-sm text-warning-strong" data-testid="coauth-fallback">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div className="flex-1">
-            <p>The browser editor isn't reachable from your network.</p>
-            <a
-              href={downloadUrl}
-              download={fileName}
+            <p>{t('viewer.coauthor.unreachable')}</p>
+            {/* A button, not a link to /versions/{vid}/download: that route answers { url } JSON,
+                not the file (DEF-12), so the file is fetched through saveVersionFile. */}
+            <button
+              type="button"
+              onClick={() => void saveVersionFile(documentId, versionId, fileName)}
               className="mt-2 inline-flex items-center gap-1 text-xs underline"
             >
-              <ExternalLink className="h-3 w-3" /> Open in desktop app
-            </a>
+              <ExternalLink aria-hidden className="h-3 w-3" /> {t('viewer.coauthor.desktop')}
+            </button>
           </div>
-          <button onClick={() => setUnreachable(false)} aria-label="dismiss" className="text-xs">
-            <X className="h-4 w-4" />
+          <button type="button" onClick={() => setUnreachable(false)} aria-label={t('viewer.coauthor.dismiss')} className="text-xs">
+            <X aria-hidden className="h-4 w-4" />
           </button>
         </div>
       )}
@@ -124,6 +121,7 @@ export function CoauthorEditor({
 }
 
 function CoauthorIframeModal({ session, fileName, onClose }: { session: CoauthSession; fileName: string; onClose: () => void }) {
+  const { t } = useTranslation('documents')
   const ref = useRef<HTMLIFrameElement>(null)
   // Some editors (Collabora) post a window.message when the user
   // hits Close; bridge that into our onClose so the X works the
@@ -160,18 +158,20 @@ function CoauthorIframeModal({ session, fileName, onClose }: { session: CoauthSe
     <div className="fixed inset-0 z-[60] flex flex-col bg-black/80" data-testid="coauth-modal">
       <header className="flex items-center justify-between gap-3 bg-[var(--color-bg-secondary)] px-4 py-2 text-sm">
         <div className="truncate">
-          <strong>{fileName}</strong>
+          <strong dir="auto">{fileName}</strong>
           <span className="ms-2 text-xs text-[var(--color-text-secondary)]">
-            via {session.provider} {session.mode === 'view' ? '(read-only)' : ''}
+            {session.mode === 'view'
+              ? t('viewer.coauthor.via_read_only', { provider: session.provider })
+              : t('viewer.coauthor.via', { provider: session.provider })}
           </span>
         </div>
-        <button onClick={onClose} aria-label="Close editor" className="rounded p-1 hover:bg-muted">
-          <X className="h-5 w-5" />
+        <button type="button" onClick={onClose} aria-label={t('viewer.coauthor.close')} className="rounded p-1 hover:bg-muted">
+          <X aria-hidden className="h-5 w-5" />
         </button>
       </header>
       <iframe
         ref={ref}
-        title={`Editing ${fileName}`}
+        title={t('viewer.coauthor.frame_title', { name: isolate(fileName) })}
         src={session.iframe_url}
         sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"
         className="h-full w-full flex-1 border-0 bg-card"

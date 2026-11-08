@@ -132,6 +132,10 @@ func main() {
 		}
 	}()
 
+	// Rows whose run ended without closing them. Read-mostly, and safe with
+	// several replicas: see activities.RunReconciler.
+	go (&activities.RunReconciler{Activities: acts, Temporal: tc}).Run(ctx, time.Hour)
+
 	// ---- Service layer -----------------------------------------------------
 	repo := repository.New(pool)
 	svc := service.New(service.Config{Repo: repo, Temporal: tc, Logger: *log.Z()})

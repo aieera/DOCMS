@@ -100,7 +100,9 @@ export interface ADR0073Step {
   id: string
   type: 'approval' | 'parallel' | 'conditional' | 'notification' | 'signature'
   name?: string
-  assignee?: { type: 'user' | 'group' | 'dynamic'; value: string }
+  // The approver, a user id: the name the backend decodes and the engine reads
+  // (docs/api/workflow-examples/editor-save-payload.json pins it on both sides).
+  assignee_id?: string
   approvers?: string[]
   mode?: 'require_all' | 'require_any'
   sla_hours?: number
@@ -170,6 +172,9 @@ export type TaskStatus =
   | 'escalated'
   | 'skipped'
 export type TaskOutcome = 'approve' | 'reject' | 'delegate' | 'escalate'
+// How a run that ended ended. `status` says completed for an approval and a
+// rejection alike; this tells them apart.
+export type InstanceOutcome = 'approved' | 'rejected' | 'recalled' | 'cancelled' | 'failed'
 
 export interface WorkflowInstance {
   id: string
@@ -178,6 +183,7 @@ export interface WorkflowInstance {
   document_id: string
   initiated_by: string
   status: InstanceStatus
+  outcome?: InstanceOutcome
   current_step: number
   temporal_run_id?: string
   created_at: string
@@ -189,9 +195,9 @@ export interface DocumentWorkflowBundle {
   tasks: WorkflowTask[]
 }
 
-// getDocumentWorkflow returns the active workflow + ordered task
-// timeline for a document, or null when the document has no active
-// workflow (backend returns 204). The 204 case is the empty-state the
+// getDocumentWorkflow returns the document's latest workflow, running or
+// ended, + its ordered task timeline, or null when the document has never
+// had one (backend returns 204). The 204 case is the empty-state the
 // Workflow tab renders the "Start a workflow" picker for.
 export async function getDocumentWorkflow(documentId: string): Promise<DocumentWorkflowBundle | null> {
   const res = await api.get<DocumentWorkflowBundle>(`/workflows/documents/${documentId}`, {
@@ -231,14 +237,19 @@ export async function deleteWorkflowDefinition(id: string): Promise<void> {
 // attachWorkflowToDocument starts a workflow instance bound to a
 // document. The backend route is POST /workflows/instances; we wrap
 // for the document-centric naming the UI uses.
+// `suppressErrorToast`: for a caller that reports the failure itself (the viewer's Submit for
+// approval says the submit went through but the workflow did not start), so one failure raises one
+// toast. Client-side only; the request is unchanged.
 export async function attachWorkflowToDocument(
   documentId: string,
   definitionId: string,
+  opts?: { suppressErrorToast?: boolean },
 ): Promise<WorkflowInstance> {
-  const { data } = await api.post<WorkflowInstance>('/workflows/instances', {
-    document_id: documentId,
-    definition_id: definitionId,
-  })
+  const { data } = await api.post<WorkflowInstance>(
+    '/workflows/instances',
+    { document_id: documentId, definition_id: definitionId },
+    opts as Parameters<typeof api.post>[2],
+  )
   return data
 }
 

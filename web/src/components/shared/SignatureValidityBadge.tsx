@@ -1,51 +1,63 @@
 // ADR 0072 — PAdES-LTV validity badge.
 //
-// Renders a compact summary of the Tier-1 verifier's verdict +
-// (when supplied) the Tier-2 EU DSS result. "Tier-2" is opt-in:
-// it doesn't fire from the in-app UX (privacy + rate-limit
-// concerns), but the badge accepts a tier2 prop so an admin tool
-// can render the joint state.
+// Renders a compact summary of the Tier-1 verifier's verdict on the document's current version +
+// (when supplied) the Tier-2 EU DSS result. "Tier-2" is opt-in: it doesn't fire from the in-app UX
+// (privacy + rate-limit concerns), but the badge accepts a tier2 prop so an admin tool can render
+// the joint state.
 //
-// Re-validate runs validatePDF against the current version's
-// content blob and refreshes the badge in place.
-import { useState } from 'react'
-import { useAppMutation } from '@/hooks/useAppMutation'
-import { toast } from 'sonner'
+// The verdict only ever comes from a report. With no report yet the badge says so: "Unsigned" is
+// a finding about the file, and nothing has looked at the file until the verifier has run. It runs
+// by itself with `autoValidate` (the panel sets it once a signature request has finished), and on
+// Re-validate.
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import type { TFunction } from 'i18next'
 import { CheckCircle2, AlertTriangle, ShieldQuestion, RotateCw, ShieldOff } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
-import { validatePDF, type PAdESReport, type CertStatus } from '@/api/signatures'
+import { validateCurrentVersion, type PAdESReport } from '@/api/signatures'
 import { Button } from '@/components/ui/shadcn/button'
+import { useAppMutation } from '@/hooks/useAppMutation'
 
 interface BadgeProps {
   documentId: string
-  // tier1 is the latest cached report (server-provided on initial
-  // page load). null/undefined → renders an "unverified" pill with a
-  // Re-validate CTA.
+  // tier1 is a report the caller already holds. Without one the badge starts "not validated".
   tier1?: PAdESReport | null
+  // autoValidate fetches a report on mount. It downloads the file and posts it back, so it is for
+  // a document that has something to verify, not for every document.
+  autoValidate?: boolean
   // tier2 is the optional EU DSS result. The frontend never calls
   // the EU validator itself — admins paste a result from the
   // nightly workflow when they want to surface it.
   tier2?: { passed: boolean; ranAt: string } | null
 }
 
-export function SignatureValidityBadge({ documentId, tier1, tier2 }: BadgeProps) {
-  const [report, setReport] = useState<PAdESReport | null>(tier1 ?? null)
+export function SignatureValidityBadge({ documentId, tier1, tier2, autoValidate = false }: BadgeProps) {
+  const { t } = useTranslation('documents')
+  const qc = useQueryClient()
+  const queryKey = ['pades-report', documentId]
+  const auto = useQuery({
+    queryKey,
+    queryFn: () => validateCurrentVersion(documentId, { suppressErrorToast: true }),
+    enabled: autoValidate,
+    retry: false,
+    refetchOnWindowFocus: false,
+    initialData: tier1 ?? undefined,
+  })
   const revalidate = useAppMutation({
-    mutationFn: async () => {
-      const res = await fetch(`/api/v1/documents/${documentId}/content`, { credentials: 'include' })
-      if (!res.ok) throw new Error('could not fetch document bytes')
-      const blob = await res.blob()
-      return validatePDF(blob)
+    // The failure is reported below, so the client's own toast would be a second message for it.
+    mutationFn: () => validateCurrentVersion(documentId, { suppressErrorToast: true }),
+    onSuccess: (r: PAdESReport) => {
+      qc.setQueryData(queryKey, r)
+      toast.success(t('viewer.signature_validity.revalidated'))
     },
-    onSuccess: (r) => {
-      setReport(r)
-      toast.success('Signature re-validated')
-    },
-    onError: (e: Error) => toast.error(e.message),
+    onError: () => toast.error(t('viewer.signature_validity.unreadable')),
   })
 
-  const tone = badgeTone(report)
+  const report = auto.data ?? null
+  const tone = badgeTone(report, auto.isError && !report)
   const Icon = tone.icon
+  const validating = !report && (auto.isFetching || revalidate.isPending)
 
   return (
     <div
@@ -53,8 +65,8 @@ export function SignatureValidityBadge({ documentId, tier1, tier2 }: BadgeProps)
       data-testid="signature-validity-badge"
       data-tone={tone.id}
     >
-      <Icon className="h-3.5 w-3.5" />
-      <span>{summarize(report)}</span>
+      <Icon aria-hidden="true" className="h-3.5 w-3.5" />
+      <span>{validating ? t('viewer.signature_validity.validating') : summarize(t, tone.id, report)}</span>
       {report?.ltv_enabled && (
         <span className="rounded-full bg-white/40 px-1.5 py-0.5 font-mono text-[10px] dark:bg-black/30" data-testid="ltv-age">
           LTV {ltvAgeLabel(report.ltv_age)}
@@ -76,61 +88,79 @@ export function SignatureValidityBadge({ documentId, tier1, tier2 }: BadgeProps)
         className="ms-1 h-6 px-1.5"
         onClick={() => revalidate.mutate()}
         loading={revalidate.isPending}
-        title="Re-validate"
+        title={t('viewer.signature_validity.revalidate')}
         data-testid="signature-revalidate"
       >
-        <RotateCw className="h-3 w-3" />
+        <RotateCw aria-hidden="true" className="h-3 w-3" />
       </Button>
     </div>
   )
 }
 
+type ToneId = 'unverified' | 'unsigned' | 'not_pdf' | 'unreadable' | 'valid' | 'indeterminate' | 'revoked' | 'invalid' | 'unknown'
+
 interface Tone {
-  id: 'unsigned' | 'valid' | 'indeterminate' | 'invalid' | 'unknown'
+  id: ToneId
   cls: string
   icon: typeof CheckCircle2
 }
 
-function badgeTone(r: PAdESReport | null): Tone {
-  if (!r || r.signature_count === 0) {
-    return { id: 'unsigned', cls: 'bg-muted text-muted-foreground shadow-xs', icon: ShieldQuestion }
+const NEUTRAL = 'bg-muted text-muted-foreground shadow-xs'
+const DANGER = 'bg-destructive/15 text-foreground shadow-xs'
+
+function hasError(r: PAdESReport, code: string): boolean {
+  return (r.errors ?? []).includes(code)
+}
+
+function badgeTone(r: PAdESReport | null, failed: boolean): Tone {
+  if (failed) return { id: 'unreadable', cls: NEUTRAL, icon: ShieldQuestion }
+  if (!r) return { id: 'unverified', cls: NEUTRAL, icon: ShieldQuestion }
+  // A file PAdES does not apply to, and a check that did not finish, say nothing about tampering:
+  // the report's tamper_evident means nothing here, so they are settled before it is read.
+  if (hasError(r, 'not_a_pdf')) return { id: 'not_pdf', cls: NEUTRAL, icon: ShieldQuestion }
+  if (hasError(r, 'validation_timeout')) return { id: 'unreadable', cls: NEUTRAL, icon: ShieldQuestion }
+  if (r.signature_count === 0) {
+    return { id: hasError(r, 'no_signatures') ? 'unsigned' : 'unreadable', cls: NEUTRAL, icon: ShieldQuestion }
   }
-  if (!r.tamper_evident) {
-    return { id: 'invalid', cls: 'bg-destructive/15 text-foreground shadow-xs', icon: ShieldOff }
+  if (!r.tamper_evident) return { id: 'invalid', cls: DANGER, icon: ShieldOff }
+  // An algorithm the verifier does not implement: that signature was not checked at all.
+  if (r.signatures.some((s) => s.errors?.some((e) => e.startsWith('cms_unsupported')))) {
+    return { id: 'unreadable', cls: NEUTRAL, icon: ShieldQuestion }
   }
-  // Aggregate cert status across all signatures: any revoked → invalid;
-  // any indeterminate → indeterminate; all valid → valid.
-  const worst = aggregateStatus(r.signatures.map((s) => s.cert_status))
-  switch (worst) {
+  switch (aggregateStatus(r)) {
     case 'revoked':
-      return { id: 'invalid', cls: 'bg-destructive/15 text-foreground shadow-xs', icon: ShieldOff }
+      return { id: 'revoked', cls: DANGER, icon: ShieldOff }
     case 'indeterminate':
       return { id: 'indeterminate', cls: 'bg-warning/15 text-warning-strong shadow-xs', icon: AlertTriangle }
     case 'valid':
       return { id: 'valid', cls: 'bg-success/15 text-foreground shadow-xs', icon: CheckCircle2 }
     default:
-      return { id: 'unknown', cls: 'bg-muted text-muted-foreground shadow-xs', icon: ShieldQuestion }
+      return { id: 'unknown', cls: NEUTRAL, icon: ShieldQuestion }
   }
 }
 
-function aggregateStatus(items: CertStatus[]): CertStatus {
-  if (items.includes('revoked')) return 'revoked'
-  if (items.includes('indeterminate')) return 'indeterminate'
-  if (items.includes('unknown')) return 'unknown'
-  return 'valid'
+// Aggregate across all signatures: any revoked → revoked; any indeterminate → indeterminate; valid
+// needs every signature's status good AND its chain verified. A good revocation answer about a
+// certificate nothing vouches for proves nothing, and it reads "intact, signer not verified".
+function aggregateStatus(r: PAdESReport): 'revoked' | 'indeterminate' | 'valid' | 'unknown' {
+  const items = r.signatures
+  if (items.some((s) => s.cert_status === 'revoked')) return 'revoked'
+  if (items.some((s) => s.cert_status === 'indeterminate')) return 'indeterminate'
+  return items.every((s) => s.cert_status === 'valid' && s.chain_valid) ? 'valid' : 'unknown'
 }
 
-function summarize(r: PAdESReport | null): string {
-  if (!r || r.signature_count === 0) return 'Unsigned'
-  if (!r.tamper_evident) return 'Tampered after signing'
-  const status = aggregateStatus(r.signatures.map((s) => s.cert_status))
-  const n = r.signature_count
-  const sig = n === 1 ? 'signature' : 'signatures'
-  switch (status) {
-    case 'valid':         return `${n} valid ${sig}`
-    case 'indeterminate': return `${n} ${sig} (cert expired since signing)`
-    case 'revoked':       return `${n} ${sig} — revoked`
-    default:              return `${n} ${sig} — unknown status`
+function summarize(t: TFunction<'documents'>, tone: ToneId, r: PAdESReport | null): string {
+  const count = r?.signature_count ?? 0
+  switch (tone) {
+    case 'unverified':    return t('viewer.signature_validity.not_validated')
+    case 'unsigned':      return t('viewer.signature_validity.unsigned')
+    case 'not_pdf':       return t('viewer.signature_validity.not_pdf')
+    case 'unreadable':    return t('viewer.signature_validity.unreadable')
+    case 'invalid':       return t('viewer.signature_validity.tampered')
+    case 'valid':         return t('viewer.signature_validity.valid', { count })
+    case 'indeterminate': return t('viewer.signature_validity.indeterminate', { count })
+    case 'revoked':       return t('viewer.signature_validity.revoked', { count })
+    case 'unknown':       return t('viewer.signature_validity.intact', { count })
   }
 }
 

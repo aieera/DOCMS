@@ -17,7 +17,8 @@ import {
   type RetentionPolicy,
   type RetentionPreviewResult,
 } from '@/api/retention'
-import { getWorkspaces, getFolders } from '@/api/workspaces'
+import { getWorkspaces } from '@/api/workspaces'
+import { getFolderChoices } from '@/lib/folderChoices'
 import { readErrorMessage } from '@/api/client'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { EmptyState } from '@/components/ui/EmptyState'
@@ -70,8 +71,8 @@ export function RetentionPage() {
     staleTime: 60_000,
   })
   const foldersQ = useQuery({
-    queryKey: ['folders', form.workspace_filter || '', 'root'],
-    queryFn: () => getFolders(form.workspace_filter!),
+    queryKey: ['folders', form.workspace_filter || ''],
+    queryFn: () => getFolderChoices(form.workspace_filter!),
     enabled: !!form.workspace_filter,
   })
   const folderOptions = useMemo(() => {
@@ -137,6 +138,7 @@ export function RetentionPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         title={t('adm.ret.title')}
         description={t('adm.ret.description')}
         actions={

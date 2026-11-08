@@ -53,6 +53,7 @@ export function IrmPage() {
     // a list in two would only make it harder to scan down.
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         noMargin
         title={t('protection.irm.title')}
         description={t('protection.irm.description')}
@@ -140,12 +141,12 @@ function ContainerRow({
         )}
       </button>
 
-      {expanded && <LicenseList containerId={container.id} />}
+      {expanded && <LicenseList containerId={container.id} expiresAt={container.expires_at} />}
     </Card>
   )
 }
 
-function LicenseList({ containerId }: { containerId: string }) {
+function LicenseList({ containerId, expiresAt }: { containerId: string; expiresAt: string }) {
   const { t } = useTranslation('common')
   const qc = useQueryClient()
   const licensesQ = useQuery({
@@ -203,7 +204,7 @@ function LicenseList({ containerId }: { containerId: string }) {
                     ({lic.recipient_type})
                   </span>
                 </td>
-                <td className="px-3 py-2">{fmt(lic.expires_at)}</td>
+                <td className="px-3 py-2">{fmt(expiresAt)}</td>
                 <td className="px-3 py-2 font-mono">{lic.open_count}</td>
                 <td className="px-3 py-2">{fmt(lic.last_opened_at)}</td>
                 <td className="px-3 py-2">

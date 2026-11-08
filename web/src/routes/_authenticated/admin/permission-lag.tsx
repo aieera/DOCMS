@@ -26,9 +26,13 @@ function PermissionLagPage() {
   })
 
   if (isLoading || !data) {
+    // The heading stays in the loading branch: a page is never without its h1.
     return (
-      <div className="flex items-center justify-center py-12">
-        <Spinner className="h-6 w-6" />
+      <div className="space-y-6">
+        <PageHeader title={t('adm.plag.title')} description={t('adm.plag.description')} />
+        <div className="flex items-center justify-center py-12">
+          <Spinner className="h-6 w-6" />
+        </div>
       </div>
     )
   }

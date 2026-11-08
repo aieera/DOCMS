@@ -85,7 +85,9 @@ export function SettingsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={t('adm.flag.title')}
+        variant="section"
+        // A section of the Tenant settings hub, named as its tab is: not the hub's own name again.
+        title={t('adm.tset.tab_flags')}
         description={t('adm.flag.description')}
         actions={
           <Button

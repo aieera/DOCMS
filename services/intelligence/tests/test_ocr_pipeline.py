@@ -47,11 +47,13 @@ def test_envelope_shape_matches_contract():
     assert env["subject"] == "version/v1"
     assert env["tenantid"] == "t1"
     assert env["correlationid"] == corr
-    # Data block carries both the search-service key (`content`) and the
-    # intelligence-service alias (`text`) so both consumers resolve.
+    # The event is a reference (ADR 0124): consumers read ocr_results. No
+    # document text rides along unless an operator opts in. See
+    # tests/test_ocr_claim_check.py.
     data = env["data"]
-    assert data["content"] == "hello world"
-    assert data["text"] == "hello world"
+    assert "content" not in data and "text" not in data and "full_text" not in data
+    assert data["text_in_store"] is True
+    assert data["text_length"] == len("hello world")
     assert data["page_count"] == 3
     assert data["confidence_avg"] == 0.92
     assert data["engine"] == "surya"

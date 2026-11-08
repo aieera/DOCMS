@@ -16,11 +16,14 @@ from app.identity import (
 )
 from app.qa_persist import (
     append_message,
+    canonical_uuid,
+    conversation_owned_by,
     ensure_conversation,
     list_conversations,
     list_messages,
 )
-from app.tasks.rag import ask, stream_ask, workspace_query
+from app.metrics import rag_catalogue_load_failures_total
+from app.tasks.rag import ask, scope_stats, stream_ask, workspace_query
 from app.tasks.redact import detect_redaction_candidates
 from app.tasks.summarize import summarize_document
 from app.tasks.anomaly_detect import run as anomaly_detect_run
@@ -130,12 +133,14 @@ async def ask_endpoint(
     # leak) the shared asyncpg pool on every call.
     if body.scope == "document" and body.scope_id:
         readable = await rag_persist.document_readable(
-            tenant_id=tenant, user_id=user_id, document_id=body.scope_id)
+            tenant_id=tenant, user_id=user_id, document_id=body.scope_id,
+            user_role=ident.role)
         allowed = [body.scope_id] if readable else []
     else:
         allowed = await rag_persist.list_allowed_doc_ids(
             tenant_id=tenant, user_id=user_id,
-            workspace_id=body.scope_id if body.scope == "workspace" else None)
+            workspace_id=body.scope_id if body.scope == "workspace" else None,
+            user_role=ident.role)
     # ask() is blocking (embedding, vector search, LLM): run it off the loop.
     return await run_in_threadpool(
         ask,
@@ -185,7 +190,7 @@ class QARequest(BaseModel):
 
 
 async def _resolve_qa_scope(
-    body: "QARequest", tenant: str, user_id: str
+    body: "QARequest", tenant: str, user_id: str, user_role: str = "",
 ) -> tuple[str, Optional[str], Optional[list[str]]]:
     """Validate the requested scope and return (scope, scope_id, allowed_doc_ids).
 
@@ -209,6 +214,7 @@ async def _resolve_qa_scope(
             raise HTTPException(400, "document_id required for document scope")
         if not await rag_persist.document_readable(
             tenant_id=tenant, user_id=user_id, document_id=body.document_id,
+            user_role=user_role,
         ):
             raise HTTPException(404, "document not found")
         return "document", body.document_id, None
@@ -217,11 +223,13 @@ async def _resolve_qa_scope(
             raise HTTPException(400, "workspace_id required for workspace scope")
         allowed = await rag_persist.list_allowed_doc_ids(
             tenant_id=tenant, user_id=user_id, workspace_id=body.workspace_id,
+            user_role=user_role,
         )
         return "workspace", body.workspace_id, allowed
     if scope == "global":
         allowed = await rag_persist.list_allowed_doc_ids(
             tenant_id=tenant, user_id=user_id, workspace_id=None,
+            user_role=user_role,
         )
         return "global", None, allowed
     raise HTTPException(400, f"invalid scope: {scope}")
@@ -231,17 +239,50 @@ def _resolve_caller(ident: Identity) -> tuple[str, str, list[str]]:
     return ident.tenant_id, require_user(ident), list(ident.groups)
 
 
+async def _load_qa_catalogue(
+    tenant: str, scope: str, scope_id: Optional[str],
+    allowed_doc_ids: Optional[list[str]],
+) -> Optional[dict]:
+    """QA finding #2 — the permission-filtered document catalogue for the
+    asked scope, built from the SAME ids `_resolve_qa_scope` already
+    authorised (document scope: the one readable document). It feeds
+    metadata questions ("which documents are PDFs?") and the
+    `documents_in_scope` / `not_indexed_count` response fields.
+
+    Best effort: if it cannot be loaded the answer is still produced from
+    the excerpts alone and both fields are null — logged, never raised."""
+    from app import rag_persist
+
+    if allowed_doc_ids is not None:
+        ids = allowed_doc_ids
+    else:
+        ids = [scope_id] if scope == "document" and scope_id else []
+    try:
+        return await rag_persist.list_document_catalogue(
+            tenant_id=tenant, allowed_doc_ids=ids,
+        )
+    except Exception:  # noqa: BLE001 — degrade to excerpts-only answers
+        # Counted, not just logged: a persistent failure (schema drift,
+        # missing grant) would otherwise switch the feature off silently.
+        rag_catalogue_load_failures_total.inc()
+        log.warning("qa: document catalogue unavailable; answering without it",
+                    exc_info=True)
+        return None
+
+
 @router.post("/qa")
 async def qa_stream_endpoint(
     body: QARequest,
     ident: Identity = Depends(require_identity),
 ):
     """ADR 0055 — SSE streaming Q&A. Each `data:` line is a JSON
-    object: {type, ...}. type ∈ {citations, chunk, done, error}."""
+    object: {type, ...}. type ∈ {conversation, status, citations, chunk,
+    done, error}. A `: keep-alive` comment fills any silent gap."""
     tenant, user_id, groups = _resolve_caller(ident)
     if not body.question:
         raise HTTPException(400, "question required")
-    scope, scope_id, allowed_doc_ids = await _resolve_qa_scope(body, tenant, user_id)
+    scope, scope_id, allowed_doc_ids = await _resolve_qa_scope(body, tenant, user_id, ident.role)
+    catalogue = await _load_qa_catalogue(tenant, scope, scope_id, allowed_doc_ids)
 
     conv_id = await ensure_conversation(
         tenant_id=tenant, user_id=user_id,
@@ -250,7 +291,8 @@ async def qa_stream_endpoint(
         document_id=scope_id if scope == "document" else None,
         workspace_id=scope_id if scope == "workspace" else None,
     )
-    history = await list_messages(tenant_id=tenant, conversation_id=conv_id)
+    history = await list_messages(
+        tenant_id=tenant, user_id=user_id, conversation_id=conv_id)
     history_for_llm = [{"role": m["role"], "content": m["content"]} for m in history]
     # Persist the user turn before we stream so a mid-stream client
     # disconnect doesn't lose the question.
@@ -268,6 +310,7 @@ async def qa_stream_endpoint(
             question=body.question, scope=scope, scope_id=scope_id,
             allowed_doc_ids=allowed_doc_ids,
             conversation_history=history_for_llm, model=body.model,
+            catalogue=catalogue,
         )
         # First event carries conversation id so the client can
         # round-trip it on subsequent calls.
@@ -277,7 +320,10 @@ async def qa_stream_endpoint(
         last_citations: list = []
         try:
             while True:
-                event = await loop.run_in_executor(None, _next_or_none, gen)
+                pending = loop.run_in_executor(None, _next_or_none, gen)
+                while not (await asyncio.wait({pending}, timeout=QA_KEEPALIVE_SECONDS))[0]:
+                    yield _SSE_KEEPALIVE
+                event = pending.result()
                 if event is None:
                     break
                 etype, payload = event
@@ -332,7 +378,8 @@ async def qa_sync_endpoint(
     tenant, user_id, groups = _resolve_caller(ident)
     if not body.question:
         raise HTTPException(400, "question required")
-    scope, scope_id, allowed_doc_ids = await _resolve_qa_scope(body, tenant, user_id)
+    scope, scope_id, allowed_doc_ids = await _resolve_qa_scope(body, tenant, user_id, ident.role)
+    catalogue = await _load_qa_catalogue(tenant, scope, scope_id, allowed_doc_ids)
 
     conv_id = await ensure_conversation(
         tenant_id=tenant, user_id=user_id,
@@ -341,7 +388,8 @@ async def qa_sync_endpoint(
         document_id=scope_id if scope == "document" else None,
         workspace_id=scope_id if scope == "workspace" else None,
     )
-    history = await list_messages(tenant_id=tenant, conversation_id=conv_id)
+    history = await list_messages(
+        tenant_id=tenant, user_id=user_id, conversation_id=conv_id)
     history_for_llm = [{"role": m["role"], "content": m["content"]} for m in history]
     await append_message(
         tenant_id=tenant, conversation_id=conv_id,
@@ -352,12 +400,14 @@ async def qa_sync_endpoint(
 
     def _drain() -> dict:
         out = {"citations": [], "full_text": "", "model": "",
-               "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+               "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
+               **scope_stats(catalogue)}
         for etype, payload in stream_ask(
             tenant_id=tenant, user_id=user_id, user_groups=groups,
             question=body.question, scope=scope, scope_id=scope_id,
             allowed_doc_ids=allowed_doc_ids,
             conversation_history=history_for_llm, model=body.model,
+            catalogue=catalogue,
         ):
             if etype == "citations":
                 out["citations"] = payload.get("citations") or []
@@ -373,6 +423,9 @@ async def qa_sync_endpoint(
                 out["input_tokens"] = payload.get("input_tokens", 0)
                 out["output_tokens"] = payload.get("output_tokens", 0)
                 out["cost_usd"] = payload.get("cost_usd", 0.0)
+                for k in ("documents_in_scope", "not_indexed_count"):
+                    if k in payload:
+                        out[k] = payload[k]
         return out
 
     result = await loop.run_in_executor(None, _drain)
@@ -392,6 +445,11 @@ async def qa_sync_endpoint(
         "input_tokens": result["input_tokens"],
         "output_tokens": result["output_tokens"],
         "cost_usd": result["cost_usd"],
+        # Additive (QA finding #2): readable documents in the asked scope
+        # and how many of them have no indexed content yet, i.e. were not
+        # searched. Null when the catalogue could not be loaded.
+        "documents_in_scope": result["documents_in_scope"],
+        "not_indexed_count": result["not_indexed_count"],
     }
 
 
@@ -416,9 +474,7 @@ async def qa_history_scoped_endpoint(
     )
     out: dict = {"conversations": convs}
     if conversation_id:
-        out["messages"] = await list_messages(
-            tenant_id=tenant, conversation_id=conversation_id,
-        )
+        out["messages"] = await _owned_thread(tenant, user_id, conversation_id)
     return out
 
 
@@ -438,10 +494,33 @@ async def qa_history_endpoint(
     )
     out: dict = {"conversations": convs}
     if conversation_id:
-        out["messages"] = await list_messages(
-            tenant_id=tenant, conversation_id=conversation_id,
-        )
+        out["messages"] = await _owned_thread(tenant, user_id, conversation_id)
     return out
+
+
+async def _owned_thread(tenant: str, user_id: str, conversation_id: str) -> list[dict]:
+    """DEF-19 — a conversation's messages, for its owner only. Anyone else
+    (another user of the tenant, another tenant, a malformed id) gets the
+    same 404, so the response never confirms that the thread exists.
+
+    The id is canonicalised once and that spelling goes to both the
+    ownership check and the message query ("{...}" and "urn:uuid:..." are
+    valid UUIDs that the database driver rejects). `list_messages` is
+    owner-scoped in SQL as well, so the two checks cannot drift apart."""
+    conv_id = canonical_uuid(conversation_id)
+    if conv_id is None or not await conversation_owned_by(
+        tenant_id=tenant, user_id=user_id, conversation_id=conv_id,
+    ):
+        raise HTTPException(404, "conversation not found")
+    return await list_messages(
+        tenant_id=tenant, user_id=user_id, conversation_id=conv_id)
+
+
+# Silence is what a proxy times out on (Kong's read timeout is 60 s by default)
+# and what the client's idle watchdog reads as a dead stream, so a gap between
+# events is filled with an SSE comment, which no client parses as an event.
+QA_KEEPALIVE_SECONDS = 10.0
+_SSE_KEEPALIVE = ": keep-alive\n\n"
 
 
 def _next_or_none(gen):
@@ -480,6 +559,7 @@ async def translate_endpoint(
     if not await rag_persist.document_readable(
         tenant_id=tenant, user_id=user_id,
         document_id=body.document_id, version_id=body.version_id,
+        user_role=ident.role,
     ):
         raise HTTPException(404, "document not found")
 
@@ -548,6 +628,7 @@ async def list_translations_endpoint(
     from app import rag_persist
     if not await rag_persist.document_readable(
         tenant_id=tenant, user_id=ident.user_id, document_id=document_id,
+        user_role=ident.role,
     ):
         raise HTTPException(404, "document not found")
     from app.db.pool import get_pool
@@ -622,6 +703,7 @@ async def get_translation_text_endpoint(
     from app import rag_persist
     if not await rag_persist.document_readable(
         tenant_id=tenant, user_id=ident.user_id, document_id=row["document_id"],
+        user_role=ident.role,
     ):
         raise HTTPException(404, "translation not found")
     return {
@@ -641,6 +723,15 @@ async def get_document_language_endpoint(
     ident: Identity = Depends(require_identity),
 ):
     tenant = ident.tenant_id
+    # Same read rule as every other per-document route (membership, not
+    # deleted, not disposed unless owner/admin); 404 so the answer never
+    # confirms the document exists.
+    from app import rag_persist
+    if not await rag_persist.document_readable(
+        tenant_id=tenant, user_id=ident.user_id, document_id=document_id,
+        user_role=ident.role,
+    ):
+        raise HTTPException(404, "document not found")
     from app.db.pool import get_pool
     pool = await get_pool()
     async with pool.acquire() as conn:
@@ -795,6 +886,7 @@ async def rag_query_endpoint(
 
     allowed = await rag_persist.list_allowed_doc_ids(
         tenant_id=tenant, user_id=user_id, workspace_id=body.workspace_id,
+        user_role=ident.role,
     )
 
     # Resolve titles for the accessible docs so workspace_query can put

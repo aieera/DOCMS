@@ -1,5 +1,9 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
+
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }))
+
+import { toast } from 'sonner'
 import { server } from '@/test/mocks/server'
 import { login, logout, getCurrentUser } from '@/api/auth'
 
@@ -32,6 +36,20 @@ describe('api/auth', () => {
       ),
     )
     await expect(login('a@a.com', 'wrong', 'acme')).rejects.toThrow()
+  })
+
+  it.each([
+    [429, 'Too Many Requests\n'],
+    [500, { type: 'INTERNAL', message: 'internal error' }],
+    [400, { type: 'INVALID_ARGUMENT', message: 'invalid JSON', field: 'body' }],
+  ])('login() raises no toast of its own on a %i: the sign-in page reports it inline (PF-18)', async (status, body) => {
+    server.use(
+      http.post('*/api/v1/auth/login', () =>
+        typeof body === 'string' ? new HttpResponse(body, { status }) : HttpResponse.json(body, { status }),
+      ),
+    )
+    await expect(login('a@a.com', 'pw', 'acme')).rejects.toThrow()
+    expect(toast.error).not.toHaveBeenCalled()
   })
 
   it('logout() issues POST /auth/logout', async () => {

@@ -1,244 +1,242 @@
-import { useMemo } from 'react'
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
+import { createFileRoute } from '@tanstack/react-router'
+import { AlertTriangle, Inbox, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import {
-  Folder as FolderIcon,
-  Inbox,
-  Users as GroupIcon,
-  User as UserIcon,
-} from 'lucide-react'
 
-import { useSharedWithMe } from '@/hooks/useFolders'
+import { PageLayout } from '@/components/layout/page-layout'
+import { PeopleCard } from '@/components/shared-with-me/PeopleCard'
+import { SharedTable } from '@/components/shared-with-me/SharedTable'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { Card } from '@/components/ui/card'
-import { Skeleton } from '@/components/ui/Skeleton'
 import { EmptyState } from '@/components/ui/EmptyState'
-import { Badge } from '@/components/ui/shadcn/badge'
-import { FileIcon } from '@/components/ui/FileIcon'
-import { getMyGrants } from '@/api/permissions'
-import { getDocument } from '@/api/documents'
-import { runBatched } from '@/lib/runBatched'
-import type { SharedFolder } from '@/api/workspaces'
-import type { Document } from '@/types/api'
+import { ErrorState } from '@/components/ui/ErrorState'
+import { ResultSummary } from '@/components/ui/ResultSummary'
+import { SearchInput } from '@/components/ui/SearchInput'
+import { SegmentedControl } from '@/components/ui/SegmentedControl'
+import { Button } from '@/components/ui/shadcn/button'
+import { LabeledSelect } from '@/components/ui/shadcn/select'
+import { useSharedItems } from '@/hooks/useSharedItems'
+import { formatNumber } from '@/lib/formatters'
+import {
+  ALL_PEOPLE,
+  SHARED_DOC_CAP,
+  filterSharedItems,
+  listSharers,
+  type SharedTab,
+} from '@/lib/sharedItems'
 
-// Documents shared directly with the caller: the policy service's
-// self-scoped grants (`/permissions/mine`) name the document ids; the
-// document service supplies title/mime/workspace for each. Grants whose
-// document has since been deleted (or is otherwise unreadable) are
-// dropped silently — a stale grant row isn't the reader's problem.
-function useSharedDocuments() {
-  return useQuery({
-    queryKey: ['shared-with-me', 'documents'],
-    queryFn: async () => {
-      const grants = await getMyGrants()
-      const docGrants = new Map<string, { capability: string }>()
-      for (const g of grants) {
-        if (g.resource_type !== 'document') continue
-        if (!docGrants.has(g.resource_id)) docGrants.set(g.resource_id, { capability: g.capability })
-      }
-      const ids = [...docGrants.keys()].slice(0, 50)
-      const docs: Array<{ doc: Document; capability: string }> = []
-      await runBatched(ids, async (id: string) => {
-        const doc = await getDocument(id)
-        docs.push({ doc, capability: docGrants.get(id)!.capability })
-      }, { concurrency: 5 })
-      return docs
-    },
-    staleTime: 30_000,
-  })
-}
+// The id the Clear filters button finds the field by, to hand focus back to it.
+const SEARCH_ID = 'shared-search'
+const PERSON_SELECT_ID = 'shared-by'
 
-// /shared-with-me — every folder in the tenant the caller has been
-// granted access to (directly or via a group), grouped by workspace.
-// Owner exclusion is server-side (own folders never appear here).
-// Click-through deep-links to /workspaces/{wsId}?folder={folderId};
-// the workspace route already supports that search param.
+// /shared-with-me: documents and folders other people shared with the viewer, as one
+// newest-first table. The sources (grants plus a document fetch, and the folder list) are
+// `useSharedItems`' business; this page draws what it reports and narrows it by type,
+// name or workspace, and person. A folder row opens its workspace on `?folder=`.
 function SharedWithMePage() {
-  const { t } = useTranslation('folders')
-  const navigate = useNavigate()
-  const { data, isLoading, isError } = useSharedWithMe()
-  const sharedDocs = useSharedDocuments()
+  const { t } = useTranslation('common')
+  const { items, counts, capped, isLoading, docsFailed, foldersFailed, bothFailed, retry } = useSharedItems()
 
-  const grouped = useMemo(() => {
-    const map = new Map<string, { workspaceName: string; items: SharedFolder[] }>()
-    for (const item of data ?? []) {
-      const key = item.workspace.id
-      const entry = map.get(key)
-      if (entry) {
-        entry.items.push(item)
-      } else {
-        map.set(key, { workspaceName: item.workspace.name, items: [item] })
-      }
-    }
-    // Stable order: workspace name asc.
-    return Array.from(map.entries())
-      .map(([wsId, v]) => ({ wsId, ...v }))
-      .sort((a, b) => a.workspaceName.localeCompare(b.workspaceName))
-  }, [data])
+  const [tab, setTab] = useState<SharedTab>('all')
+  const [query, setQuery] = useState('')
+  // `all` or a user id. The People card and the "Shared by" select both read and write it.
+  const [pickedPerson, setPerson] = useState(ALL_PEOPLE)
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title={t('shared_with_me.title')}
-        description={t('shared_with_me.description')}
+  const people = useMemo(() => listSharers(items), [items])
+  // A person who has since left the list (a refetch) is no filter at all, rather than a
+  // select with no matching option and an empty table.
+  const person = people.some((p) => p.id === pickedPerson) ? pickedPerson : ALL_PEOPLE
+
+  const filtered = tab !== 'all' || query.trim() !== '' || person !== ALL_PEOPLE
+  const visible = useMemo(() => filterSharedItems(items, { tab, query, person }), [items, tab, query, person])
+
+  const clearFilters = () => {
+    setTab('all')
+    setQuery('')
+    setPerson(ALL_PEOPLE)
+    document.getElementById(SEARCH_ID)?.focus()
+  }
+
+  // ---- States -------------------------------------------------------------------------
+  // `isLoading` holds until BOTH sources have settled once, while rows fill in as each one
+  // does: skeletons only while nothing has arrived, and "nothing shared" only when settled.
+  const showSkeleton = isLoading && items.length === 0
+  // A source that failed has told us nothing: with no rows to show, the other source being
+  // empty does not mean nothing is shared, so that is an error with Retry, never "Nothing
+  // shared yet". (Rows already held, e.g. from a refetch that failed, stay on screen.)
+  const sourceFailed = docsFailed || foldersFailed
+  const failedEmpty = items.length === 0 && (bothFailed || (!isLoading && sourceFailed))
+  const trueEmpty = !isLoading && !sourceFailed && items.length === 0 && !filtered
+  // The banner qualifies rows that are on screen (or on their way): one source down, or both
+  // down on a failed refetch that left the last good rows. With no rows it would sit above
+  // the error state saying the same thing.
+  const bannerMessage = failedEmpty
+    ? null
+    : docsFailed && foldersFailed
+      ? t('shared.error')
+      : docsFailed
+        ? t('shared.partial_documents')
+        : foldersFailed
+          ? t('shared.partial_folders')
+          : null
+
+  // ---- Pieces -------------------------------------------------------------------------
+  const allCount =
+    counts.documents !== undefined && counts.folders !== undefined ? counts.documents + counts.folders : undefined
+
+  // The same figures as the People card: Everyone counts every item.
+  const personOptions = [
+    {
+      value: ALL_PEOPLE,
+      label: (
+        <>
+          {t('shared.everyone')} <span className="tabular-nums text-muted-foreground">{formatNumber(items.length)}</span>
+        </>
+      ),
+    },
+    ...people.map((p) => ({
+      value: p.id,
+      label: (
+        <>
+          <bdi>{p.name}</bdi> <span className="tabular-nums text-muted-foreground">{formatNumber(p.count)}</span>
+        </>
+      ),
+    })),
+  ]
+
+  const summaryText = capped
+    ? t('shared.summary_capped', { count: SHARED_DOC_CAP })
+    : filtered
+      ? t('filters.showing', {
+          shown: formatNumber(visible.length),
+          total: t('filters.n_items', { count: items.length }),
+        })
+      : t('filters.n_items', { count: items.length })
+
+  const toolbar = (
+    <div className="flex flex-wrap items-center gap-3">
+      <SegmentedControl<SharedTab>
+        aria-label={t('shared.seg_label')}
+        value={tab}
+        onValueChange={setTab}
+        data-testid="shared-segments"
+        options={[
+          { value: 'all', label: t('shared.seg_all'), count: allCount, testId: 'shared-seg-all' },
+          { value: 'documents', label: t('shared.seg_documents'), count: counts.documents, testId: 'shared-seg-documents' },
+          { value: 'folders', label: t('shared.seg_folders'), count: counts.folders, testId: 'shared-seg-folders' },
+        ]}
       />
-
-      {/* ---- documents shared directly with me ---- */}
-      {(sharedDocs.data?.length ?? 0) > 0 && (
-        <section aria-labelledby="shared-docs-heading">
-          <h2
-            id="shared-docs-heading"
-            className="mb-3 text-xs font-medium uppercase tracking-wide text-muted-foreground"
-          >
-            Documents
-          </h2>
-          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3" data-testid="shared-docs-list">
-            {sharedDocs.data!.map(({ doc, capability }) => (
-              <li key={doc.id}>
-                <div
-                  role="button"
-                  tabIndex={0}
-                  onClick={() =>
-                    navigate({
-                      to: '/workspaces/$workspaceId/documents/$documentId',
-                      params: { workspaceId: doc.workspace_id, documentId: doc.id },
-                    })
-                  }
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return // portal-bubbled (dialog/menu) keys are not activation
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      navigate({
-                        to: '/workspaces/$workspaceId/documents/$documentId',
-                        params: { workspaceId: doc.workspace_id, documentId: doc.id },
-                      })
-                    }
-                  }}
-                  className="group flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-card p-3 transition-all hover:border-primary/40 hover:bg-muted/40"
-                  data-testid={`shared-doc-${doc.id}`}
-                  aria-label={`Open ${doc.title}`}
-                >
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10">
-                    <FileIcon mime={doc.mime_type} className="h-5 w-5" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <h3 className="truncate text-sm font-semibold" title={doc.title}>{doc.title}</h3>
-                    <div className="mt-1.5">
-                      <Badge variant="outline" className="text-[10px] capitalize">{capability}</Badge>
-                    </div>
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {isLoading ? (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-20 rounded-xl" />
-          ))}
-        </div>
-      ) : isError ? (
-        <Card className="p-6 text-sm text-muted-foreground">
-          {t('shared_with_me.error')}
-        </Card>
-      ) : grouped.length === 0 ? (
-        (sharedDocs.data?.length ?? 0) === 0 && !sharedDocs.isLoading ? (
-          <EmptyState
-            icon={<Inbox className="h-8 w-8" />}
-            title={t('shared_with_me.empty_title')}
-            description={t('shared_with_me.empty_description')}
+      <SearchInput
+        id={SEARCH_ID}
+        label={t('shared.search_label')}
+        placeholder={t('shared.search_placeholder')}
+        value={query}
+        onChange={setQuery}
+        className="flex-[1_1_220px] max-w-none shell:max-w-[320px]"
+      />
+      {/* The People card's job below 1320px, where the card is not drawn. */}
+      {people.length > 0 && (
+        <div className="flex items-center gap-2 min-[1320px]:hidden">
+          <label htmlFor={PERSON_SELECT_ID} className="whitespace-nowrap text-sm text-muted-foreground">
+            {t('shared.col_by')}
+          </label>
+          <LabeledSelect
+            id={PERSON_SELECT_ID}
+            value={person}
+            onValueChange={setPerson}
+            options={personOptions}
+            placeholder={t('shared.everyone')}
+            triggerClassName="w-[200px]"
           />
-        ) : null
-      ) : (
-        <div className="space-y-8" data-testid="shared-with-me-list">
-          {grouped.map((group) => (
-            <section key={group.wsId} aria-labelledby={`ws-${group.wsId}`}>
-              <h2
-                id={`ws-${group.wsId}`}
-                className="mb-3 text-xs font-medium uppercase tracking-wide text-muted-foreground"
-              >
-                {group.workspaceName}
-              </h2>
-              <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {group.items.map((item) => (
-                  <li key={item.folder.id}>
-                    <SharedFolderCard
-                      item={item}
-                      onOpen={() =>
-                        navigate({
-                          to: '/workspaces/$workspaceId',
-                          params: { workspaceId: item.workspace.id },
-                          search: { folder: item.folder.id },
-                        })
-                      }
-                    />
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ))}
         </div>
+      )}
+      {/* Pushes the summary to the end of the row; below the shell breakpoint the toolbar
+          wraps and the search takes the whole row, so there is no spacer to share it. */}
+      <div className="hidden flex-1 shell:block" aria-hidden="true" />
+      {!isLoading && (
+        <ResultSummary placement="inline" filtered={filtered} onClearFilters={clearFilters}>
+          {summaryText}
+        </ResultSummary>
       )}
     </div>
   )
-}
 
-interface CardProps {
-  item: SharedFolder
-  onOpen: () => void
-}
+  const noMatch = (
+    <EmptyState
+      size="md"
+      variant="plain"
+      headingLevel={2}
+      icon={<Search />}
+      title={t('shared.no_match_title')}
+      description={t('shared.no_match_text')}
+      action={
+        <Button type="button" variant="outline" size="sm" onClick={clearFilters}>
+          {t('filters.clear')}
+        </Button>
+      }
+      data-testid="shared-no-match"
+    />
+  )
 
-function SharedFolderCard({ item, onOpen }: CardProps) {
-  const { t } = useTranslation('folders')
-  const viaGroup = item.granted_via === 'group'
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return // portal-bubbled (dialog/menu) keys are not activation
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          onOpen()
-        }
-      }}
-      className="group flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-card p-3 transition-all hover:border-primary/40 hover:bg-muted/40"
-      data-testid={`shared-folder-${item.folder.id}`}
-      aria-label={t('shared_with_me.open_aria', { name: item.folder.name })}
+  const banner = bannerMessage ? (
+    <Card
+      role="alert"
+      data-testid="shared-partial-banner"
+      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3.5 text-sm"
     >
-      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-        <FolderIcon className="h-5 w-5" />
+      <span className="flex items-center gap-2">
+        <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0 text-destructive" />
+        {bannerMessage}
       </span>
-      <div className="min-w-0 flex-1">
-        <h3 className="truncate text-sm font-semibold" title={item.folder.name}>
-          {item.folder.name}
-        </h3>
-        <p className="mt-0.5 truncate text-xs text-muted-foreground">
-          {item.workspace.name}
-        </p>
-        <div className="mt-1.5 flex items-center gap-1.5 text-[10px]">
-          {viaGroup ? (
-            <span
-              className="inline-flex items-center gap-0.5 rounded-full bg-muted px-1.5 py-0 text-muted-foreground"
-              title={t('shared_with_me.via_group_tooltip')}
-            >
-              <GroupIcon className="h-3 w-3" />
-              {t('shared_with_me.via_group')}
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-0.5 rounded-full bg-muted px-1.5 py-0 text-muted-foreground">
-              <UserIcon className="h-3 w-3" />
-              {t('shared_with_me.via_user')}
-            </span>
-          )}
+      <Button type="button" variant="ghost" size="sm" onClick={retry}>
+        {t('actions.retry')}
+      </Button>
+    </Card>
+  ) : null
+
+  let content
+  if (failedEmpty) {
+    content = <ErrorState message={t('shared.error')} onRetry={retry} />
+  } else if (trueEmpty) {
+    content = (
+      <EmptyState
+        size="lg"
+        headingLevel={2}
+        icon={<Inbox />}
+        title={t('shared.empty_title')}
+        description={t('shared.empty_text')}
+        data-testid="shared-empty"
+      />
+    )
+  } else {
+    // The People card sits after the main column in the DOM, so it lands at the inline end
+    // (the left in Arabic). From 1320px; below that the select above does its job.
+    content = (
+      <div className="flex items-start gap-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-4">
+          {toolbar}
+          <SharedTable items={visible} isLoading={showSkeleton} emptyState={noMatch} />
         </div>
+        {people.length > 0 && (
+          <div className="hidden w-[300px] shrink-0 min-[1320px]:block">
+            <PeopleCard people={people} total={items.length} value={person} onValueChange={setPerson} />
+          </div>
+        )}
       </div>
-    </div>
+    )
+  }
+
+  return (
+    <PageLayout
+      header={
+        <>
+          <PageHeader title={t('shared.title')} description={t('shared.description')} />
+          {banner}
+        </>
+      }
+    >
+      {content}
+    </PageLayout>
   )
 }
 

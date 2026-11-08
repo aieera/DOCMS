@@ -9,7 +9,8 @@ export interface Entity {
   entity_value: string
   start_offset: number
   end_offset: number
-  confidence: number
+  /** The producer's own score, or null when it has none (spaCy gives no score to an entity). */
+  confidence: number | null
   is_pii: boolean
   source: EntitySource
   detected_at: string

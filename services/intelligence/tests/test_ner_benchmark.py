@@ -68,3 +68,17 @@ def test_regex_pass_throughput(n: int) -> None:
     # doesn't false-fail; the assertion exists to catch regressions
     # an order of magnitude off, not to validate the exact ADR number.
     assert rate >= 250, f"regex throughput regressed: {rate:.0f} docs/sec < 250 floor"
+
+
+@pytest.mark.benchmark
+def test_detectors_stay_linear_on_a_label_flood() -> None:
+    """A single-line document of nothing but a label: the scan after each one
+    has to stop at the longest value it could be, not at the end of the line.
+    Unbounded this took 10 s per MB and grew with the square of the size, so a
+    crafted upload could outlast the task's time limit."""
+    from app.pii_detectors import detect_pii
+
+    text = "IBAN " * 200_000  # 1 MB, no newline
+    start = time.perf_counter()
+    assert detect_pii(text) == []
+    assert time.perf_counter() - start < 3.0

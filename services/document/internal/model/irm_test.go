@@ -43,6 +43,21 @@ func TestValidateLicenseOpen_RevokedContainerBlocks(t *testing.T) {
 	}
 }
 
+// A trashed document refuses the open without revoking, and a revoke still wins.
+func TestValidateLicenseOpen_DocumentUnavailable(t *testing.T) {
+	c := baseContainer()
+	c.DocumentUnavailable = true
+	lic := IRMLicense{RecipientType: IRMRecipientEmail, RecipientRef: "bob@acme.com"}
+	if r := ValidateLicenseOpen(c, lic, time.Now(), uuid.Nil); r != LicenseDocumentUnavailable {
+		t.Fatalf("want document_unavailable, got %q", r)
+	}
+	now := time.Now()
+	c.RevokedAt = &now
+	if r := ValidateLicenseOpen(c, lic, time.Now(), uuid.Nil); r != LicenseRevoked {
+		t.Fatalf("want revoked, got %q", r)
+	}
+}
+
 func TestValidateLicenseOpen_Expired(t *testing.T) {
 	c := baseContainer()
 	c.ExpiresAt = time.Now().Add(-time.Hour)

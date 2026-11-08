@@ -1,24 +1,15 @@
 import axios from 'axios'
 import { toast } from 'sonner'
+import i18n from '@/i18n'
 import { useAuthStore } from '@/store/authStore'
 import type { User } from '@/types/api'
+import { csrfHeaders } from '@/lib/csrf'
 
 // withCredentials: true lets the browser include the HttpOnly session
 // cookie on every request. The cookie is set by the auth service on login
 // and is the only authentication mechanism — no Authorization header is
 // set by the frontend.
 export const api = axios.create({ baseURL: '/api/v1', withCredentials: true })
-
-// Read the (non-HttpOnly) dms_csrf cookie. Paired with the backend's
-// CSRF double-submit middleware — see pkg/middleware/csrf.go.
-export function readCookie(name: string): string {
-  const prefix = name + '='
-  for (const part of document.cookie.split(';')) {
-    const trimmed = part.trim()
-    if (trimmed.startsWith(prefix)) return decodeURIComponent(trimmed.slice(prefix.length))
-  }
-  return ''
-}
 
 const SAFE_METHODS = new Set(['get', 'head', 'options'])
 
@@ -157,8 +148,7 @@ api.interceptors.request.use(async (config) => {
   // exempts them regardless.
   const method = (config.method || 'get').toLowerCase()
   if (!SAFE_METHODS.has(method)) {
-    const csrf = readCookie('dms_csrf')
-    if (csrf) config.headers['X-CSRF-Token'] = csrf
+    Object.assign(config.headers, csrfHeaders())
   }
   return config
 })
@@ -206,6 +196,23 @@ const STATUS_SENTENCES: Record<string, string> = {
   DATA_LOSS: 'Something went wrong on the server.',
 }
 
+// Refusals whose whole meaning is in the code: the catalogue's sentence replaces the server's
+// fragment, in the user's language. A foreign-key refusal must never fall through to the CONFLICT
+// sentence above: nobody else changed anything. Every key is written out for the unused-key check.
+const CATALOGUE_SENTENCES: Record<string, string> = {
+  INVALID_REFERENCE: 'errors.invalid_reference',
+  STILL_REFERENCED: 'errors.still_referenced',
+  UPLOAD_EXECUTABLE: 'errors.upload_executable',
+  UPLOAD_INFECTED: 'errors.upload_infected',
+}
+
+// The server's fixed wording of a held refusal (pkg/errors) says nothing the catalogue doesn't.
+const CATALOGUE_DETAILS: Record<string, string> = {
+  'document is under legal hold': 'errors.legal_hold',
+  'document is a declared record; immutable until disposition': 'errors.record_declared',
+  'document is worm-locked until its retention date': 'errors.worm_locked',
+}
+
 // The validation messages pkg/errors emits are terse field-level
 // fragments ("required", "not a uuid"). Appending them to the sentence
 // above reads worse than replacing it, so the handful that are truly
@@ -242,6 +249,8 @@ export function humanizeStatusMessage(raw: string): string {
     const m = STATUS_PREFIX_RE.exec(text)
     if (!m) break
     const code = normalizeStatusCode(m[1])
+    const catalogued = CATALOGUE_SENTENCES[code]
+    if (catalogued) return i18n.t(catalogued, { ns: 'common' })
     const known = STATUS_SENTENCES[code]
     if (!known) break
     sentence = sentence ?? known
@@ -253,6 +262,8 @@ export function humanizeStatusMessage(raw: string): string {
     return /^[a-z]/.test(text) ? text.charAt(0).toUpperCase() + text.slice(1) : raw
   }
   const detail = text
+  const catalogued = CATALOGUE_DETAILS[detail.toLowerCase()]
+  if (catalogued) return i18n.t(catalogued, { ns: 'common' })
   const terse = TERSE_DETAIL_SENTENCES[detail.toLowerCase()]
   if (terse) return terse
   // A detail that is itself a sentence carries more information than
@@ -275,37 +286,64 @@ export function readErrorMessage(err: unknown): string | null {
   return raw === null ? null : humanizeStatusMessage(raw)
 }
 
+/** The HTTP status of an axios error; undefined for anything else (a network failure, a bug). */
+export function httpStatus(e: unknown): number | undefined {
+  const status = (e as { response?: { status?: unknown } } | null | undefined)?.response?.status
+  return typeof status === 'number' ? status : undefined
+}
+
+/** A string that says something: not empty, not only whitespace. */
+const said = (v: unknown): v is string => typeof v === 'string' && v.trim() !== ''
+
 function rawErrorMessage(err: unknown): string | null {
   if (!err || typeof err !== 'object') return null
   const data = (err as { response?: { data?: unknown } }).response?.data
-  if (typeof data === 'string') return data
+  // A bodiless response (a bare 502 from a proxy) reaches axios as `data: ''`: no reason, not an
+  // empty one. The same holds for each field below, so a blank one is skipped for the next.
+  if (typeof data === 'string') return said(data) ? data : null
   if (data && typeof data === 'object') {
     const d = data as Record<string, unknown>
-    if (typeof d.error === 'string') return d.error
+    if (said(d.error)) return d.error
     // License middleware envelope (pkg/middleware/license.go):
     // { error: { code, message } } — nested object, not a string.
     if (d.error && typeof d.error === 'object') {
       const ne = d.error as { code?: string; message?: string }
-      if (typeof ne.message === 'string') return ne.message
+      if (said(ne.message)) return ne.message
     }
     // pkg/errors HTTPError envelope: {type: "<CODE>", message: "<detail>"}.
     // Re-joining them lets humanizeStatusMessage see the code it needs —
     // reading `message` alone surfaced bare fragments like "required".
-    if (typeof d.type === 'string' && typeof d.message === 'string') {
+    if (typeof d.type === 'string' && said(d.message)) {
       return `${d.type}: ${d.message}`
     }
-    if (typeof d.message === 'string') return d.message
-    if (typeof d.detail === 'string') return d.detail
+    if (said(d.message)) return d.message
+    if (said(d.detail)) return d.detail
     if (Array.isArray(d.field_errors) && d.field_errors.length > 0) {
       const fe = d.field_errors[0] as { field?: string; message?: string }
       if (fe.field && fe.message) return `${fe.field}: ${fe.message}`
     }
-    if (d.code && typeof d.code === 'string' && d.message) {
-      return `${d.code}: ${d.message}`
-    }
   }
   return null
 }
+
+// A failed request's `message` is what a screen shows when it has nothing better, and dozens of
+// them read it. Axios leaves "Request failed with status code 422" there (QA 2026-11-07: Compare),
+// so it is replaced once, here: the server's reason, else a plain sentence in the user's language.
+// The response stays on the error for callers that read the body. A cancelled request is nobody's
+// failure and keeps its own message.
+function humanizeFailure(error: unknown): void {
+  if (!axios.isAxiosError(error) || axios.isCancel(error)) return
+  error.message = error.response
+    ? (readErrorMessage(error) ?? i18n.t('errors.generic', { ns: 'common' }))
+    : i18n.t('errors.network', { ns: 'common' })
+}
+
+// The instance below has its own interceptors; this one is for the bare axios calls (the presigned
+// PUT, the public share pages).
+axios.interceptors.response.use(undefined, (error: unknown) => {
+  humanizeFailure(error)
+  return Promise.reject(error)
+})
 
 // toastError — an error toast that collapses duplicates instead of
 // stacking them. sonner keys toasts by id, so reusing an id derived
@@ -364,6 +402,7 @@ function endSession(): void {
 api.interceptors.response.use(
   (r) => r,
   async (error) => {
+    humanizeFailure(error)
     const status = error.response?.status
     const detail = readErrorMessage(error)
     // Callers that show their own contextual message (e.g. the upload

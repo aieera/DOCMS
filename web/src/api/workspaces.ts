@@ -9,13 +9,24 @@ import type { Workspace, Folder } from '@/types/api'
 // existing callers (Workspace[]) is unchanged for the two supported
 // shapes; malformed responses now reach react-query's isError
 // branch instead of pretending zero workspaces.
-export async function getWorkspaces(): Promise<Workspace[]> {
-  const { data } = await api.get<unknown>('/workspaces')
+//
+// `suppressErrorToast` (client-side only): the Reports Overview reports a failed list in its own
+// cards. Most callers pass this function to react-query by reference, and react-query calls it with
+// its query context, so the bare signature comes first (it is what `queryFn: getWorkspaces`
+// type-checks against) and only the flag is read from the argument: the context never reaches axios.
+export async function getWorkspaces(): Promise<Workspace[]>
+export async function getWorkspaces(opts: { suppressErrorToast: boolean }): Promise<Workspace[]>
+export async function getWorkspaces(opts?: { suppressErrorToast?: boolean }): Promise<Workspace[]> {
+  const config = opts?.suppressErrorToast ? { suppressErrorToast: true } : undefined
+  const { data } = await api.get<unknown>('/workspaces', config as Parameters<typeof api.get>[1])
   return unwrapList<Workspace>(data, 'workspaces')
 }
 
-export async function getWorkspace(id: string) {
-  const { data } = await api.get<Workspace>(`/workspaces/${id}`)
+// `suppressErrorToast` (client-side only): the explorer shows a workspace it cannot open (403, 404)
+// as a page of its own, so the client's generic toast would be a second message for it. The
+// request is unchanged.
+export async function getWorkspace(id: string, opts?: { suppressErrorToast?: boolean }) {
+  const { data } = await api.get<Workspace>(`/workspaces/${id}`, opts as Parameters<typeof api.get>[1])
   return data
 }
 
@@ -24,37 +35,50 @@ export async function createWorkspace(name: string, description?: string) {
   return data
 }
 
-export async function getFolders(workspaceId: string, parentId?: string): Promise<Folder[]> {
+// `suppressErrorToast` (client-side only): the explorer's folder tree and list report a folder list
+// that failed to load themselves, so the client's generic toast would be a second message for it.
+export async function getFolders(workspaceId: string, parentId?: string, opts?: { suppressErrorToast?: boolean }): Promise<Folder[]> {
   // Wave 5 pattern 3 consolidation: same dual-shape + bonus
   // throw-on-unknown that getWorkspaces just adopted. Not named in
   // the audit but identical bug class — folding it in here keeps
   // the workspace caller graph internally consistent.
   const { data } = await api.get<unknown>(
     `/workspaces/${workspaceId}/folders`,
-    { params: parentId ? { parent_folder_id: parentId } : {} },
+    { params: parentId ? { parent_folder_id: parentId } : {}, ...opts },
   )
   return unwrapList<Folder>(data, 'folders')
 }
 
+// `suppressErrorToast` (client-side only): a caller that reports the failure itself (the explorer's
+// New folder, through useCreateFolder) must not also get the client's generic toast for it.
 export async function createFolder(
   workspaceId: string,
   name: string,
   parentId?: string,
   visibility?: 'shared' | 'private',
+  opts?: { suppressErrorToast?: boolean },
 ) {
-  const { data } = await api.post<Folder>(`/workspaces/${workspaceId}/folders`, {
-    name,
-    parent_folder_id: parentId,
-    visibility,
-  })
+  const { data } = await api.post<Folder>(
+    `/workspaces/${workspaceId}/folders`,
+    { name, parent_folder_id: parentId, visibility },
+    opts as Parameters<typeof api.post>[2],
+  )
   return data
 }
 
+// `suppressErrorToast` (client-side only): the caller reports the failure itself (the hook's toast
+// carries the server's reason), so the client does not also raise its generic one. The request is
+// unchanged.
 export async function setFolderVisibility(
   folderId: string,
   visibility: 'shared' | 'private',
+  opts?: { suppressErrorToast?: boolean },
 ): Promise<Folder> {
-  const { data } = await api.post<Folder>(`/folders/${folderId}/visibility`, { visibility })
+  const { data } = await api.post<Folder>(
+    `/folders/${folderId}/visibility`,
+    { visibility },
+    opts as Parameters<typeof api.post>[2],
+  )
   return data
 }
 
@@ -72,15 +96,18 @@ export async function listFolderGrants(folderId: string): Promise<FolderGrant[]>
   return data?.grants ?? []
 }
 
+// `suppressErrorToast` (here and on removeFolderGrant): see setFolderVisibility. Client-side only.
 export async function addFolderGrant(
   folderId: string,
   granteeType: 'user' | 'group',
   granteeId: string,
+  opts?: { suppressErrorToast?: boolean },
 ): Promise<FolderGrant> {
-  const { data } = await api.post<FolderGrant>(`/folders/${folderId}/grants`, {
-    grantee_type: granteeType,
-    grantee_id: granteeId,
-  })
+  const { data } = await api.post<FolderGrant>(
+    `/folders/${folderId}/grants`,
+    { grantee_type: granteeType, grantee_id: granteeId },
+    opts as Parameters<typeof api.post>[2],
+  )
   return data
 }
 
@@ -88,20 +115,23 @@ export async function removeFolderGrant(
   folderId: string,
   granteeType: 'user' | 'group',
   granteeId: string,
+  opts?: { suppressErrorToast?: boolean },
 ): Promise<void> {
-  await api.delete(`/folders/${folderId}/grants/${granteeType}/${granteeId}`)
+  await api.delete(`/folders/${folderId}/grants/${granteeType}/${granteeId}`, opts as Parameters<typeof api.delete>[1])
 }
 
+// `suppressErrorToast` (here and on deleteFolder): see deleteDocument. Client-side only.
 export async function updateFolder(
   folderId: string,
   input: { name?: string; new_parent_folder_id?: string },
+  opts?: { suppressErrorToast?: boolean },
 ) {
-  const { data } = await api.patch<Folder>(`/folders/${folderId}`, input)
+  const { data } = await api.patch<Folder>(`/folders/${folderId}`, input, opts as Parameters<typeof api.patch>[2])
   return data
 }
 
-export async function deleteFolder(folderId: string) {
-  await api.delete(`/folders/${folderId}`)
+export async function deleteFolder(folderId: string, opts?: { suppressErrorToast?: boolean }) {
+  await api.delete(`/folders/${folderId}`, opts as Parameters<typeof api.delete>[1])
 }
 
 // FolderDetail extends Folder with the ancestor chain the backend
@@ -111,12 +141,18 @@ export interface FolderDetail extends Folder {
   ancestors?: Folder[]
 }
 
-export async function getFolder(folderId: string): Promise<FolderDetail> {
-  const { data } = await api.get<FolderDetail>(`/folders/${folderId}`)
+// `suppressErrorToast` is for a caller that reports the failure itself (the explorer renders a
+// folder it cannot open as an in-list state, so the client's generic "Access denied" toast
+// would be a second message for it). Client-side only; the request is unchanged.
+export async function getFolder(folderId: string, opts?: { suppressErrorToast?: boolean }): Promise<FolderDetail> {
+  const { data } = await api.get<FolderDetail>(`/folders/${folderId}`, opts as Parameters<typeof api.get>[1])
   return data
 }
 
-export async function updateWorkspace(id: string, input: { name?: string; description?: string }) {
+// Both fields are required on purpose: UpdateWorkspaceRequest.description is a plain proto3
+// string, so a body without it reaches the repo as "" and wipes the stored description
+// (BB-211). A caller that only renames sends the current description back.
+export async function updateWorkspace(id: string, input: { name: string; description: string }) {
   const { data } = await api.patch<Workspace>(`/workspaces/${id}`, input)
   return data
 }
@@ -169,8 +205,12 @@ export interface SharedFolder {
   granted_at: string
 }
 
-export async function getSharedWithMe(): Promise<SharedFolder[]> {
-  const { data } = await api.get<{ items?: SharedFolder[] }>('/folders/shared-with-me')
+// `suppressErrorToast`: see getMyGrants. Client-side only; the request is unchanged.
+export async function getSharedWithMe(opts?: { suppressErrorToast?: boolean }): Promise<SharedFolder[]> {
+  const { data } = await api.get<{ items?: SharedFolder[] }>(
+    '/folders/shared-with-me',
+    opts as Parameters<typeof api.get>[1],
+  )
   return data?.items ?? []
 }
 
@@ -185,9 +225,17 @@ export interface WorkspaceMember {
   added_at: string
 }
 
-export async function listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {
+// `suppressErrorToast` (client-side only) is for a caller that reports the failure itself: the
+// workspace header hides its member stack when the list cannot be read. ListWorkspaceMembers
+// answers 403 to a user who reaches the workspace through a folder grant (or the default
+// workspace) while GetWorkspace lets them in, so without it every such load raises "Access denied".
+export async function listWorkspaceMembers(
+  workspaceId: string,
+  opts?: { suppressErrorToast?: boolean },
+): Promise<WorkspaceMember[]> {
   const { data } = await api.get<{ items?: WorkspaceMember[] }>(
     `/workspaces/${workspaceId}/members`,
+    opts as Parameters<typeof api.get>[1],
   )
   return data?.items ?? []
 }

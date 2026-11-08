@@ -198,6 +198,7 @@ func documentToProto(d *model.Document, p *service.DocumentPermissions) *sedocv1
 		TotalSizeBytes:           d.TotalSizeBytes,
 		VersionCount:             d.VersionCount,
 		MimeType:                 d.MimeType,
+		DocType:                  d.DocType,
 		CreatedBy:                d.CreatedBy.String(),
 		CreatedByName:            d.CreatedByName,
 		CreatedAt:                timestamppb.New(d.CreatedAt),
@@ -205,6 +206,9 @@ func documentToProto(d *model.Document, p *service.DocumentPermissions) *sedocv1
 	}
 	if d.CurrentVersionID != nil {
 		out.CurrentVersionId = d.CurrentVersionID.String()
+	}
+	if d.WORMRetainUntil != nil {
+		out.WormRetainUntil = timestamppb.New(*d.WORMRetainUntil)
 	}
 	if d.WorkflowInstance != nil {
 		out.WorkflowInstance = &sedocv1.DocumentWorkflowInstance{

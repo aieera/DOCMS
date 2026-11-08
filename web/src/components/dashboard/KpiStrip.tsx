@@ -8,7 +8,7 @@ import { getWorkspaces } from '@/api/workspaces'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { useUIStore } from '@/store/uiStore'
 import { KpiCard } from './KpiCard'
-import { taskStats } from './metrics'
+import { sumDocumentCounts, taskStats } from './metrics'
 import { useDashboardMetrics } from './useDashboardMetrics'
 
 /**
@@ -31,13 +31,11 @@ export function KpiStrip() {
   const metrics = useDashboardMetrics()
   const openNotifications = useUIStore((s) => s.openNotifications)
 
-  // C1: `document_count` is a proto3 int64, which the gateway's protojson
-  // marshaller emits as a JSON STRING ("4") — types/api.ts says `number`,
-  // and it lies. A bare `+` concatenated "0"+"4"+"12" into "0412", so
-  // coerce each count; if any is not a finite number the total is
-  // UNAVAILABLE (rendered as the failed tile), never a confident 0.
-  const docTotal = workspaces.data?.reduce<number>((sum, w) => sum + Number(w.document_count ?? 0), 0)
-  const docTotalValid = docTotal !== undefined && Number.isFinite(docTotal)
+  // C1: `document_count` is an int64 the gateway sends as a JSON string, so the total is
+  // summed by `sumDocumentCounts`; if any count is not a finite number it is UNAVAILABLE
+  // (rendered as the failed tile), never a confident 0.
+  const docTotal = sumDocumentCounts(workspaces.data)
+  const docTotalValid = docTotal !== undefined
   const stats = taskStats(tasks.data)
 
   // C2: gate every value on `isPending`, not `isLoading`. In react-query v5
@@ -75,7 +73,8 @@ export function KpiStrip() {
   }
 
   return (
-    <div className="grid grid-cols-1 gap-4 shell:grid-cols-2 wide:grid-cols-4">
+    // Two across up to the wide breakpoint, phones included (QA #10), then four.
+    <div className="grid grid-cols-2 gap-4 wide:grid-cols-4">
       <KpiCard
         icon={FileText}
         label={t('dashboard.kpi.documents')}

@@ -1,9 +1,11 @@
-// Admin REST surface for the per-tenant upload format allowlist
-// (migration 000060). Owner / admin only. The storage service reads
-// the same `tenant_upload_policies` table on InitiateUpload, so this
-// page is the single source of truth for what users can upload
-// org-wide. Empty lists = "no allowlist enforced" (the executable
-// blocklist in services/storage/internal/scanner is the only gate).
+// Admin REST surface for the per-tenant upload policy (migrations
+// 000060, 000116). Owner / admin only. The storage service reads the
+// same `tenant_upload_policies` table on every upload, so this page is
+// the single source of truth for what users can upload org-wide. Empty
+// lists = "no allowlist enforced" (the executable blocklist in
+// services/storage/internal/scanner is the only gate); a null
+// max_file_size_bytes = no tenant limit (the plan's ceiling is the only
+// one). PUT replaces the whole policy, so leaving the limit out clears it.
 package handler
 
 import (
@@ -37,6 +39,7 @@ func (h *UploadPolicyHandler) Register(mux *http.ServeMux) {
 type uploadPolicyResponse struct {
 	AllowedMimeTypes  []string `json:"allowed_mime_types"`
 	AllowedExtensions []string `json:"allowed_extensions"`
+	MaxFileSizeBytes  *int64   `json:"max_file_size_bytes"`
 }
 
 func (h *UploadPolicyHandler) get(w http.ResponseWriter, r *http.Request) {
@@ -53,10 +56,10 @@ func (h *UploadPolicyHandler) get(w http.ResponseWriter, r *http.Request) {
 	dbErr := database.WithTenantTx(r.Context(), h.pool, tenantID, func(tx pgx.Tx) error {
 		var mimeRaw, extRaw []byte
 		err := tx.QueryRow(r.Context(), `
-			SELECT allowed_mime_types, allowed_extensions
+			SELECT allowed_mime_types, allowed_extensions, max_file_size_bytes
 			FROM tenant_upload_policies
 			WHERE tenant_id = $1
-		`, tenantID).Scan(&mimeRaw, &extRaw)
+		`, tenantID).Scan(&mimeRaw, &extRaw, &out.MaxFileSizeBytes)
 		if err == pgx.ErrNoRows {
 			return nil
 		}
@@ -94,6 +97,10 @@ func (h *UploadPolicyHandler) put(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, vdmserr.Validation("body", "invalid json"))
 		return
 	}
+	if body.MaxFileSizeBytes != nil && *body.MaxFileSizeBytes <= 0 {
+		writeErr(w, r, vdmserr.Validation("max_file_size_bytes", "max_file_size_bytes must be greater than 0, or null for no limit"))
+		return
+	}
 	// Defensive normalisation: trim, drop empties, lowercase exts so
 	// the storage-side EqualFold check never has to second-guess
 	// stray whitespace from a paste.
@@ -105,14 +112,15 @@ func (h *UploadPolicyHandler) put(w http.ResponseWriter, r *http.Request) {
 
 	dbErr := database.WithTenantTx(r.Context(), h.pool, tenantID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(r.Context(), `
-			INSERT INTO tenant_upload_policies (tenant_id, allowed_mime_types, allowed_extensions, updated_by, updated_at)
-			VALUES ($1, $2, $3, $4, now())
+			INSERT INTO tenant_upload_policies (tenant_id, allowed_mime_types, allowed_extensions, max_file_size_bytes, updated_by, updated_at)
+			VALUES ($1, $2, $3, $4, $5, now())
 			ON CONFLICT (tenant_id) DO UPDATE
-			SET allowed_mime_types = EXCLUDED.allowed_mime_types,
-			    allowed_extensions = EXCLUDED.allowed_extensions,
-			    updated_by         = EXCLUDED.updated_by,
-			    updated_at         = now()
-		`, tenantID, mimeJSON, extJSON, userID)
+			SET allowed_mime_types  = EXCLUDED.allowed_mime_types,
+			    allowed_extensions  = EXCLUDED.allowed_extensions,
+			    max_file_size_bytes = EXCLUDED.max_file_size_bytes,
+			    updated_by          = EXCLUDED.updated_by,
+			    updated_at          = now()
+		`, tenantID, mimeJSON, extJSON, body.MaxFileSizeBytes, userID)
 		return err
 	})
 	if dbErr != nil {

@@ -87,7 +87,7 @@ test.describe('RTL interactions — ADR 0108', () => {
     await avatar.focus()
     await page.keyboard.press('Enter')
 
-    // The menu items render in DOM order: Settings then Log out.
+    // The menu items render in DOM order: My settings then Sign out.
     const firstItem = page.getByRole('menuitem').first()
     const secondItem = page.getByRole('menuitem').nth(1)
     await expect(firstItem).toBeVisible()

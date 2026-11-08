@@ -28,6 +28,10 @@ if (!GATEWAY_SECRET) {
 const BYPASS = __ENV.LOAD_TEST_BYPASS_AUTH === '1';
 const BYPASS_TOKEN = __ENV.LOAD_TEST_BYPASS_TOKEN || '';
 
+// Double-submit CSRF token from this VU's login. Cookie-authed mutations must
+// echo it (pkg/middleware/csrf.go), as the web client does.
+let csrfToken = '';
+
 // pickTenant — every VU is pinned to a single tenant for the
 // lifetime of the iteration. Spreading VUs across tenants happens
 // at scenario level via TARGET_VUS / TENANTS sharding, not here.
@@ -59,6 +63,7 @@ export function authedHeaders(extra) {
   if (BYPASS && BYPASS_TOKEN) {
     h['Authorization'] = `Bearer ${BYPASS_TOKEN}`;
   }
+  if (csrfToken) h['X-CSRF-Token'] = csrfToken;
   if (extra) Object.assign(h, extra);
   return h;
 }
@@ -76,6 +81,8 @@ export function login(tenantID, vuID) {
       tags:    { endpoint: 'auth_login' },
     });
   check(res, { 'login 200': (r) => r.status === 200 });
+  const issued = res.cookies && res.cookies.dms_csrf;
+  csrfToken = issued && issued.length > 0 ? issued[0].value : '';
   return res.status === 200;
 }
 

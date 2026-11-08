@@ -1,5 +1,6 @@
 import type { ComponentProps } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { ChevronDown, RefreshCw } from 'lucide-react'
 
@@ -18,6 +19,21 @@ import { Spinner } from '@/components/ui/Spinner'
 // Explicit engine the menu can force (undefined = Auto / per-config default).
 type ForcibleEngine = Exclude<ForceEngine, 'auto'>
 
+// The engine's name in the success toast, a `documents` key. Written out so the unused-key check
+// can read every one.
+const ENGINE_NAME: Record<ForcibleEngine, string> = {
+  surya: 'viewer.ocr.engine.name_surya',
+  printed: 'viewer.ocr.engine.name_printed',
+  handwriting: 'viewer.ocr.engine.name_handwriting',
+}
+
+// The menu's choices, in order: the main button's Auto, then the engines it can force.
+const CHOICES = [
+  { engine: undefined, id: 'auto', label: 'viewer.ocr.engine.auto', desc: 'viewer.ocr.engine.auto_desc' },
+  { engine: 'printed', id: 'printed', label: 'viewer.ocr.engine.printed', desc: 'viewer.ocr.engine.printed_desc' },
+  { engine: 'handwriting', id: 'handwriting', label: 'viewer.ocr.engine.handwriting', desc: 'viewer.ocr.engine.handwriting_desc' },
+] as const satisfies ReadonlyArray<{ engine: ForcibleEngine | undefined; id: string; label: string; desc: string }>
+
 /**
  * Re-run OCR with an optional forced engine.
  *
@@ -33,7 +49,9 @@ type ForcibleEngine = Exclude<ForceEngine, 'auto'>
  *
  * Split-button: the main click runs Auto; the chevron opens a menu
  * for explicit engine choice. Preserves the existing one-click UX
- * while making the engine option discoverable.
+ * while making the engine option discoverable. Every word is in the
+ * `documents` catalogue (`viewer.ocr.*`): the viewer's sentences name
+ * this button and its "Handwriting" choice, in both languages.
  */
 interface Props {
   documentId: string
@@ -42,7 +60,7 @@ interface Props {
   canRerun: boolean
   variant?: ComponentProps<typeof Button>['variant']
   size?: ComponentProps<typeof Button>['size']
-  /** Override the visible label (defaults to "Re-run OCR"). */
+  /** Override the visible label (defaults to `viewer.ocr.rerun`, "Re-run text recognition"). */
   label?: string
   /** Override the success toast copy. */
   successMessage?: string
@@ -59,28 +77,27 @@ interface Props {
 export function RerunOcrButton({
   documentId, versionId, canRerun,
   variant = 'outline', size = 'sm',
-  label = 'Re-run OCR',
-  successMessage = 'OCR re-queued',
+  label,
+  successMessage,
   className,
   testId = 'rerun-ocr',
   onRerunSuccess,
 }: Props) {
+  const { t } = useTranslation('documents')
   const qc = useQueryClient()
+  const done = successMessage ?? t('viewer.ocr.rerun_done')
 
   const rerun = useAppMutation<unknown, unknown, ForcibleEngine | undefined>({
     mutationFn: (engine) =>
       rerunOCR(documentId, versionId, engine ? { forceEngine: engine } : {}),
     onSuccess: (_data, engine) => {
-      const labels: Record<ForcibleEngine, string> = {
-        surya: 'full page scan', printed: 'printed text', handwriting: 'handwriting (ICR)',
-      }
       toast.success(
-        engine ? `${successMessage} (engine: ${labels[engine]})` : successMessage,
+        engine ? t('viewer.ocr.engine.queued_with', { message: done, engine: t(ENGINE_NAME[engine]) }) : done,
       )
       qc.invalidateQueries({ queryKey: ['ocr', documentId, versionId] })
       onRerunSuccess?.()
     },
-    defaultErrorMessage: 'Re-run failed',
+    defaultErrorMessage: t('viewer.ocr.rerun_failed'),
   })
 
   if (!canRerun) return null
@@ -98,7 +115,7 @@ export function RerunOcrButton({
         data-testid={`${testId}-main`}
       >
         {busy ? <Spinner className="h-3 w-3" /> : <RefreshCw className="h-3 w-3" />}
-        {label}
+        {label ?? t('viewer.ocr.rerun')}
       </Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -107,40 +124,21 @@ export function RerunOcrButton({
             size={size}
             disabled={busy}
             className="rounded-s-none border-s-0 px-1.5"
-            aria-label="Choose OCR engine"
+            aria-label={t('viewer.ocr.engine.choose')}
             data-testid={`${testId}-engine-menu`}
           >
             <ChevronDown className="h-3 w-3" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
-          <DropdownMenuItem
-            onSelect={() => rerun.mutate(undefined)}
-            data-testid={`${testId}-engine-auto`}
-          >
-            <div>
-              <p className="text-sm font-medium">Auto (default)</p>
-              <p className="text-xs text-muted-foreground">Reuses the text already inside a PDF when there is one; scans the pages otherwise.</p>
-            </div>
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={() => rerun.mutate('printed')}
-            data-testid={`${testId}-engine-printed`}
-          >
-            <div>
-              <p className="text-sm font-medium">Printed (force)</p>
-              <p className="text-xs text-muted-foreground">Always scan the pages, even when the PDF already contains text.</p>
-            </div>
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={() => rerun.mutate('handwriting')}
-            data-testid={`${testId}-engine-handwriting`}
-          >
-            <div>
-              <p className="text-sm font-medium">Handwriting (ICR)</p>
-              <p className="text-xs text-muted-foreground">Recognises handwritten ink and merges it with the printed text. Best for forms &amp; notes.</p>
-            </div>
-          </DropdownMenuItem>
+          {CHOICES.map((c) => (
+            <DropdownMenuItem key={c.id} onSelect={() => rerun.mutate(c.engine)} data-testid={`${testId}-engine-${c.id}`}>
+              <div>
+                <p className="text-sm font-medium">{t(c.label)}</p>
+                <p className="text-xs text-muted-foreground">{t(c.desc)}</p>
+              </div>
+            </DropdownMenuItem>
+          ))}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

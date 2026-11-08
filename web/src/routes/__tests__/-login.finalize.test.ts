@@ -4,10 +4,8 @@
 // auth store, which strips X-Auth-Tenant-ID from every follow-up
 // request and turns the session into silent 401s.
 import { describe, expect, it } from 'vitest'
-import {
-  finalizeLoginResult,
-  FINALIZE_TENANT_MISSING_MESSAGE,
-} from '@/lib/finalizeLogin'
+import i18n from 'i18next'
+import { finalizeLoginResult } from '@/lib/finalizeLogin'
 import type { User } from '@/types/api'
 
 const baseUser: User = {
@@ -70,8 +68,10 @@ describe('finalizeLoginResult — H-1 guard', () => {
     })
   })
 
-  it('exports a stable copy string so the route + future i18n stay in sync', () => {
-    expect(FINALIZE_TENANT_MISSING_MESSAGE).toContain('tenant')
-    expect(FINALIZE_TENANT_MISSING_MESSAGE.length).toBeGreaterThan(0)
+  // The sign-in steps show a refusal as `auth:error.<kind>` (StepAlert): this one has real copy.
+  it('has the copy the sign-in step shows for missing_tenant', () => {
+    const copy = i18n.t('auth:error.tenant_missing')
+    expect(copy).not.toBe('auth:error.tenant_missing')
+    expect(copy).toContain('tenant')
   })
 })

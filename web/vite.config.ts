@@ -3,7 +3,7 @@ import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import { TanStackRouterVite } from '@tanstack/router-vite-plugin'
 import path from 'path'
-import { withSig, withSigWs } from './devProxy'
+import { HSTS_VALUE, proxyGatewaySecret, s3ProxyRoutes, webTLS, withSig, withSigWs } from './devProxy'
 
 // Dev-only: Kong normally injects X-Gateway-Signature and strips client
 // identity headers. In host mode (make run-all) we bypass Kong, so the
@@ -18,20 +18,8 @@ import { withSig, withSigWs } from './devProxy'
 // it in the source tree meant anyone with read access could forge
 // gateway-authenticated requests against any deployment that hadn't
 // rotated. Now we throw on `vite dev` startup if the env var is
-// missing. Production builds (`vite build`) skip the check since the
-// proxy doesn't run there.
-function requireGatewaySecret(): string {
-  const v = process.env.SEDOC_GATEWAY_SECRET
-  if (!v || v.trim() === '') {
-    throw new Error(
-      '\nSEDOC_GATEWAY_SECRET is required for the Vite dev proxy.\n' +
-        '  → Copy web/.env.example to web/.env.local and fill it in.\n' +
-        '  → Generate a fresh value with: openssl rand -hex 32\n' +
-        '  → Use the SAME value in scripts/run-all-services.sh.\n',
-    )
-  }
-  return v
-}
+// missing (devProxy.ts: proxyGatewaySecret). Production builds (`vite
+// build`) skip the check since the proxy doesn't run there.
 
 export default defineConfig(({ command, mode, isPreview }) => {
   // Load web/.env.local (and other .env files) into process.env so the
@@ -39,38 +27,23 @@ export default defineConfig(({ command, mode, isPreview }) => {
   // not just in the shell. Empty prefix = load every key, not only VITE_*.
   Object.assign(process.env, loadEnv(mode, process.cwd(), ''))
 
-  // Eager startup check: fail `vite dev` immediately if the env var
-  // is missing rather than letting the dev server boot and then 500
-  // on the first proxy request. `vite build` skips this — production
-  // bundles don't need the dev proxy secret. Vitest also loads the
-  // config in serve mode but never runs the proxy, so we skip there.
+  // Which secret the proxy signs with (devProxy.ts: proxyGatewaySecret):
+  // required for `vite` (fail at startup, not on the first proxied
+  // request); used by `vite preview` whenever it is configured, because the
+  // sedoc-web unit serves the :3000 production build through this proxy
+  // against the real backends (unsigned, every call answered 401 "missing
+  // gateway signature"); optional there so CI's preview, whose backends are
+  // mocked in-page, starts without it. Vitest loads the config in serve
+  // mode but never proxies.
   const isTest = process.env.VITEST === 'true' || process.env.NODE_ENV === 'test'
-  // `vite preview` also reports command === 'serve'. It serves the built
-  // bundle (Playwright E2E in CI, backends mocked in-page); Vite still wires
-  // server.proxy into preview, so against real backends an unsigned proxy
-  // request answers 401 — export SEDOC_GATEWAY_SECRET for that use. No
-  // startup abort here, so the CI preview server can start without it.
-  const gatewaySecret = command === 'serve' && !isPreview && !isTest ? requireGatewaySecret() : ''
-  const wsig = (target: string) => withSig(target, gatewaySecret)
+  const gatewaySecret = proxyGatewaySecret({ command, isPreview: !!isPreview, isTest, env: process.env })
+  // Off unless SEDOC_WEB_TLS_CERT and SEDOC_WEB_TLS_KEY are set (devProxy.ts:
+  // webTLS). `vite preview` inherits server.https, server.headers and
+  // server.proxy, so this one place covers the :3000 unit too.
+  const tls = command === 'serve' ? webTLS(process.env) : undefined
+  const wsig = (target: string) => withSig(target, gatewaySecret, !!tls)
   const wsigWs = (target: string) => withSigWs(target, gatewaySecret)
-  // Same-origin MinIO upload proxy. The browser PUTs file bytes straight
-  // to the presigned URL returned by InitiateUpload, whose host is the
-  // dev MinIO public base (localhost:9000). PUTting there directly is a
-  // cross-origin request to a second port, which silently fails whenever
-  // the browser cannot reach :9000 (remote / port-forwarded dev hosts),
-  // leaving a 0-byte document with no version. Routing the PUT through
-  // Vite keeps it same-origin; changeOrigin rewrites the upstream Host to
-  // the MinIO target so the S3 `SignedHeaders=host` signature still
-  // validates. The frontend's uploadToPresigned() rewrites :9000 URLs to
-  // `/s3` (dev only). Override the target with VITE_S3_TARGET if MinIO is
-  // not on localhost:9000.
-  const s3Proxy = {
-    '/s3': {
-      target: process.env.VITE_S3_TARGET || 'http://localhost:9000',
-      changeOrigin: true,
-      rewrite: (p: string) => p.replace(/^\/s3/, ''),
-    },
-  }
+  const s3Proxy = s3ProxyRoutes(process.env.VITE_S3_TARGET || 'http://localhost:9000')
   return ({
   plugins: [react(), TanStackRouterVite()],
   resolve: {
@@ -86,6 +59,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
   server: {
      host: true,   // or '0.0.0.0'
     port: 3000,
+    ...(tls ? { https: tls, headers: { 'Strict-Transport-Security': HSTS_VALUE } } : {}),
     // Two modes:
     //   1. Gateway mode (default in compose-only deploys) — VITE_GATEWAY_URL
     //      points at Kong on :8080 and every request routes through it.

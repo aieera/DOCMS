@@ -22,7 +22,7 @@ export function CompliancePage() {
 
   return (
     <div>
-      <PageHeader title={t('adm.comp.title')} description={t('adm.comp.description')} />
+      <PageHeader variant="section" title={t('adm.comp.title')} description={t('adm.comp.description')} />
       {isLoading ? (
         <div className="flex justify-center py-12"><Spinner className="h-6 w-6" /></div>
       ) : isError ? (

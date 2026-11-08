@@ -1,3 +1,6 @@
+import { LIFECYCLE_STATES, LIFECYCLE_TONE, lifecycleColor, type LifecycleState } from '@/lib/lifecycle'
+import { toneVar } from '@/lib/tones'
+
 export interface ChartTheme {
   grid: string
   axis: string
@@ -35,29 +38,16 @@ export function useChartTheme(): ChartTheme {
 
 /**
  * Lifecycle states keyed to a colour, so a state is the same colour in every
- * tenant and in every place it appears (ring, legend, anything else). Indexing
- * the palette by slice position repeats hues once there are more than five
- * states, and moves a state's colour whenever another state's count overtakes
- * it. Five states take the five chart tokens; the two rarest end states take
- * neutrals so they read as "set aside" rather than competing for attention.
+ * tenant and in every place it appears (ring, legend, badge dot). The colours
+ * come from `LIFECYCLE_TONE`, the one map the badges read too, so the ring and
+ * the badges cannot drift apart. Keyed by state, not by slice position: a
+ * state keeps its colour when another state's count overtakes it.
  */
-export const LIFECYCLE_COLORS: Readonly<Record<string, string>> = {
-  draft: 'var(--chart-4)',
-  in_review: 'var(--chart-5)',
-  active: 'var(--chart-1)',
-  superseded: 'var(--chart-3)',
-  retained: 'var(--chart-2)',
-  archived: 'var(--muted-foreground)',
-  disposed: 'var(--ring)',
-}
+export const LIFECYCLE_COLORS: Readonly<Record<LifecycleState, string>> = Object.fromEntries(
+  LIFECYCLE_STATES.map((state) => [state, toneVar(LIFECYCLE_TONE[state])]),
+) as Record<LifecycleState, string>
 
-/** A state the catalogue does not know yet. */
-const UNKNOWN_STATE_COLOR = 'var(--border)'
-
-export function lifecycleColor(key: string): string {
-  // hasOwnProperty, not `??`: a key like "constructor" would find Object.prototype's.
-  return Object.prototype.hasOwnProperty.call(LIFECYCLE_COLORS, key) ? LIFECYCLE_COLORS[key] : UNKNOWN_STATE_COLOR
-}
+export { lifecycleColor }
 
 /** The neutral segment that folds every slice past the palette into "Other". */
 export const OTHER_SEGMENT_COLOR = 'var(--muted-foreground)'

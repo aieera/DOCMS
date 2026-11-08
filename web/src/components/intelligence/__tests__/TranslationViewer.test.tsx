@@ -10,10 +10,10 @@ vi.mock('@/api/translation', () => ({
   getTranslationText: vi.fn(),
 }))
 
-// The left pane is the real preview component; stub it so the test doesn't
-// depend on presigned-download plumbing.
-vi.mock('@/components/viewer/DocumentPreview', () => ({
-  DocumentPreview: ({ documentId }: { documentId: string }) => (
+// The left pane is the viewer's preview pane (Task 11); stub it so the test doesn't
+// depend on presigned-download plumbing (and so pdf.js, which jsdom cannot import, stays out).
+vi.mock('@/components/viewer/document/PreviewPane', () => ({
+  PreviewPane: ({ documentId }: { documentId: string }) => (
     <div data-testid="stub-preview">preview:{documentId}</div>
   ),
 }))

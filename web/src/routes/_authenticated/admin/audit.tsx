@@ -1,6 +1,8 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { PageHeader } from '@/components/shared/PageHeader'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/shadcn/tabs'
+import { routeLabelKey } from '@/lib/routeMeta'
 import { AuditLogPage } from './audit-log'
 import { SIEMPage } from './siem'
 
@@ -17,6 +19,8 @@ function AuditAndSiemPage() {
   const active: Tab = tab ?? 'log'
   return (
     <div className="space-y-4">
+      {/* The hub owns the one h1, named as its card and crumb are; the tabs' panels are sections. */}
+      <PageHeader noMargin title={t(routeLabelKey('/admin/audit'))} description={t('admin.card.admin_audit.desc')} />
       <Tabs value={active} onValueChange={(v) => navigate({ to: '/admin/audit', search: { tab: v as Tab } })}>
         <TabsList>
           <TabsTrigger value="log">{t('adm.aud.tab_log')}</TabsTrigger>

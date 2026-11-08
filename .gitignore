@@ -158,3 +158,6 @@ design/*.png
 /cmd/dms-admin/dms-admin
 /cmd/dms-sync/dms-sync
 /cmd/license-gen/license-gen
+
+# pdf.js character maps, standard fonts and wasm, copied from pdfjs-dist by web/scripts/copy-pdfjs-assets.mjs
+web/public/pdfjs/

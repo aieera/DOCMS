@@ -154,8 +154,8 @@ describe('dashboard page', () => {
       expect(gridCell(screen.getByRole('heading', { level: 1 }))).toHaveClass('col-span-12')
       const kpiCell = gridCell(screen.getByRole('link', { name: /^Open tasks/ }))
       expect(kpiCell).toHaveClass('col-span-12')
-      // The strip does its own 1 / 2 / 4 column split inside the cell.
-      expect(kpiCell.firstElementChild).toHaveClass('grid-cols-1', 'shell:grid-cols-2', 'wide:grid-cols-4')
+      // The strip does its own 2 / 4 column split inside the cell (two across on a phone too: QA #10).
+      expect(kpiCell.firstElementChild).toHaveClass('grid-cols-2', 'wide:grid-cols-4')
     })
 
     it('spans the chart and the library 12 columns, then 8 from the wide breakpoint', async () => {

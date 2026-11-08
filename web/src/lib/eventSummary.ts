@@ -21,8 +21,17 @@ const TOPIC_LABELS: Record<string, string> = {
   'folder.deleted': 'Folder moved to Trash',
   'folder.restored': 'Folder restored from Trash',
   'version.ocr_completed': 'Text extraction finished',
+  'workflow.step_approved': 'Approval step approved',
+  'workflow.step_rejected': 'Approval step rejected',
+  'workflow.step_delegated': 'Approval step delegated',
+  'workflow.step_escalated': 'Approval step escalated',
+  'workflow.step_recalled': 'Approval recalled',
+  'workflow.step_expired': 'Approval step expired',
+  'workflow.step_cancelled': 'Approval step cancelled',
   'signature.completed': 'Signature completed',
   'signature.requested': 'Signature requested',
+  'signature.signed': 'Signature recorded',
+  'notify.signature_completed': 'Requester notified of signature',
   'permission.changed': 'Access changed',
 }
 

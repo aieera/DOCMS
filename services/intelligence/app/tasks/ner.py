@@ -34,7 +34,10 @@ from app.metrics import (
     ner_duration_seconds,
     ner_entities_total,
 )
+from app.ner_validators import validated
+from app.ocr_text import resolve_ocr_text
 from app.persist import replace_entities
+from app.pii_detectors import detect_pii
 from app.tasks.ner_llm import extract_via_llm, load_ner_config
 from app.worker import celery_app
 from app.events.subjects import NER_COMPLETED_SUBJECT
@@ -48,7 +51,6 @@ CONSUMER = "ner"
 SSN_RE = re.compile(r'\b\d{3}-\d{2}-\d{4}\b')
 CC_RE = re.compile(r'\b(?:\d{4}[\s-]?){3}\d{4}\b')
 EMAIL_RE = re.compile(r'\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b')
-PHONE_RE = re.compile(r'\b(?:\+\d{1,3}[\s-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b')
 DOB_RE = re.compile(
     r'(?:DOB|Date of Birth|Born)[\s:]*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})',
     re.IGNORECASE,
@@ -61,9 +63,9 @@ ICD10_RE = re.compile(
 # CPT: 5 digits, surrounded by non-digits. Filter out years and amounts
 # in the validator below.
 CPT_RE = re.compile(r'(?<!\d)(\d{5})(?!\d)')
-# Currency-prefixed amount: $1,234.56  /  USD 1234  /  £99.00
+# Currency-prefixed amount: $1,234.56  /  USD 1234  /  £99.00  /  AED 30.00
 AMOUNT_RE = re.compile(
-    r'(?P<currency>\$|€|£|¥|USD|EUR|GBP|JPY|INR|AUD|CAD)\s?'
+    r'(?P<currency>\$|€|£|¥|(?<![A-Za-z])(?:USD|EUR|GBP|JPY|INR|AUD|CAD|AED|SAR|QAR|KWD|BHD|OMR|EGP))\s?'
     r'(?P<amount>\d{1,3}(?:[,.]\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)',
     re.IGNORECASE,
 )
@@ -101,19 +103,23 @@ def _regex_pass(text: str) -> list[dict]:
     """All regex matchers in one pass. Order matters for dedupe in the
     final merge — these run first so they win offset collisions."""
     entities: list[dict] = []
+    detections = detect_pii(text)
     for m in SSN_RE.finditer(text):
         _emit(entities, entity_type="national_id", entity_value=m.group(),
               start_offset=m.start(), end_offset=m.end(), confidence=0.95, is_pii=True)
     for m in CC_RE.finditer(text):
-        if _luhn_valid(m.group()):
+        # Four groups of four digits also run through a spaced IBAN.
+        inside_another = any(m.start() < d.end and m.end() > d.start for d in detections)
+        if _luhn_valid(m.group()) and not inside_another:
             _emit(entities, entity_type="credit_card", entity_value=m.group(),
                   start_offset=m.start(), end_offset=m.end(), confidence=0.95, is_pii=True)
     for m in EMAIL_RE.finditer(text):
         _emit(entities, entity_type="email", entity_value=m.group(),
               start_offset=m.start(), end_offset=m.end(), confidence=0.9, is_pii=True)
-    for m in PHONE_RE.finditer(text):
-        _emit(entities, entity_type="phone", entity_value=m.group(),
-              start_offset=m.start(), end_offset=m.end(), confidence=0.85, is_pii=True)
+    # Phone, IBAN, UAE TRN, Emirates ID: validated, see app.pii_detectors.
+    for d in detections:
+        _emit(entities, entity_type=d.entity_type, entity_value=d.value,
+              start_offset=d.start, end_offset=d.end, confidence=d.confidence, is_pii=True)
     for m in DOB_RE.finditer(text):
         _emit(entities, entity_type="dob", entity_value=m.group(1),
               start_offset=m.start(1), end_offset=m.end(1), confidence=0.9, is_pii=True)
@@ -152,6 +158,8 @@ def _regex_pass(text: str) -> list[dict]:
 
 # Map SpaCy's pretrained label set to our ADR 0078 taxonomy. Labels
 # not listed are dropped (we only persist what the consumers can use).
+# DATE is what the model calls a date, which on an invoice can be a postcode
+# or a tax number: app.ner_validators decides what is kept.
 _SPACY_TYPE_MAP = {
     "PERSON": "name",
     "ORG":    "party_name",
@@ -178,15 +186,16 @@ def _spacy_pass(text: str) -> list[dict]:
         mapped = _SPACY_TYPE_MAP.get(src_type)
         if not mapped:
             continue
-        out.append({
+        out.extend(validated({
             "entity_type": mapped,
             "entity_value": r.get("entity_value", ""),
             "start_offset": int(r.get("start_offset", 0)),
             "end_offset":   int(r.get("end_offset", 0)),
-            "confidence":   float(r.get("confidence", 0.7)),
+            # NULL, not a guess: the model scores no entity (see ner_model).
+            "confidence":   None,
             "is_pii":       mapped in {"name", "address"},
             "source":       "spacy",
-        })
+        }))
     return out
 
 
@@ -258,6 +267,7 @@ async def _run_async(
     spacy_hits = _spacy_pass(text)
     cfg = await load_ner_config(tenant_id)
     llm_hits = await extract_via_llm(text, cfg, tenant_id=tenant_id) if cfg.enabled else []
+    llm_hits = [kept for hit in llm_hits for kept in validated(hit)]
     return _dedupe(regex_hits + spacy_hits + llm_hits)
 
 
@@ -292,6 +302,9 @@ def detect_entities(
             document_id=document_id,
             version_id=version_id,
         ))
+
+        # ocr_completed is a reference (ADR 0124): text="" means read ocr_results.
+        text = resolve_ocr_text(tenant_id=tenant_id, version_id=version_id, text=text)
 
         entities = asyncio.run(_run_async(
             tenant_id=tenant_id,

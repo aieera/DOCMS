@@ -1,26 +1,6 @@
-import { useEffect } from 'react'
-import { createRootRoute, Link, Outlet, useRouterState } from '@tanstack/react-router'
-import { useTranslation } from 'react-i18next'
+import { createRootRoute, Link, Outlet } from '@tanstack/react-router'
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary'
-import { documentTitleFor, formatDocumentTitle } from '@/lib/documentTitle'
-
-// DocumentTitle keeps <title> in step with the active route so tabs,
-// history entries and screen-reader page announcements name the page.
-// See lib/documentTitle.ts for the resolution order and for why this
-// assigns document.title instead of rendering TanStack's <HeadContent />.
-function DocumentTitle() {
-  // documentTitleFor resolves its labels from the i18n catalogue, so the
-  // title has to be recomputed when the locale changes — otherwise the
-  // tab keeps the language that was active when the route mounted.
-  const { i18n } = useTranslation('common')
-  const title = useRouterState({
-    select: (s) => documentTitleFor(s.matches, s.location.pathname),
-  })
-  useEffect(() => {
-    document.title = title
-  }, [title, i18n.language])
-  return null
-}
+import { DocumentTitle } from '@/components/layout/DocumentTitle'
 
 // ThemeProvider in main.tsx is the single source of truth for the
 // dark class. The previous useThemeInit() hook (mirrored uiStore.theme
@@ -38,12 +18,8 @@ function RootLayout() {
 // Catch-all 404 — without this, TanStack Router falls through to the
 // dev-server's raw plaintext "Not Found" on a black background. We
 // render a themed page with a route back home instead.
+// DocumentTitle names it "Page not found" from the router's not-found state.
 function NotFoundPage() {
-  // The 404 renders outside any matched route, so DocumentTitle's
-  // pathname fallback would name a page that doesn't exist.
-  useEffect(() => {
-    document.title = formatDocumentTitle('Page not found')
-  }, [])
   return (
     <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-background px-6 text-center">
       <p className="text-sm font-mono uppercase tracking-wider text-muted-foreground">404</p>

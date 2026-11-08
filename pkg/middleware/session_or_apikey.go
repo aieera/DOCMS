@@ -60,7 +60,7 @@ var sessionResolver func(ctx context.Context, pool *pgxpool.Pool, token string) 
 func SessionOrAPIKey(cfg SessionAuthConfig, apiScope string) func(http.Handler) http.Handler {
 	cookie := cfg.CookieName
 	if cookie == "" {
-		cookie = "dms_session"
+		cookie = defaultSessionCookie
 	}
 	apikey := APIKeyAuth(APIKeyAuthConfig{Pool: cfg.Pool, RequiredScope: apiScope})
 	return func(next http.Handler) http.Handler {
@@ -78,6 +78,9 @@ func SessionOrAPIKey(cfg SessionAuthConfig, apiScope string) func(http.Handler) 
 			if token := sessionTokenFromRequest(r, cookie); token != "" {
 				user, err := sessionResolver(r.Context(), cfg.Pool, token)
 				if err == nil {
+					if !enforceSessionCSRF(w, r, cookie) {
+						return
+					}
 					next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), user)))
 					return
 				}

@@ -55,7 +55,12 @@ export function NewFolderDialog({
 
   const submit = async () => {
     if (!canSubmit) return
-    await onCreate(trimmed, visibility)
+    // A failed create keeps the dialog open with what was typed; the caller has said why.
+    try {
+      await onCreate(trimmed, visibility)
+    } catch {
+      return
+    }
     setName('')
     setVisibility('shared')
   }

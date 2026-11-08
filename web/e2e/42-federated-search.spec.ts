@@ -9,6 +9,8 @@
 
 import { test, expect } from '@playwright/test'
 
+import { signInWithPassword } from './support/auth'
+
 const TENANT_ID = '00000000-0000-0000-0000-000000000100'
 const USER_ID   = '00000000-0000-0000-0000-000000000001'
 
@@ -74,9 +76,7 @@ test.describe('Journey 42 — Cross-tenant support search', () => {
     )
 
     await page.goto('/login')
-    await page.getByLabel(/email/i).fill('support@example.com')
-    await page.getByLabel('Password', { exact: true }).fill('correct-horse-battery-staple')
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await signInWithPassword(page, { email: 'support@example.com', password: 'correct-horse-battery-staple' })
     await page.waitForURL((url) => !url.pathname.includes('/login'))
   })
 

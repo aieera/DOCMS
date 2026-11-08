@@ -329,7 +329,7 @@ Workflows: a `workflow_definition` (template) instantiates as a `workflow_instan
 | GET | `/api/v1/signatures/esign/oauth/callback` | Vendor (whitelisted) | OAuth return | ✅ Working |
 | POST | `/api/v1/signatures/esign/webhook/{provider}/{tenant}` | HMAC | Vendor webhook | ✅ Working |
 | GET/PUT/DELETE | `/api/v1/signatures/esign/provider-config/{provider}` | Session + admin | Per-tenant client creds (this session) | ✅ Working |
-| GET | `/api/v1/signatures/verify/{docId}` | Session + perm | PAdES LTV verify (ADR 0072) | ✅ Working |
+| POST | `/api/v1/signatures/verify-bytes` | Session | PAdES LTV verify of the posted PDF (ADR 0072) | ✅ Working |
 | GET | `/api/v1/integrations/triggers/signatures/completed` | API key | iPaaS poll (this session) | ✅ Working |
 
 ## Connectors & iPaaS (connector service, :8190)

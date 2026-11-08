@@ -32,6 +32,12 @@ test.describe('Journey 46 — workflow routing patterns', () => {
   })
 
   test('designer flags missing assignee then clears', async ({ page }) => {
+    await page.route('**/api/v1/auth/users/directory**', (route) =>
+      route.fulfill({
+        status: 200, contentType: 'application/json',
+        body: JSON.stringify({ users: [{ id: 'u-2', display_name: 'Ada Lovelace', email: 'ada@example.com' }] }),
+      }),
+    )
     // The standalone /workflows/designer route is gone (now a 404); the
     // template builder at /workflows/$templateId/edit ('new' = blank
     // template) owns this journey with the same validation rules
@@ -42,14 +48,13 @@ test.describe('Journey 46 — workflow routing patterns', () => {
     await page.getByTestId('step-preset-approval').click()
     // Validation summary should reflect the missing-assignee issue.
     await expect(page.getByText('1 issue', { exact: true })).toBeVisible()
-    await expect(page.getByTestId('step-config-issues')).toContainText(/needs an assignee/i)
+    await expect(page.getByTestId('step-config-issues')).toContainText(/who approves this step/i)
     // Save button is disabled until issues clear.
     await expect(page.getByTestId('editor-save')).toBeDisabled()
-    // Fill in the assignee value to clear the issue. The panel's field
-    // labels are not bound to their inputs, so scope by the label text.
-    const assigneeField = page.getByTestId('step-config-panel').locator('div.space-y-1')
-      .filter({ has: page.getByText('Assignee', { exact: true }) })
-    await assigneeField.getByRole('textbox').fill('00000000-0000-0000-0000-000000000001')
+    // Pick the approver from the people directory to clear the issue.
+    await page.getByTestId('assignee-search').fill('Ada')
+    await page.getByTestId('assignee-option-u-2').click()
+    await expect(page.getByTestId('assignee-chip-u-2')).toContainText('Ada Lovelace')
     await expect(page.getByText(/Definition valid/i)).toBeVisible()
     await expect(page.getByTestId('editor-save')).toBeEnabled()
   })

@@ -165,9 +165,6 @@ func main() {
 
 	// ---- NATS indexer ------------------------------------------------------
 	indexer := service.NewIndexer(svc, debouncer, js, *log.Z())
-	if err := indexer.Start(ctx); err != nil {
-		log.Fatal(ctx).Err(err).Msg("indexer start")
-	}
 	defer indexer.Stop()
 
 	// ---- Health ------------------------------------------------------------
@@ -226,6 +223,13 @@ func main() {
 	outbox := database.NewOutboxPublisher(pool, js, serviceName, *log.Z())
 	go outbox.Start(ctx)
 
+	// Last, so the ports above are up while this runs: it can take minutes,
+	// Helm's startupProbe gives /healthz 60 s, and /readyz does not look past
+	// Postgres, Redis and NATS.
+	if err := startIndexing(ctx, osCli.MigrateTitleParts, indexer.Start, log); err != nil {
+		log.Fatal(ctx).Err(err).Msg("indexer start")
+	}
+
 	log.Info(ctx).Str("version", version).Msg(serviceName + " started")
 	<-ctx.Done()
 	log.Info(context.Background()).Msg(serviceName + " shutting down")
@@ -240,3 +244,23 @@ func main() {
 
 // silence unused
 var _ zerolog.Logger
+
+// startIndexing migrates the indices, then consumes. In that order: a write
+// refused while an index is closed is Nak'd straight back and would burn through
+// MaxDeliver within the close.
+//
+// The migration is bounded so a slow cluster cannot hold up consuming, and its
+// failure is not fatal: an index left unmigrated still answers, without matching
+// inside file names, and what is left runs on the next start. An index left
+// closed answers nothing, so that one stops the start; the restart reopens it.
+func startIndexing(ctx context.Context, migrate, consume func(context.Context) error, log *logger.Logger) error {
+	migrateCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if err := migrate(migrateCtx); err != nil {
+		if errors.Is(err, opensearch.ErrIndexClosed) {
+			return err
+		}
+		log.Error(ctx).Err(err).Msg("title.parts index migration incomplete; it resumes on the next start")
+	}
+	return consume(ctx)
+}

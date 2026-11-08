@@ -304,3 +304,11 @@ type ExtractedEntities struct {
 	Dates         []string `json:"dates,omitempty"`
 	Amounts       []string `json:"amounts,omitempty"`
 }
+
+// DocumentState is what the indexer reads back from a document's Postgres row
+// when an event only tells it that the row changed.
+type DocumentState struct {
+	LifecycleState string
+	FolderID       string // "" for a document in no folder
+	WorkspaceID    string
+}

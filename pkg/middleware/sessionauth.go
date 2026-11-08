@@ -23,6 +23,8 @@
 //     live sessions of ACTIVE, non-deleted users (M-8).
 //  4. Load the user's groups inside database.WithTenantTx (group_members
 //     is FORCE RLS too) and populate auth.UserInfo via auth.WithUser.
+//  5. When the session came from the cookie, require the CSRF double-submit
+//     pair on mutating methods (enforceSessionCSRF, 403 on failure).
 //
 // Callers that need to refuse requests for non-admins chain
 // middleware.RequireRole after SessionAuth.
@@ -44,6 +46,9 @@ import (
 	"github.com/aieera/sedoc/pkg/auth"
 	"github.com/aieera/sedoc/pkg/database"
 )
+
+// defaultSessionCookie is the session cookie the auth service issues.
+const defaultSessionCookie = "dms_session"
 
 // SessionAuthConfig bundles SessionAuth's dependencies.
 type SessionAuthConfig struct {
@@ -126,7 +131,7 @@ func sessionTokenFromRequest(r *http.Request, cookieName string) string {
 func SessionAuth(cfg SessionAuthConfig) func(http.Handler) http.Handler {
 	cookie := cfg.CookieName
 	if cookie == "" {
-		cookie = "dms_session"
+		cookie = defaultSessionCookie
 	}
 	pool := cfg.Pool
 	return func(next http.Handler) http.Handler {
@@ -136,7 +141,7 @@ func SessionAuth(cfg SessionAuthConfig) func(http.Handler) http.Handler {
 				writeUnauthorized(w, r, "authentication required")
 				return
 			}
-			user, err := resolveSession(r.Context(), pool, token)
+			user, err := sessionResolver(r.Context(), pool, token)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					// No such session — a genuine authentication verdict.
@@ -148,6 +153,9 @@ func SessionAuth(cfg SessionAuthConfig) func(http.Handler) http.Handler {
 				// Answering 401 here made every transient blip destroy the
 				// caller's session client-side (intermittent auto-logout).
 				writeUnavailable(w, r, "session validation unavailable")
+				return
+			}
+			if !enforceSessionCSRF(w, r, cookie) {
 				return
 			}
 
@@ -173,22 +181,38 @@ func SessionAuth(cfg SessionAuthConfig) func(http.Handler) http.Handler {
 func SessionAuthOptional(cfg SessionAuthConfig) func(http.Handler) http.Handler {
 	cookie := cfg.CookieName
 	if cookie == "" {
-		cookie = "dms_session"
+		cookie = defaultSessionCookie
 	}
 	pool := cfg.Pool
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// An API key is the credential wherever it travels: the API-key
+			// step behind this layer ignores the cookie (SessionOrAPIKey), so
+			// binding the cookie here would give a route with no such step a
+			// session the caller did not ask for, and turn away a real key
+			// that happens to arrive with a cookie. No identity is bound, so
+			// the route's own check answers.
+			if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer vdms_") {
+				next.ServeHTTP(w, r)
+				return
+			}
 			token := sessionTokenFromRequest(r, cookie)
 			if token == "" {
 				next.ServeHTTP(w, r)
 				return
 			}
-			user, err := resolveSession(r.Context(), pool, token)
+			user, err := sessionResolver(r.Context(), pool, token)
 			if err != nil {
 				// Bad cookie → don't block. The downstream
 				// middleware (e.g. TenantHTTP) will 401 if it
 				// can't resolve the tenant from anywhere else.
 				next.ServeHTTP(w, r)
+				return
+			}
+			// A live session is an identity even on the optional chain:
+			// a forged POST must not act as the user just because the
+			// route also serves anonymous callers.
+			if !enforceSessionCSRF(w, r, cookie) {
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), user)))

@@ -152,3 +152,11 @@ embed_dlq_total = Counter(
     "Embed events routed to DLQ.",
     ["reason"],
 )
+
+# --- Ask (RAG) ------------------------------------------------------------
+
+rag_catalogue_load_failures_total = Counter(
+    "rag_catalogue_load_failures_total",
+    "Ask document-catalogue loads that failed; the answer fell back to the "
+    "retrieved excerpts only and documents_in_scope/not_indexed_count were null.",
+)

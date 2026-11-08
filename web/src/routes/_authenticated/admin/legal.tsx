@@ -1,6 +1,8 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { PageHeader } from '@/components/shared/PageHeader'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/shadcn/tabs'
+import { routeLabelKey } from '@/lib/routeMeta'
 import { LegalHoldsPage } from './legal-holds'
 import { EDiscoveryPage } from './ediscovery'
 
@@ -18,6 +20,8 @@ function LegalPage() {
   const active: Tab = tab ?? 'holds'
   return (
     <div className="space-y-4">
+      {/* The hub owns the one h1, named as its card and crumb are; the tabs' panels are sections. */}
+      <PageHeader noMargin title={t(routeLabelKey('/admin/legal'))} description={t('admin.card.admin_legal.desc')} />
       <Tabs value={active} onValueChange={(v) => navigate({ to: '/admin/legal', search: { tab: v as Tab } })}>
         <TabsList>
           <TabsTrigger value="holds">{t('adm.legal.tab_holds')}</TabsTrigger>

@@ -18,9 +18,6 @@ import type { TaskStatus, WorkflowTask } from '@/api/workflows'
 
 interface Props {
   tasks: WorkflowTask[]
-  // currentStepIndex from WorkflowInstance — used to know which task
-  // (if any) is the actionable one. -1 = none active.
-  currentStepIndex: number
   // viewerId is the current user; controls whether the action panel
   // shows on the active task (only the assignee acts).
   viewerId: string
@@ -39,16 +36,16 @@ interface Props {
 // WorkflowTimeline renders a vertical stepper of every task that's
 // been recorded for the instance. The Postgres workflow_tasks rows
 // are the canonical timeline — pending steps that haven't yielded a
-// task row yet don't appear. The active task (matching
-// currentStepIndex) shows the inline action panel when the viewer is
-// the assignee.
+// task row yet don't appear. The active task is the pending one, not
+// the row at the run's step index: a delegation leaves a row behind, so
+// rows outnumber steps. It shows the inline action panel when the viewer
+// is the assignee.
 //
 // RTL: relies on logical properties (ms-/me- / start/end / flex-row
 // reverses via dir on the parent) so Arabic mirrors cleanly without
 // extra branches here.
 export function WorkflowTimeline({
   tasks,
-  currentStepIndex,
   viewerId,
   stepTypeByIndex,
   onAct,
@@ -66,7 +63,7 @@ export function WorkflowTimeline({
   return (
     <ol className="space-y-3" data-testid="workflow-timeline">
       {tasks.map((task, idx) => {
-        const isActive = idx === currentStepIndex && task.status === 'pending'
+        const isActive = task.status === 'pending'
         const isViewerAssignee = task.assignee_id === viewerId
         const isSignature = stepTypeByIndex?.[idx] === 'signature'
         return (

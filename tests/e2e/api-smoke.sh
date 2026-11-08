@@ -67,6 +67,10 @@ USER_ID=$(json_get "$LOGIN_BODY" 'user.id')
 TENANT_ID=$(json_get "$LOGIN_BODY" 'user.tenant_id')
 [ -n "$USER_ID" ] || die "login: no user.id in response ($LOGIN_BODY)"
 [ -n "$TENANT_ID" ] || die "login: no tenant_id"
+# Double-submit CSRF: every cookie-authed mutation echoes the dms_csrf cookie
+# from the jar, as the web client does (pkg/middleware/csrf.go).
+CSRF_TOKEN=$(awk '$6=="dms_csrf"{print $7}' "$COOKIE_JAR" | tail -1)
+[ -n "$CSRF_TOKEN" ] || die "login: no dms_csrf cookie"
 say "   user=$USER_ID tenant=$TENANT_ID"
 
 # ---- 2. Pick a workspace + folder so uploads have a home ------------------
@@ -89,7 +93,7 @@ say "   folder=$FOLDER_ID"
 say "3. POST /storage/uploads/initiate"
 SIZE=$(wc -c < "$FIXTURE" | tr -d ' ')
 SHA=$(sha256sum "$FIXTURE" | awk '{print $1}')
-INITIATE=$(curl -s -b "$COOKIE_JAR" -X POST "$BASE_URL/api/v1/storage/uploads/initiate" \
+INITIATE=$(curl -s -b "$COOKIE_JAR" -X POST -H "X-CSRF-Token: $CSRF_TOKEN" "$BASE_URL/api/v1/storage/uploads/initiate" \
   -H 'Content-Type: application/json' \
   -d "{\"workspace_id\":\"$WS_ID\",\"folder_id\":\"$FOLDER_ID\",\"filename\":\"sample-contract.pdf\",\"size_bytes\":$SIZE,\"sha256_hash\":\"$SHA\",\"mime_type\":\"application/pdf\"}")
 UPLOAD_ID=$(json_get "$INITIATE" 'upload_id')
@@ -118,7 +122,7 @@ PUT_STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X PUT "${PUT_HEADER_ARGS[@]
 
 # ---- 5. Complete the upload, create the document, link the version --------
 say "5. POST /storage/uploads/:id/complete"
-COMPLETE=$(curl -s -b "$COOKIE_JAR" -X POST \
+COMPLETE=$(curl -s -b "$COOKIE_JAR" -X POST -H "X-CSRF-Token: $CSRF_TOKEN" \
   "$BASE_URL/api/v1/storage/uploads/$UPLOAD_ID/complete" \
   -H 'Content-Type: application/json' \
   -d "{\"sha256_hash\":\"$SHA\",\"size_bytes\":$SIZE}")
@@ -127,14 +131,14 @@ BLOB_ID=$(json_get "$COMPLETE" 'content_blob_id')
 say "   content_blob=$BLOB_ID"
 
 say "5b. POST /documents"
-DOC=$(curl -s -b "$COOKIE_JAR" -X POST "$BASE_URL/api/v1/documents" \
+DOC=$(curl -s -b "$COOKIE_JAR" -X POST -H "X-CSRF-Token: $CSRF_TOKEN" "$BASE_URL/api/v1/documents" \
   -H 'Content-Type: application/json' \
   -d "{\"workspace_id\":\"$WS_ID\",\"folder_id\":\"$FOLDER_ID\",\"title\":\"sample-contract.pdf\"}")
 DOC_ID=$(json_get "$DOC" 'id')
 [ -n "$DOC_ID" ] || die "no document id ($DOC)"
 
 say "5c. POST /documents/:id/versions"
-VERSION=$(curl -s -b "$COOKIE_JAR" -X POST "$BASE_URL/api/v1/documents/$DOC_ID/versions" \
+VERSION=$(curl -s -b "$COOKIE_JAR" -X POST -H "X-CSRF-Token: $CSRF_TOKEN" "$BASE_URL/api/v1/documents/$DOC_ID/versions" \
   -H 'Content-Type: application/json' \
   -d "{\"content_blob_id\":\"$BLOB_ID\",\"change_summary\":\"initial\"}")
 VER_ID=$(json_get "$VERSION" 'id')
@@ -173,7 +177,7 @@ fi
 say "7. POST /search for '$QUERY' (max ${SEARCH_TIMEOUT}s until indexed)"
 DEADLINE=$(( $(date +%s) + SEARCH_TIMEOUT ))
 while :; do
-  SEARCH=$(curl -s -b "$COOKIE_JAR" -X POST "$BASE_URL/api/v1/search" \
+  SEARCH=$(curl -s -b "$COOKIE_JAR" -X POST -H "X-CSRF-Token: $CSRF_TOKEN" "$BASE_URL/api/v1/search" \
     -H 'Content-Type: application/json' \
     -d "{\"query\":\"$QUERY\"}")
   HITS=$(node -e "
@@ -190,7 +194,7 @@ say "   hits=$HITS"
 
 # ---- 8. Create share link ------------------------------------------------
 say "8. POST /documents/:id/share-links"
-SHARE=$(curl -s -b "$COOKIE_JAR" -X POST "$BASE_URL/api/v1/documents/$DOC_ID/share-links" \
+SHARE=$(curl -s -b "$COOKIE_JAR" -X POST -H "X-CSRF-Token: $CSRF_TOKEN" "$BASE_URL/api/v1/documents/$DOC_ID/share-links" \
   -H 'Content-Type: application/json' \
   -d '{"expires_in_hours":168}')
 SHARE_URL=$(json_get "$SHARE" 'url')
@@ -213,7 +217,7 @@ fi
 
 # ---- 10. Logout ----------------------------------------------------------
 say "10. POST /auth/logout"
-curl -s -b "$COOKIE_JAR" -X POST "$BASE_URL/api/v1/auth/logout" > /dev/null
+curl -s -b "$COOKIE_JAR" -X POST -H "X-CSRF-Token: $CSRF_TOKEN" "$BASE_URL/api/v1/auth/logout" > /dev/null
 
 echo
 echo "[api-smoke] PASS"

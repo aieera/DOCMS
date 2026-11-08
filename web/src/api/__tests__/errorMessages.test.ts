@@ -44,6 +44,43 @@ describe('humanizeStatusMessage', () => {
   })
 })
 
+describe('refusals with a sentence of their own', () => {
+  const concurrency = /someone else changed/i
+
+  it('a foreign-key violation never claims someone else edited it', () => {
+    const gateway = { response: { status: 400, data: { code: 3, message: 'INVALID_REFERENCE: referenced item does not exist' } } }
+    const rest = { response: { status: 400, data: { type: 'INVALID_REFERENCE', message: 'referenced item does not exist' } } }
+    const delet = { response: { status: 409, data: { type: 'STILL_REFERENCED', message: 'still referenced by other records' } } }
+    expect(readErrorMessage(gateway)).toBe('That refers to something that no longer exists. Reload and try again.')
+    expect(readErrorMessage(rest)).toBe('That refers to something that no longer exists. Reload and try again.')
+    expect(readErrorMessage(delet)).toBe("Other items still use this, so it can't be removed.")
+    for (const e of [gateway, rest, delet]) expect(readErrorMessage(e)).not.toMatch(concurrency)
+  })
+
+  it('a held document refused on any route is one sentence', () => {
+    const refused = (type: string, message: string) => ({ response: { status: 423, data: { type, message } } })
+    expect(readErrorMessage(refused('WORM_LOCKED', 'document is WORM-locked until its retention date')))
+      .toBe('This document is WORM-locked until its retention date.')
+    expect(readErrorMessage(refused('LEGAL_HOLD', 'document is under legal hold')))
+      .toBe('This document is under legal hold.')
+    expect(readErrorMessage(refused('RECORD_DECLARED', 'document is a declared record; immutable until disposition')))
+      .toBe("This document is a declared record. It can't change until its disposition.")
+  })
+
+  it('a real concurrency conflict still says so', () => {
+    expect(readErrorMessage({ response: { status: 409, data: { type: 'CONFLICT', message: 'stale base version' } } })).toMatch(concurrency)
+    expect(humanizeStatusMessage('ABORTED: stale')).toMatch(concurrency)
+  })
+
+  it('a refused upload says why, through the storage proxy envelope', () => {
+    const body = (message: string) => ({ response: { status: 400, data: { type: 'InvalidArgument', message } } })
+    expect(readErrorMessage(body('UPLOAD_EXECUTABLE: file content is an executable program')))
+      .toBe('This file was blocked because it contains a program, whatever its name says.')
+    expect(readErrorMessage(body('UPLOAD_INFECTED: file failed the virus scan')))
+      .toBe('This file was blocked because the virus scan flagged it.')
+  })
+})
+
 describe('readErrorMessage', () => {
   it('humanizes the grpc-gateway body (message carries the code)', () => {
     const err = {
@@ -68,5 +105,32 @@ describe('readErrorMessage', () => {
   it('still returns null when there is no parsable envelope', () => {
     expect(readErrorMessage(new Error('boom'))).toBeNull()
     expect(readErrorMessage(undefined)).toBeNull()
+  })
+
+  // A bodiless 502 reaches axios as `data: ''`, and a gateway can send an envelope whose message is
+  // blank. Neither is a reason: callers write `readErrorMessage(e) ?? <their own sentence>`, which
+  // an empty string would have defeated (an empty toast).
+  describe('an empty or blank reason is no reason', () => {
+    it.each([
+      ['an empty body', ''],
+      ['a body of spaces and newlines', '  \n\t '],
+      ['an empty object', {}],
+      ['an empty error string', { error: '' }],
+      ['a blank message', { message: '   ' }],
+      ['a blank detail', { detail: '' }],
+      ['a blank nested license message', { error: { code: 'X', message: ' ' } }],
+      ['a type with a blank message', { type: 'INTERNAL', message: '' }],
+    ])('%s reads as null', (_label, data) => {
+      expect(readErrorMessage({ response: { status: 502, data } })).toBeNull()
+    })
+
+    it('skips a blank field and reads the next one that says something', () => {
+      expect(readErrorMessage({ response: { status: 500, data: { error: '', message: 'Database is down' } } })).toBe('Database is down')
+      expect(readErrorMessage({ response: { status: 500, data: { message: ' ', detail: 'Database is down' } } })).toBe('Database is down')
+    })
+
+    it('keeps a real reason as it was, spaces and all around the words', () => {
+      expect(readErrorMessage({ response: { status: 409, data: 'Folder is locked' } })).toBe('Folder is locked')
+    })
   })
 })

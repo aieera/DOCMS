@@ -1,15 +1,16 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 import { useAppMutation } from '@/hooks/useAppMutation'
+import { refusalMessage } from '@/lib/refusals'
 import { toast } from 'sonner'
-import { ShieldOff, ShieldCheck } from 'lucide-react'
+import { ShieldCheck } from 'lucide-react'
 
 import { Button } from '@/components/ui/shadcn/button'
 import { Dialog } from '@/components/ui/Dialog'
-import { Badge } from '@/components/ui/shadcn/badge'
+import { StatusBadge } from '@/components/ui/StatusBadge'
 import { ConfirmDialog } from '@/components/ui/shadcn/confirm-dialog'
 import { setRetentionExempt } from '@/api/documents'
-import { readErrorMessage } from '@/api/client'
 import type { Document } from '@/types/api'
 
 interface Props {
@@ -37,60 +38,64 @@ interface Props {
  * FRCP / SOX reviewer can reconstruct the business reason.
  */
 export function RetentionExemptToggle({ doc, canManage }: Props) {
+  const { t } = useTranslation('documents')
   const qc = useQueryClient()
+  const reasonId = useId()
   const [setOpen, setSetOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [confirmRemove, setConfirmRemove] = useState(false)
 
   const m = useAppMutation({
     mutationFn: (vars: { exempt: boolean; reason?: string }) =>
-      setRetentionExempt(doc.id, vars.exempt, vars.reason),
+      // The hook reports a failure, once (a held refusal in the user's language: lib/refusals):
+      // the client's own toast is switched off (PF-14).
+      setRetentionExempt(doc.id, vars.exempt, vars.reason, { suppressErrorToast: true }),
     onSuccess: (_data, vars) => {
-      toast.success(vars.exempt ? 'Retention exemption set' : 'Retention exemption cleared')
+      toast.success(vars.exempt ? t('viewer.retention.set_done') : t('viewer.retention.cleared'))
       qc.invalidateQueries({ queryKey: ['document', doc.id] })
       setSetOpen(false)
       setConfirmRemove(false)
       setReason('')
     },
-    onError: (e: unknown) => toast.error(readErrorMessage(e) ?? 'Could not update exemption'),
+    onError: (e) => toast.error(refusalMessage(e, t('viewer.retention.update_failed'))),
   })
 
   if (!canManage && !doc.retention_exempt) return null
 
   return (
-    <div className="rounded-lg border border-border bg-card p-4">
-      <div className="flex items-start justify-between gap-3">
+    <div className="flex flex-col gap-2" data-testid="retention-exempt">
+      {/* The section titles itself, like the tags and the description: the inspector adds no heading. */}
+      <div className="flex items-center gap-2">
+        <h2 className="text-sm leading-5 font-semibold">{t('viewer.retention.title')}</h2>
+        {doc.retention_exempt ? (
+          <StatusBadge tone="chart-5" icon={ShieldCheck} data-testid="retention-exempt-badge">
+            {t('viewer.retention.exempt')}
+          </StatusBadge>
+        ) : (
+          <StatusBadge tone="muted" data-testid="retention-not-set-badge">
+            {t('viewer.retention.not_set')}
+          </StatusBadge>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {doc.retention_exempt ? t('viewer.retention.text_exempt') : t('viewer.retention.text_none')}
+      </p>
+      {doc.retention_exempt && doc.retention_exempt_reason && (
+        <p className="text-xs">
+          <span className="font-medium">{t('viewer.retention.reason')}</span>{' '}
+          <span dir="auto" className="text-muted-foreground">{doc.retention_exempt_reason}</span>
+        </p>
+      )}
+      {canManage && (
         <div>
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            {doc.retention_exempt
-              ? <ShieldCheck className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-              : <ShieldOff className="h-4 w-4 text-muted-foreground" />}
-            Retention exemption
-            {doc.retention_exempt && (
-              <Badge variant="in_review" data-testid="retention-exempt-badge">Exempt</Badge>
-            )}
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {doc.retention_exempt
-              ? 'This document is excluded from the retention sweep until exemption is cleared. Lifecycle, edits, sharing, and legal-hold rules continue to apply normally.'
-              : 'A business waiver that keeps this document out of the retention sweep. Distinct from legal hold — does not freeze lifecycle changes.'}
-          </p>
-          {doc.retention_exempt && doc.retention_exempt_reason && (
-            <p className="mt-2 text-xs">
-              <span className="font-medium">Reason: </span>
-              <span className="text-muted-foreground">{doc.retention_exempt_reason}</span>
-            </p>
-          )}
-        </div>
-        {canManage && (
-          doc.retention_exempt ? (
+          {doc.retention_exempt ? (
             <Button
               variant="outline"
               size="sm"
               onClick={() => setConfirmRemove(true)}
               data-testid="retention-exempt-clear"
             >
-              Clear exemption
+              {t('viewer.retention.clear')}
             </Button>
           ) : (
             <Button
@@ -99,46 +104,49 @@ export function RetentionExemptToggle({ doc, canManage }: Props) {
               onClick={() => setSetOpen(true)}
               data-testid="retention-exempt-set"
             >
-              Set exemption…
+              {t('viewer.retention.set')}
             </Button>
-          )
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
       <Dialog
         open={setOpen}
         onOpenChange={(o) => { setSetOpen(o); if (!o) setReason('') }}
-        title="Set retention exemption"
+        title={t('viewer.retention.dialog_title')}
       >
         <form
           onSubmit={(e) => {
             e.preventDefault()
             const trimmed = reason.trim()
-            if (!trimmed) { toast.error('A reason is required'); return }
+            if (!trimmed) { toast.error(t('viewer.retention.reason_required')); return }
             m.mutate({ exempt: true, reason: trimmed })
           }}
           className="space-y-4"
         >
           <div>
-            <label className="mb-1 block text-sm font-medium">Business reason</label>
+            <label htmlFor={reasonId} className="mb-1 block text-sm font-medium">{t('viewer.retention.business_reason')}</label>
             <textarea
+              id={reasonId}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               rows={4}
               autoFocus
               maxLength={1000}
               required
-              placeholder="Why is this document being kept beyond default retention? (e.g. 'Anchor document for the Acme litigation, per Legal 2026-05-22.')"
+              placeholder={t('viewer.retention.placeholder')}
+              // An empty field has no text to take a direction from: the placeholder follows the page.
+              dir={reason ? 'auto' : undefined}
               className="w-full rounded-md border border-border bg-background p-2 text-sm"
               data-testid="retention-exempt-reason"
             />
             <p className="mt-1 text-xs text-muted-foreground">
-              Recorded with the audit event so future compliance reviews can reconstruct the justification.
+              {t('viewer.retention.hint')}
             </p>
           </div>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => setSetOpen(false)} disabled={m.isPending}>
-              Cancel
+              {t('common:actions.cancel')}
             </Button>
             <Button
               type="submit"
@@ -146,7 +154,7 @@ export function RetentionExemptToggle({ doc, canManage }: Props) {
               loading={m.isPending}
               data-testid="retention-exempt-submit"
             >
-              Set exemption
+              {t('viewer.retention.submit')}
             </Button>
           </div>
         </form>
@@ -155,9 +163,9 @@ export function RetentionExemptToggle({ doc, canManage }: Props) {
       <ConfirmDialog
         open={confirmRemove}
         onOpenChange={setConfirmRemove}
-        title="Clear retention exemption?"
-        description="The document re-enters the retention sweep at the next run. Existing lifecycle state is preserved."
-        confirmLabel="Clear exemption"
+        title={t('viewer.retention.confirm_title')}
+        description={t('viewer.retention.confirm_text')}
+        confirmLabel={t('viewer.retention.clear')}
         loading={m.isPending}
         onConfirm={() => m.mutate({ exempt: false, reason: '' })}
       />

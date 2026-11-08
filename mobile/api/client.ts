@@ -3,7 +3,10 @@ import { useAuthStore } from '../store/authStore'
 
 export const API_BASE = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:8080/api/v1'
 
-export const api = axios.create({ baseURL: API_BASE })
+// withCredentials: false keeps React Native's cookie store out of it: its XHR
+// defaults to true, and a replayed dms_session cookie would outrank the Bearer
+// below and fail the server's CSRF check on every mutation.
+export const api = axios.create({ baseURL: API_BASE, withCredentials: false })
 
 api.interceptors.request.use((config) => {
   const { token } = useAuthStore.getState()

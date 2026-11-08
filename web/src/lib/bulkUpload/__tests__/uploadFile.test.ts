@@ -48,14 +48,14 @@ it('always PUTs and completes, ignoring deduplicated/existing_blob_id', async ()
 it('does not fall back to existing_blob_id when complete returns no blob', async () => {
   initiateUpload.mockResolvedValue({ upload_id: 'u1', presigned_put_url: 'http://put', existing_blob_id: 'blobX' })
   completeUpload.mockResolvedValue({})
-  await expect(uploadFileToFolder({ file, title: 'x.pdf', workspaceId: 'ws1' })).rejects.toThrow(/content_blob_id/)
+  await expect(uploadFileToFolder({ file, title: 'x.pdf', workspaceId: 'ws1' })).rejects.toThrow(/couldn't be stored/)
   expect(createVersion).not.toHaveBeenCalled()
 })
 
 it('throws when storage returns no blob id', async () => {
   initiateUpload.mockResolvedValue({ upload_id: 'u1', presigned_put_url: 'http://put', deduplicated: false })
   completeUpload.mockResolvedValue({})
-  await expect(uploadFileToFolder({ file, title: 'x.pdf', workspaceId: 'ws1' })).rejects.toThrow(/content_blob_id/)
+  await expect(uploadFileToFolder({ file, title: 'x.pdf', workspaceId: 'ws1' })).rejects.toThrow(/couldn't be stored/)
 })
 
 // SD-06: a refused upload must leave no document row behind. The old

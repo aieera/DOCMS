@@ -86,6 +86,11 @@ pipeline.
 
 ## Event envelope
 
+> **Superseded by ADR 0124 (2026-11-04).** The original envelope carried the
+> whole text three times (`content` / `full_text` / `text`). A 402,540-character
+> PDF made a 1.2 MB event, which NATS refused (`max_payload` 1 MiB), so nothing
+> after OCR ran. The event is now a reference. The current shape is below.
+
 ```json
 {
   "specversion": "1.0",
@@ -104,22 +109,29 @@ pipeline.
     "page_count": 17,
     "language": "en",
     "confidence_avg": 0.94,
-    "content":   "<full text, ≤10 MiB>",
-    "full_text": "<same>",
-    "text":      "<same>",
-    "engine":    "surya"
+    "engine": "surya",
+    "text_in_store": true,
+    "text_length": 48213
   }
 }
 ```
 
-The triple-alias (`content` / `full_text` / `text`) is intentional:
-- **`content`** is what `services/search/internal/service/indexer.go:170`
-  reads — keep this one stable.
-- `full_text` and `text` are kept for backward compatibility with the
-  intelligence service's own `_on_ocr_completed` and any internal
-  consumers that were written against earlier drafts of the event. The
-  dispatcher tries `content` first, then falls back to the older keys,
-  so future releases can drop the aliases.
+- **The text is not on the event.** It is in `ocr_results`, which the worker
+  commits before it publishes.
+- **Internal consumers** read it for (tenant, version) inside a tenant
+  transaction:
+  - classify, NER, embed and duplicates, via `app/ocr_text.py`;
+  - the search indexer, via `Repository.OCRText`.
+- **External receivers** (webhooks, tenant event streams) fetch it with
+  `GET /api/v1/documents/{id}/versions/{vid}/ocr`:
+  - credentials: a session, or an API key with `documents:read`;
+  - authorisation: per document, like a version download (DEF-15);
+  - the version must belong to the document.
+- **Inline text is an operator opt-in.** `SEDOC_OCR_EVENT_INLINE_TEXT_MAX_BYTES`
+  (default 0) puts the text back once, as `content`, while it fits.
+  `text_in_store` is then `false`.
+- **Events from before the change** carry `content` / `full_text` / `text`, and
+  consumers still accept them.
 
 Subject alignment confirmed by grep:
 

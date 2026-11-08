@@ -3,7 +3,20 @@ import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import { cn } from '@/lib/cn'
 
 const TooltipProvider = TooltipPrimitive.Provider
-const Tooltip = TooltipPrimitive.Root
+
+// Radix's Tooltip.Root throws unless a Provider is an ancestor, and the app
+// has no app-level one. Tooltip supplies its own (the shadcn v4 pattern), so a
+// tooltip works anywhere without each caller wrapping it. A caller's own
+// TooltipProvider still works: this inner one is nearest, so its 300ms delay
+// applies and a caller's delayDuration (200ms in ClassificationBadge) no
+// longer does.
+function Tooltip(props: ComponentPropsWithoutRef<typeof TooltipPrimitive.Root>) {
+  return (
+    <TooltipPrimitive.Provider delayDuration={300}>
+      <TooltipPrimitive.Root {...props} />
+    </TooltipPrimitive.Provider>
+  )
+}
 const TooltipTrigger = TooltipPrimitive.Trigger
 
 const TooltipContent = forwardRef<

@@ -15,6 +15,13 @@ interface WidgetCardProps {
    */
   icon?: ReactNode
   action?: ReactNode
+  /**
+   * Where the action sits in the header. `title` (the default, and what every card has always
+   * done) centres it on the title's 20px line, so a 32px button overhangs the line evenly (QA
+   * #17.5). `start` leaves the slot as tall as the action and parks it at the top of the header,
+   * for an action taller than a button (Reports' caption over a 28px total, PF-19).
+   */
+  actionAlign?: 'title' | 'start'
   isLoading?: boolean
   isError?: boolean
   isEmpty?: boolean
@@ -45,7 +52,7 @@ interface WidgetCardProps {
  * that recurring.
  */
 export function WidgetCard({
-  title, subtitle, icon, action,
+  title, subtitle, icon, action, actionAlign = 'title',
   isLoading, isError, isEmpty, emptyLabel, emptyAction, onRetry,
   className, bodyClassName, children,
 }: WidgetCardProps) {
@@ -54,13 +61,16 @@ export function WidgetCard({
   const settled = !isLoading && !isError
   const heading = (
     <div className="min-w-0">
-      <h2 id={titleId} className="truncate text-base leading-5 font-semibold tracking-[-0.01em] text-foreground">{title}</h2>
+      {/* A cut-off title or subtitle can be read whole in a tooltip (QA #17.6). */}
+      <h2 id={titleId} title={title} className="truncate text-base leading-5 font-semibold tracking-[-0.01em] text-foreground">{title}</h2>
       {/* R17: the subtitle sits outside the state switch below, so it
           gets its own gate — a data-derived subtitle ("12 indexed
           documents") must never render above a skeleton or an error
           card. The slot itself always renders (min-h-4 = one text-caption
           line) so the header keeps its height across states. */}
-      <p className="mt-0.5 min-h-4 truncate text-caption text-muted-foreground">{settled ? subtitle : null}</p>
+      <p title={settled ? subtitle : undefined} className="mt-0.5 min-h-4 truncate text-caption text-muted-foreground">
+        {settled ? subtitle : null}
+      </p>
     </div>
   )
   return (
@@ -82,7 +92,11 @@ export function WidgetCard({
             {heading}
           </div>
         ) : heading}
-        {action && !isError && <div className="shrink-0">{action}</div>}
+        {/* Centred on the title's 20px line (QA #17.5): a 32px button overhangs it evenly instead of
+            hanging below the title from its top edge. */}
+        {action && !isError && (
+          <div className={cn('flex shrink-0', actionAlign === 'start' ? 'items-start' : 'h-5 items-center')}>{action}</div>
+        )}
       </header>
 
       {/* flex-col so the loading skeleton can fill the body's min-height. */}

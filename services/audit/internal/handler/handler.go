@@ -63,7 +63,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 func (h *Handler) requireAuditAdmin(w http.ResponseWriter, r *http.Request, action string) (string, bool) {
 	tenantID := auth.TenantIDString(r)
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "unauthenticated: no tenant on session")
+		writeError(w, http.StatusUnauthorized, "unauthenticated: no tenant on session")
 		return "", false
 	}
 	role := auth.RoleString(r)
@@ -299,9 +299,8 @@ func (h *Handler) exportNDJSON(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) verifyIntegrity(w http.ResponseWriter, r *http.Request) {
-	tenantID := auth.TenantIDString(r)
-	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "unauthenticated: no tenant on session")
+	tenantID, ok := h.requireAuditAdmin(w, r, "read")
+	if !ok {
 		return
 	}
 	result, err := h.svc.VerifyIntegrity(r.Context(), tenantID)
@@ -344,9 +343,8 @@ func (h *Handler) signingKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createCheckpoint(w http.ResponseWriter, r *http.Request) {
-	tenantID := auth.TenantIDString(r)
-	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "unauthenticated: no tenant on session")
+	tenantID, ok := h.requireAuditAdmin(w, r, "read")
+	if !ok {
 		return
 	}
 	cp, err := h.svc.CreateCheckpoint(r.Context(), tenantID)
@@ -363,9 +361,8 @@ func (h *Handler) createCheckpoint(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listCheckpoints(w http.ResponseWriter, r *http.Request) {
-	tenantID := auth.TenantIDString(r)
-	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "unauthenticated: no tenant on session")
+	tenantID, ok := h.requireAuditAdmin(w, r, "read")
+	if !ok {
 		return
 	}
 	limit := 0

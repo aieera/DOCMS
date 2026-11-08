@@ -1,5 +1,7 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { routeLabelKey } from '@/lib/routeMeta'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/shadcn/tabs'
 import { CompliancePage } from './compliance'
 import { ResidencyPage } from './residency'
@@ -12,7 +14,9 @@ import { CertificationDashboard } from '@/components/records/CertificationDashbo
 // entries.
 //
 // Tab state is URL-driven (`?tab=compliance|residency`) so deep links
-// from the sidebar / docs / audit log work. The two legacy routes
+// from the sidebar / docs / audit log work. The page owns the one h1 (QA
+// 2026-11-04 #18: the Records certification tab had none); the embedded
+// panels carry section headings. The two legacy routes
 // (/admin/compliance, /admin/residency) still resolve and render the
 // same components for bookmark compatibility.
 
@@ -30,6 +34,11 @@ function DataGovernancePage() {
 
   return (
     <div className="space-y-4">
+      <PageHeader
+        noMargin
+        title={t(routeLabelKey('/admin/data-governance'))}
+        description={t('adm.dg.description')}
+      />
       <Tabs
         value={active}
         onValueChange={(v) =>

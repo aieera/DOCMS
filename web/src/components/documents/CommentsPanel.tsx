@@ -1,43 +1,47 @@
-// ADR 0066 — comments side panel. Threaded view with:
+// ADR 0066 — comments panel. Threaded view with:
 //   - Top-level comment list (ordered by created_at)
 //   - Inline replies under each thread root
 //   - Resolve / unresolve toggle on the root
-//   - Emoji reaction picker (3 default emoji + a "+" to add custom)
-//   - @mention autocomplete from /admin/users (debounced)
+//   - Emoji reactions (CommentReactions)
+//   - @mention autocomplete from the tenant directory (CommentInput)
 //   - Real-time updates: invalidates the comments query on any
 //     dms.comment.* WS message for this document_id
 //
 // The component is intentionally self-contained: pass it a
-// documentId and it manages its own queries + WS subscription.
-import { useEffect, useMemo, useRef, useState } from 'react'
+// documentId and it manages its own queries + WS subscription. `headerAddon` is a slot beside the
+// title (the viewer puts the presence strip there).
+import { useId, useMemo, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppMutation } from '@/hooks/useAppMutation'
 import { toast } from 'sonner'
-import {
-  MessageSquare, Send, Check, CheckCircle2, Reply, Trash2, Smile,
-} from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { MessageSquare, Check, CheckCircle2, Reply, Trash2 } from 'lucide-react'
 
 import {
   listComments, createComment, replyToComment, deleteComment,
   resolveComment, unresolveComment,
-  addReaction, removeReaction,
-  parseBodyForRender, mentionToken,
-  type Comment, type ReactionAggregate,
+  parseBodyForRender,
+  type Comment,
 } from '@/api/comments'
 import { listUserDirectory } from '@/api/auth'
 import { readErrorMessage } from '@/api/client'
 import { useAuthStore } from '@/store/authStore'
 import { useWebSocket } from '@/hooks/useWebSocket'
-import { Button } from '@/components/ui/shadcn/button'
 import { Spinner } from '@/components/ui/Spinner'
 import { formatRelativeTime } from '@/lib/formatters'
 
-const QUICK_EMOJI = ['👍', '🎉', '❤️', '👀']
+import { CommentInput } from './CommentInput'
+import { ReactionBar } from './CommentReactions'
 
-export function CommentsPanel({ documentId }: { documentId: string }) {
+// The panel toasts a failed action itself, so the client's generic toast is off (one failure, one toast).
+const SILENT = { suppressErrorToast: true }
+
+export function CommentsPanel({ documentId, headerAddon }: { documentId: string; headerAddon?: ReactNode }) {
+  const { t } = useTranslation('documents')
   const qc = useQueryClient()
   const me = useAuthStore((s) => s.user)
   const [showResolved, setShowResolved] = useState(false)
+  const titleId = useId()
 
   const { data: comments, isLoading } = useQuery({
     queryKey: ['comments', documentId, showResolved],
@@ -84,35 +88,33 @@ export function CommentsPanel({ documentId }: { documentId: string }) {
   const threads = useMemo(() => groupThreads(comments ?? []), [comments])
 
   return (
-    <aside className="flex w-full flex-col rounded-lg border border-border bg-card">
-      <header className="flex items-center justify-between border-b border-border px-4 py-3">
-        <h2 className="flex items-center gap-2 text-sm font-semibold">
-          <MessageSquare className="h-4 w-4" /> Comments
+    <section aria-labelledby={titleId} className="flex w-full flex-col gap-3">
+      <header className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <h2 id={titleId} className="flex items-center gap-2 text-sm font-semibold leading-5">
+          <MessageSquare className="h-4 w-4" aria-hidden="true" /> {t('viewer.comments.title')}
         </h2>
-        <label className="flex items-center gap-1 text-xs">
+        {headerAddon}
+        <label className="ms-auto flex items-center gap-1.5 text-xs text-muted-foreground">
           <input type="checkbox" checked={showResolved} onChange={(e) => setShowResolved(e.target.checked)} />
-          Show resolved
+          {t('viewer.comments.show_resolved')}
         </label>
       </header>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4" data-testid="comments-list">
+      <div className="space-y-3" data-testid="comments-list">
         {isLoading && <Spinner />}
         {threads.length === 0 && !isLoading && (
-          <div className="flex flex-col items-center gap-2 py-8 text-center">
-            <MessageSquare className="h-8 w-8 text-muted-foreground/40" aria-hidden />
-            <p className="text-sm font-medium">No comments yet</p>
-            <p className="text-xs text-muted-foreground">Be the first to leave a comment.</p>
+          <div className="flex flex-col items-center gap-2 py-6 text-center">
+            <MessageSquare className="h-6 w-6 text-muted-foreground/40" aria-hidden="true" />
+            <p className="text-sm text-muted-foreground">{t('viewer.comments.empty')}</p>
           </div>
         )}
-        {threads.map((t) => (
-          <ThreadCard key={t.root.id} thread={t} currentUserId={me?.id ?? ''} authorNames={authorNames} />
+        {threads.map((th) => (
+          <ThreadCard key={th.root.id} thread={th} currentUserId={me?.id ?? ''} authorNames={authorNames} />
         ))}
       </div>
 
-      <div className="border-t border-border p-3">
-        <NewCommentForm documentId={documentId} />
-      </div>
-    </aside>
+      <NewCommentForm documentId={documentId} />
+    </section>
   )
 }
 
@@ -140,12 +142,15 @@ function groupThreads(comments: Comment[]): Thread[] {
 }
 
 function ThreadCard({ thread, currentUserId, authorNames }: { thread: Thread; currentUserId: string; authorNames: Map<string, string> }) {
+  const { t } = useTranslation('documents')
   const qc = useQueryClient()
   const [replying, setReplying] = useState(false)
 
   const toggleResolve = useAppMutation({
-    mutationFn: () => (thread.root.is_resolved ? unresolveComment(thread.root.id) : resolveComment(thread.root.id)),
+    // No onError of its own: the hook's default toast (with the panel's fallback) is the one shown.
+    mutationFn: () => (thread.root.is_resolved ? unresolveComment(thread.root.id, SILENT) : resolveComment(thread.root.id, SILENT)),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['comments', thread.root.document_id] }),
+    defaultErrorMessage: t('viewer.comments.action_failed'),
   })
 
   return (
@@ -167,18 +172,24 @@ function ThreadCard({ thread, currentUserId, authorNames }: { thread: Thread; cu
       )}
 
       <div className="mt-2 flex items-center gap-2 text-xs">
-        <button onClick={() => setReplying((v) => !v)} className="text-muted-foreground hover:underline">
-          <Reply className="me-1 inline h-3 w-3" /> Reply
+        <button
+          type="button"
+          onClick={() => setReplying((v) => !v)}
+          aria-expanded={replying}
+          className="text-muted-foreground hover:underline"
+        >
+          <Reply className="me-1 inline h-3 w-3 rtl:-scale-x-100" aria-hidden="true" /> {t('viewer.comments.reply')}
         </button>
         <button
+          type="button"
           onClick={() => toggleResolve.mutate()}
           className={thread.root.is_resolved ? 'text-success' : 'text-muted-foreground hover:underline'}
           data-testid={`resolve-${thread.root.id}`}
         >
           {thread.root.is_resolved ? (
-            <><CheckCircle2 className="me-1 inline h-3 w-3" /> Resolved — click to reopen</>
+            <><CheckCircle2 className="me-1 inline h-3 w-3" aria-hidden="true" /> {t('viewer.comments.resolved_reopen')}</>
           ) : (
-            <><Check className="me-1 inline h-3 w-3" /> Mark resolved</>
+            <><Check className="me-1 inline h-3 w-3" aria-hidden="true" /> {t('viewer.comments.mark_resolved')}</>
           )}
         </button>
       </div>
@@ -193,30 +204,32 @@ function ThreadCard({ thread, currentUserId, authorNames }: { thread: Thread; cu
 }
 
 function CommentBubble({ c, currentUserId, authorNames }: { c: Comment; currentUserId: string; authorNames: Map<string, string> }) {
+  const { t } = useTranslation('documents')
   const segments = parseBodyForRender(c.body)
   const qc = useQueryClient()
   const remove = useAppMutation({
-    mutationFn: () => deleteComment(c.id),
+    mutationFn: () => deleteComment(c.id, SILENT),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['comments', c.document_id] }),
-    onError: (e: unknown) => toast.error(readErrorMessage(e) ?? 'Comment action failed'),
+    onError: (e: unknown) => toast.error(readErrorMessage(e) ?? t('viewer.comments.action_failed')),
   })
   return (
     <div className="text-sm">
       <div className="flex items-baseline gap-2">
-        <strong>{authorNames.get(c.author_id) ?? c.author_id.slice(0, 8)}</strong>
+        <strong><bdi>{authorNames.get(c.author_id) ?? c.author_id.slice(0, 8)}</bdi></strong>
         <span className="text-xs text-muted-foreground">{formatRelativeTime(c.created_at)}</span>
         {c.author_id === currentUserId && (
           <button
+            type="button"
             onClick={() => remove.mutate()}
-            aria-label="Delete your comment"
-            title="Delete your comment"
+            aria-label={t('viewer.comments.delete')}
+            title={t('viewer.comments.delete')}
             className="ms-auto text-muted-foreground hover:text-destructive"
           >
             <Trash2 className="h-3 w-3" aria-hidden="true" />
           </button>
         )}
       </div>
-      <p className="mt-1 whitespace-pre-wrap break-words">
+      <p dir="auto" className="mt-1 whitespace-pre-wrap break-words">
         {segments.map((s, i) =>
           s.userId ? (
             <span key={i} className="rounded bg-primary/10 px-1 text-foreground">
@@ -232,93 +245,19 @@ function CommentBubble({ c, currentUserId, authorNames }: { c: Comment; currentU
   )
 }
 
-// ---- reactions ----------------------------------------------------------
-
-function ReactionBar({ commentId }: { commentId: string }) {
-  const qc = useQueryClient()
-  const me = useAuthStore((s) => s.user)
-  const { data: reactions } = useQuery({
-    queryKey: ['comment-reactions', commentId],
-    queryFn: () => listReactionsViaListEndpoint(commentId),
-    staleTime: 30_000,
-  })
-  const toggle = useAppMutation({
-    mutationFn: async (emoji: string) => {
-      const mineHas = reactions?.find((r) => r.emoji === emoji)?.users.includes(me?.id ?? '')
-      if (mineHas) await removeReaction(commentId, emoji)
-      else await addReaction(commentId, emoji)
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['comment-reactions', commentId] })
-    },
-  })
-
-  return (
-    <div className="mt-1 flex flex-wrap items-center gap-1" data-testid={`reactions-${commentId}`}>
-      {(reactions ?? []).map((r) => {
-        const mine = me && r.users.includes(me.id)
-        return (
-          <button
-            key={r.emoji}
-            onClick={() => toggle.mutate(r.emoji)}
-            className={`rounded-full border px-2 py-0.5 text-xs ${
-              mine ? 'border-primary/50 bg-primary/10' : 'border-border'
-            }`}
-            data-testid={`reaction-${commentId}-${r.emoji}`}
-          >
-            {r.emoji} {r.count}
-          </button>
-        )
-      })}
-      <ReactionPicker onPick={(e) => toggle.mutate(e)} />
-    </div>
-  )
-}
-
-function ReactionPicker({ onPick }: { onPick: (emoji: string) => void }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <div className="relative">
-      <button
-        onClick={() => setOpen((v) => !v)}
-        className="rounded-full border border-border px-1.5 py-0.5 text-xs"
-        aria-label="Add reaction"
-      >
-        <Smile className="h-3 w-3" />
-      </button>
-      {open && (
-        <div className="absolute z-10 mt-1 flex gap-1 rounded-md border border-border bg-card p-1 shadow">
-          {QUICK_EMOJI.map((e) => (
-            <button
-              key={e}
-              onClick={() => { onPick(e); setOpen(false) }}
-              className="rounded p-1 hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              {e}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
-// listReactionsViaListEndpoint is a re-export so the bundle doesn't
-// pull the api module twice via inline imports.
-import { listReactions as listReactionsViaListEndpoint } from '@/api/comments'
-
 // ---- new comment form ----------------------------------------------------
 
 function NewCommentForm({ documentId }: { documentId: string }) {
+  const { t } = useTranslation('documents')
   const qc = useQueryClient()
   const [body, setBody] = useState('')
   const create = useAppMutation({
-    mutationFn: () => createComment(documentId, body),
+    mutationFn: () => createComment(documentId, body, undefined, SILENT),
     onSuccess: () => {
       setBody('')
       qc.invalidateQueries({ queryKey: ['comments', documentId] })
     },
-    onError: (e: unknown) => toast.error(readErrorMessage(e) ?? 'Comment action failed'),
+    onError: (e: unknown) => toast.error(readErrorMessage(e) ?? t('viewer.comments.action_failed')),
   })
 
   return (
@@ -327,22 +266,24 @@ function NewCommentForm({ documentId }: { documentId: string }) {
       onChange={setBody}
       onSubmit={() => body.trim() && create.mutate()}
       submitting={create.isPending}
-      placeholder="Comment, or @mention someone…"
+      placeholder={t('viewer.comments.placeholder')}
+      submitLabel={t('viewer.comments.submit')}
       testid="new-comment"
     />
   )
 }
 
 function ReplyForm({ parentId, onSubmitted }: { parentId: string; onSubmitted: () => void }) {
+  const { t } = useTranslation('documents')
   const qc = useQueryClient()
   const [body, setBody] = useState('')
   const reply = useAppMutation({
-    mutationFn: () => replyToComment(parentId, body),
+    mutationFn: () => replyToComment(parentId, body, SILENT),
     onSuccess: () => {
       onSubmitted()
       qc.invalidateQueries({ queryKey: ['comments'] })
     },
-    onError: (e: unknown) => toast.error(readErrorMessage(e) ?? 'Comment action failed'),
+    onError: (e: unknown) => toast.error(readErrorMessage(e) ?? t('viewer.comments.action_failed')),
   })
   return (
     <CommentInput
@@ -350,99 +291,9 @@ function ReplyForm({ parentId, onSubmitted }: { parentId: string; onSubmitted: (
       onChange={setBody}
       onSubmit={() => body.trim() && reply.mutate()}
       submitting={reply.isPending}
-      placeholder="Reply…"
+      placeholder={t('viewer.comments.reply_placeholder')}
+      submitLabel={t('viewer.comments.send_reply')}
       testid={`reply-${parentId}`}
     />
   )
 }
-
-// ---- input + @mention autocomplete --------------------------------------
-
-interface CommentInputProps {
-  value: string
-  onChange: (s: string) => void
-  onSubmit: () => void
-  submitting: boolean
-  placeholder: string
-  testid: string
-}
-
-function CommentInput({ value, onChange, onSubmit, submitting, placeholder, testid }: CommentInputProps) {
-  const taRef = useRef<HTMLTextAreaElement>(null)
-  const [mentionQuery, setMentionQuery] = useState<string | null>(null)
-
-  // Detect when the user typed a fresh `@` followed by some chars.
-  useEffect(() => {
-    const ta = taRef.current
-    if (!ta) return
-    const pos = ta.selectionStart
-    const upTo = value.slice(0, pos)
-    const m = upTo.match(/@([A-Za-z0-9._-]*)$/)
-    setMentionQuery(m ? m[1] : null)
-  }, [value])
-
-  const { data: candidates } = useQuery({
-    queryKey: ['mention-search', mentionQuery],
-    queryFn: () => listUserDirectory(mentionQuery ?? ''),
-    enabled: mentionQuery !== null,
-    staleTime: 30_000,
-  })
-
-  const insertMention = (displayName: string, userId: string) => {
-    const ta = taRef.current
-    if (!ta) return
-    const pos = ta.selectionStart
-    const upTo = value.slice(0, pos)
-    const after = value.slice(pos)
-    const replaced = upTo.replace(/@([A-Za-z0-9._-]*)$/, mentionToken(displayName, userId) + ' ')
-    onChange(replaced + after)
-    setMentionQuery(null)
-    setTimeout(() => ta.focus(), 0)
-  }
-
-  const items = candidates?.slice(0, 5) ?? []
-
-  return (
-    <div className="relative">
-      <textarea
-        ref={taRef}
-        rows={2}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) onSubmit()
-        }}
-        placeholder={placeholder}
-        aria-label={placeholder}
-        className="w-full rounded border border-border bg-background p-2 text-sm"
-        data-testid={`${testid}-input`}
-      />
-      {mentionQuery !== null && items.length > 0 && (
-        <ul
-          className="absolute bottom-full start-0 z-10 mb-1 max-h-40 w-full overflow-y-auto rounded-md border border-border bg-card shadow"
-          data-testid={`${testid}-mentions`}
-        >
-          {items.map((u) => (
-            <li key={u.id}>
-              <button
-                onClick={() => insertMention(u.display_name ?? u.email, u.id)}
-                className="block w-full px-2 py-1 text-start text-sm hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <strong>{u.display_name ?? u.email}</strong>
-                <span className="ms-2 text-xs text-muted-foreground">{u.email}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="mt-1 flex justify-end">
-        <Button size="sm" onClick={onSubmit} disabled={!value.trim() || submitting} data-testid={`${testid}-submit`}>
-          {submitting ? <Spinner /> : <Send className="h-3 w-3" />} Send
-        </Button>
-      </div>
-    </div>
-  )
-}
-
-// silence unused: ReactionAggregate is imported for type clarity
-export type _ReactionAggregateType = ReactionAggregate

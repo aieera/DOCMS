@@ -9,6 +9,7 @@ import redis as redispy
 from datasketch import MinHash, MinHashLSH
 
 from app.config import settings
+from app.ocr_text import resolve_ocr_text
 from app.worker import celery_app
 
 log = logging.getLogger(__name__)
@@ -57,6 +58,8 @@ def _hamming(a: int, b: int) -> int:
 )
 def detect_duplicates(self, tenant_id: str, document_id: str, version_id: str, text: str):
     start = time.monotonic()
+    # ocr_completed is a reference (ADR 0124): text="" means read ocr_results.
+    text = resolve_ocr_text(tenant_id=tenant_id, version_id=version_id, text=text)
     shings = _shingles(text)
     mh = _minhash(shings)
     sh = _simhash(text)

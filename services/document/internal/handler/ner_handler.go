@@ -38,15 +38,16 @@ func (h *NERHandler) Register(mux *http.ServeMux) {
 }
 
 type entityDTO struct {
-	ID          string  `json:"id"`
-	EntityType  string  `json:"entity_type"`
-	EntityValue string  `json:"entity_value"`
-	StartOffset int32   `json:"start_offset"`
-	EndOffset   int32   `json:"end_offset"`
-	Confidence  float32 `json:"confidence"`
-	IsPII       bool    `json:"is_pii"`
-	Source      string  `json:"source"`
-	DetectedAt  string  `json:"detected_at"`
+	ID          string `json:"id"`
+	EntityType  string `json:"entity_type"`
+	EntityValue string `json:"entity_value"`
+	StartOffset int32  `json:"start_offset"`
+	EndOffset   int32  `json:"end_offset"`
+	// null when the producer has no score (spaCy).
+	Confidence *float32 `json:"confidence"`
+	IsPII      bool     `json:"is_pii"`
+	Source     string   `json:"source"`
+	DetectedAt string   `json:"detected_at"`
 }
 
 type listEntitiesResponse struct {

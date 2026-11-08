@@ -15,6 +15,8 @@ export interface ClassificationCorrection {
   created_at: string
 }
 
+// `suppressErrorToast` (client-side only): for a caller that reports the failure itself, so one
+// failure raises one toast. The request is unchanged.
 export async function correctClassification(
   documentId: string,
   input: {
@@ -24,10 +26,12 @@ export async function correctClassification(
     version_id?: string
     note?: string
   },
+  opts?: { suppressErrorToast?: boolean },
 ) {
   const { data } = await api.post<ClassificationCorrection>(
     `/documents/${documentId}/classify/correct`,
     input,
+    opts as Parameters<typeof api.post>[2],
   )
   return data
 }

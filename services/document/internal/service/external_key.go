@@ -253,8 +253,19 @@ func (s *DocumentService) UpsertDocumentByExternalKey(ctx context.Context, in *U
 		if existing.DeletedAt != nil {
 			return vdmserr.Conflict("external_id maps to a trashed document; restore or purge it first")
 		}
-		// Same bytes already the head → no-op.
-		if existing.CurrentVersionID != nil && strings.EqualFold(existing.SHA256Hash, checksum) {
+		// Same bytes already the head → no-op. So are the bytes the head is a
+		// signed copy of: the ERP still holds the original of what was sealed,
+		// and pushing it again changes nothing. Older versions are not covered:
+		// the ERP owns the content, so going back to earlier bytes is a change.
+		unchanged := strings.EqualFold(existing.SHA256Hash, checksum)
+		if existing.CurrentVersionID != nil && !unchanged {
+			var cerr error
+			unchanged, cerr = repository.IsSignedCopyOf(ctx, tx, tenantID, *existing.CurrentVersionID, checksum)
+			if cerr != nil {
+				return cerr
+			}
+		}
+		if existing.CurrentVersionID != nil && unchanged {
 			cur, verr := s.repos.Versions.GetLatestByDocument(ctx, tx, tenantID, existing.ID)
 			if verr != nil {
 				return verr
@@ -318,7 +329,14 @@ func (s *DocumentService) appendBlobVersion(ctx context.Context, tx pgx.Tx, tena
 	if mime == "" {
 		mime = mimeHint
 	}
-	return s.appendVersionLocked(ctx, tx, tenantID, userID, doc, blob.ID, blob.SizeBytes, blob.SHA256Hash, mime, "", changeSummary)
+	v, err := s.appendVersionLocked(ctx, tx, tenantID, userID, doc, blob.ID, blob.SizeBytes, blob.SHA256Hash, mime, "", changeSummary)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.reopenApprovedTx(ctx, tx, tenantID, userID, doc, v); err != nil {
+		return nil, err
+	}
+	return v, nil
 }
 
 // resolveContentBlobTx maps an ERP-supplied {checksum, ref} to an existing,

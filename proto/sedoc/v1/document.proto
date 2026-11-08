@@ -61,6 +61,15 @@ message Document {
   // version_count + 1 on each completed upload). Surfaced so detail/list
   // consumers don't need a versions round-trip just to show the count.
   int32                     version_count            = 27;
+  // What the document is: file | note | wiki. A note has no version until
+  // something saves one, so the viewer cannot tell it from an empty file by
+  // anything else, and opens it in the editor by this field.
+  string                    doc_type                 = 28;
+  // WORM object-lock date (documents.worm_retain_until). The document refuses
+  // new versions, restores and deletion while this is in the future. Absent
+  // when the document was never locked. Carried on the document so list views
+  // can show the lock without a /worm call per row.
+  google.protobuf.Timestamp worm_retain_until        = 29;
 }
 
 message DocumentWorkflowInstance {

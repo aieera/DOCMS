@@ -34,6 +34,10 @@ type recordingActivities struct {
 	resolveResponses map[string]assigneeResolution
 	regoResponses    map[string]bool
 	managerChain     map[string]string // userID → manager_id
+	finished         []string          // FinishInstance outcomes
+	finishDetail     []string          // FinishInstance details
+	createTaskErr    error             // what CreateTask answers
+	tasksCreated     []string          // CreateTask assignees
 }
 
 type assigneeResolution struct {
@@ -51,6 +55,17 @@ func newRecorder() *recordingActivities {
 }
 
 func (r *recordingActivities) CreateTask(_ context.Context, _, _, _, _, assignee string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tasksCreated = append(r.tasksCreated, assignee)
+	return r.createTaskErr
+}
+
+func (r *recordingActivities) FinishInstance(_ context.Context, _, _, outcome, detail string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.finished = append(r.finished, outcome)
+	r.finishDetail = append(r.finishDetail, detail)
 	return nil
 }
 

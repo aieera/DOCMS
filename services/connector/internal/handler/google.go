@@ -29,7 +29,7 @@ func (h *Handler) putGoogleConfig(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	userID := auth.UserIDString(r)
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "tenant required")
+		writeError(w, http.StatusUnauthorized, "tenant required")
 		return
 	}
 	if !requireConnectorAdmin(w, r) {
@@ -79,7 +79,7 @@ func (h *Handler) importGoogleDrive(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	userID := auth.UserIDString(r)
 	if tenantID == "" || userID == "" {
-		writeError(w, http.StatusBadRequest, "tenant and user required")
+		writeError(w, http.StatusUnauthorized, "tenant and user required")
 		return
 	}
 	if !requireConnectorAdmin(w, r) {
@@ -113,7 +113,7 @@ func (h *Handler) importGoogleDrive(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) disconnectGoogle(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "tenant required")
+		writeError(w, http.StatusUnauthorized, "tenant required")
 		return
 	}
 	if !requireConnectorAdmin(w, r) {

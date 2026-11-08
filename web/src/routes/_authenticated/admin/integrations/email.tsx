@@ -23,7 +23,8 @@ import {
   type EmailConfig,
   type EmailSource,
 } from '@/api/email-ingestion'
-import { getWorkspaces, getFolders } from '@/api/workspaces'
+import { getWorkspaces } from '@/api/workspaces'
+import { getFolderChoices } from '@/lib/folderChoices'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { Badge } from '@/components/ui/shadcn/badge'
@@ -90,6 +91,7 @@ export function EmailIngestionPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         title={t('adm.mail.title')}
         description={t('adm.mail.description')}
         actions={
@@ -199,7 +201,7 @@ function CreateForm({
   // filed, and the only clue was a `last error` chip.
   const foldersQ = useQuery({
     queryKey: ['folders', workspace],
-    queryFn: () => getFolders(workspace),
+    queryFn: () => getFolderChoices(workspace),
     enabled: workspace !== 'none',
     staleTime: 60_000,
   })

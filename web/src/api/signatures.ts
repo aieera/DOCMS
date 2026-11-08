@@ -320,15 +320,30 @@ export interface PAdESReport {
   parsed_at: string
 }
 
-// validatePDF posts the raw PDF bytes to /signatures/verify-bytes
-// and returns the structured report. The "Re-validate" action
-// passes the document's current version through here.
-export async function validatePDF(pdf: Blob | ArrayBuffer): Promise<PAdESReport> {
+// validatePDF posts the raw file bytes to /signatures/verify-bytes
+// and returns the structured report. `suppressErrorToast` (client-side
+// only): for a caller that shows the failure in its own way.
+export async function validatePDF(
+  pdf: Blob | ArrayBuffer,
+  opts?: { suppressErrorToast?: boolean },
+): Promise<PAdESReport> {
   const body = pdf instanceof Blob ? pdf : new Blob([pdf], { type: 'application/pdf' })
   const { data } = await api.post<PAdESReport>('/signatures/verify-bytes', body, {
+    ...opts,
     headers: { 'Content-Type': 'application/pdf' },
   })
   return data
+}
+
+// validateCurrentVersion runs the document's current version through
+// the verifier, whatever kind of file it is: the report says when it
+// is not a PDF.
+export async function validateCurrentVersion(
+  documentId: string,
+  opts?: { suppressErrorToast?: boolean },
+): Promise<PAdESReport> {
+  const { data } = await api.get<Blob>(`/documents/${documentId}/content`, { ...opts, responseType: 'blob' })
+  return validatePDF(data, opts)
 }
 
 // SIGNATURE_TYPE_DESCRIPTIONS feeds the type-selector UI.

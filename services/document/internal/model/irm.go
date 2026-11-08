@@ -56,6 +56,16 @@ type IRMContainer struct {
 	CreatedBy      uuid.UUID
 	CreatedAt      time.Time
 	RevokedAt      *time.Time
+	// DocumentUnavailable: the source document is in the trash or no longer
+	// exists. The license lookup fills it in; it is not a column.
+	DocumentUnavailable bool
+}
+
+// IRMPurgedContainer is one container a purge reached. WasLive says the purge
+// is what revoked it.
+type IRMPurgedContainer struct {
+	ID      uuid.UUID
+	WasLive bool
 }
 
 // IRMLicense is one recipient's grant.
@@ -118,15 +128,23 @@ const (
 	LicenseRevoked         LicenseDenyReason = "revoked"
 	LicenseExpired         LicenseDenyReason = "expired"
 	LicenseSessionRequired LicenseDenyReason = "session_required"
+	// LicenseDocumentUnavailable: the source document is in the trash, or is
+	// gone without its containers having been revoked. It answers like an
+	// unknown link (404): this is not a revoke, a restore brings the copy back.
+	LicenseDocumentUnavailable LicenseDenyReason = "document_unavailable"
 )
 
 // ValidateLicenseOpen decides whether a recipient may open the container now.
-// Order matters: revocation (license or container) first, then expiry, then the
-// internal-binding session check. A user-bound license additionally requires
-// the matching authenticated session so a leaked token alone cannot open it.
+// Order matters: revocation (license or container) first, then the source
+// document, then expiry, then the internal-binding session check. A user-bound
+// license additionally requires the matching authenticated session so a leaked
+// token alone cannot open it.
 func ValidateLicenseOpen(container IRMContainer, license IRMLicense, now time.Time, sessionUserID uuid.UUID) LicenseDenyReason {
 	if license.RevokedAt != nil || container.RevokedAt != nil {
 		return LicenseRevoked
+	}
+	if container.DocumentUnavailable {
+		return LicenseDocumentUnavailable
 	}
 	if now.After(container.ExpiresAt) {
 		return LicenseExpired

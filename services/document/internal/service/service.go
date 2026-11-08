@@ -143,13 +143,17 @@ func (s *DocumentService) blockedByRecord(ctx context.Context, tenantID, documen
 // unexpired S3 object-lock retention (app-level guard mirroring the S3-enforced
 // lock). Cheap targeted read; WORM is an admin-rare designation.
 func (s *DocumentService) blockedByWORM(ctx context.Context, tenantID, documentID uuid.UUID) error {
-	var until *time.Time
-	err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx,
-			`SELECT worm_retain_until FROM documents WHERE tenant_id=$1 AND id=$2`,
-			tenantID, documentID).Scan(&until)
+	return s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		return blockedByWORMTx(ctx, tx, tenantID, documentID)
 	})
-	if err != nil {
+}
+
+// blockedByWORMTx is blockedByWORM inside the caller's transaction.
+func blockedByWORMTx(ctx context.Context, tx pgx.Tx, tenantID, documentID uuid.UUID) error {
+	var until *time.Time
+	if err := tx.QueryRow(ctx,
+		`SELECT worm_retain_until FROM documents WHERE tenant_id=$1 AND id=$2`,
+		tenantID, documentID).Scan(&until); err != nil {
 		return fmt.Errorf("worm check: %w", err)
 	}
 	if until != nil && until.After(time.Now()) {
@@ -302,6 +306,11 @@ type CreateVersionInput struct {
 	// current_version_id, CreateVersion returns vdmserr.Conflict (409). Nil =
 	// skip the check.
 	BaseVersionID *uuid.UUID
+	// SignedFromVersionID says this version is a signed copy of that version.
+	// A signed copy of the head keeps an approved document approved (see
+	// reopenApprovedTx). Set only from metadata an internal service sends; no
+	// client can ask for it.
+	SignedFromVersionID *uuid.UUID
 }
 
 type UpdateLifecycleInput struct {

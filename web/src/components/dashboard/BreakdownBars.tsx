@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 
+import { formatNumber } from '@/lib/formatters'
 import { WidgetCard } from './WidgetCard'
 import { OTHER_SEGMENT_COLOR, useChartTheme } from './chartTheme'
 import { FACETS_UNAVAILABLE_KEY, OTHER_KEY, withOther, type Slice } from './metrics'
@@ -51,7 +52,7 @@ export function CountShare({ value, share }: { value: number; share: number }) {
   return (
     <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
       <span aria-hidden="true">
-        <span className="font-semibold text-foreground">{value.toLocaleString()}</span>
+        <span className="font-semibold text-foreground">{formatNumber(value)}</span>
         {' '}
         {percent}%
       </span>
@@ -99,12 +100,44 @@ function StackedBreakdown({ slices, otherLabel, total }: CommonProps & { otherLa
               style={{ backgroundColor: colorOf(s, i) }}
               aria-hidden
             />
-            <span className="min-w-0 flex-1 truncate text-foreground">{s.label}</span>
+            <span title={s.label} className="min-w-0 flex-1 truncate text-foreground">{s.label}</span>
             <CountShare value={s.value} share={s.share} />
           </li>
         ))}
       </ul>
     </>
+  )
+}
+
+/**
+ * The list of proportion bars: each slice's name, its count and share, and an 8px
+ * `bg-primary` bar as wide as the share (never under 2%, so a small slice stays
+ * visible). The bar grows in with `.dash-grow`, staggered by rank. No card frame or
+ * state handling: the Dashboard's `BreakdownBars` and the Reports overview wrap it.
+ * A name that is cut off reads whole in a tooltip and takes its direction from its
+ * text (QA #14).
+ */
+export function BreakdownList({ slices }: { slices: Slice[] }) {
+  return (
+    <ul className="flex flex-col gap-3.5">
+      {slices.map((s, i) => (
+        <li key={s.key} className="min-w-0">
+          <div className="mb-1.5 flex items-baseline justify-between gap-2">
+            <span dir="auto" title={s.label} className="truncate text-[13px] font-medium text-foreground">{s.label}</span>
+            <CountShare value={s.value} share={s.share} />
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+            <div
+              className="dash-grow h-full rounded-full bg-primary"
+              style={{
+                width: `${Math.max(s.share * 100, 2)}%`,
+                '--dash-delay': `${i * 60}ms`,
+              } as React.CSSProperties}
+            />
+          </div>
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -147,25 +180,7 @@ export function BreakdownBars(props: BarsProps | StackedProps) {
       // the skeleton shows; settled states size to their content.
       bodyClassName={isLoading ? 'min-h-[224px]' : undefined}
     >
-      <ul className="flex flex-col gap-3.5">
-        {slices.map((s, i) => (
-          <li key={s.key} className="min-w-0">
-            <div className="mb-1.5 flex items-baseline justify-between gap-2">
-              <span className="truncate text-[13px] font-medium text-foreground">{s.label}</span>
-              <CountShare value={s.value} share={s.share} />
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-              <div
-                className="dash-grow h-full rounded-full bg-primary"
-                style={{
-                  width: `${Math.max(s.share * 100, 2)}%`,
-                  '--dash-delay': `${i * 60}ms`,
-                } as React.CSSProperties}
-              />
-            </div>
-          </li>
-        ))}
-      </ul>
+      <BreakdownList slices={slices} />
     </WidgetCard>
   )
 }

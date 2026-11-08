@@ -68,7 +68,8 @@ func (s *DocumentService) GetProcessingStages(ctx context.Context, docID uuid.UU
 // current version, replaying the whole intelligence pipeline (OCR →
 // classify → NER → embed → …). Idempotent at the event layer (fresh
 // event_id; intel_dedupe handles concurrent re-fires). Role-gated to
-// owner|admin|compliance_officer — matching the OCR re-run button.
+// owner|admin|compliance_officer — matching the OCR re-run button — and
+// refused under legal hold (HoldOpReprocess).
 //
 // The event is the single canonical trigger, so this rebuilds exactly
 // the same VersionUploadedPayload that CreateVersion emits, inside one
@@ -89,6 +90,13 @@ func (s *DocumentService) ReprocessDocument(ctx context.Context, docID uuid.UUID
 		if err := s.requirePermission(ctx, userID, "edit", "document", doc.ID, map[string]any{
 			"workspace_id": doc.WorkspaceID.String(),
 		}); err != nil {
+			return err
+		}
+		// A legal hold freezes the document, including its reviewed OCR
+		// corrections, which a re-run would replace. This is the same
+		// rule as POST …/ocr/rerun and the page correction:
+		// ErrLegalHold (423), with nothing written.
+		if err := s.assertNotHeld(ctx, tx, tenantID, doc.ID, HoldOpReprocess); err != nil {
 			return err
 		}
 		if doc.CurrentVersionID == nil {

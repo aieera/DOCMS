@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/aieera/sedoc/pkg/auth"
+	vdmserr "github.com/aieera/sedoc/pkg/errors"
 	"github.com/aieera/sedoc/pkg/tracing"
 	"github.com/aieera/sedoc/services/search/internal/jsconsumer"
 	"github.com/aieera/sedoc/services/search/internal/model"
@@ -60,10 +61,26 @@ func handlerCtx(parent context.Context, msg *nats.Msg) (context.Context, context
 type Indexer struct {
 	svc       *Service
 	debouncer *PermissionDebouncer // ADR 0083 — coalesces permission events
+	ocrText   OCRTextSource        // claim check for dms.version.ocr_completed.v1
+	docState  DocumentStateSource  // the document as Postgres has it now
 	js        nats.JetStreamContext
 	log       zerolog.Logger
 	subs      []*nats.Subscription
 	parent    context.Context
+}
+
+// OCRTextSource reads a version's OCR text from its Postgres home
+// (ocr_results) in a tenant-scoped transaction. The search repository
+// implements it; tests substitute a fake.
+type OCRTextSource interface {
+	OCRText(ctx context.Context, tenantID, versionID string) (string, error)
+}
+
+// DocumentStateSource reads a document's current row in a tenant-scoped
+// transaction, nil when it has no live row. The search repository implements
+// it; tests substitute a fake.
+type DocumentStateSource interface {
+	DocumentState(ctx context.Context, tenantID, documentID string) (*model.DocumentState, error)
 }
 
 // NewIndexer creates the consumer. Call Start to begin receiving.
@@ -71,20 +88,23 @@ type Indexer struct {
 // synchronously (the legacy path), which is convenient for tests
 // that want deterministic timing.
 func NewIndexer(svc *Service, debouncer *PermissionDebouncer, js nats.JetStreamContext, log zerolog.Logger) *Indexer {
-	return &Indexer{svc: svc, debouncer: debouncer, js: js, log: log, parent: context.Background()}
+	ix := &Indexer{svc: svc, debouncer: debouncer, js: js, log: log, parent: context.Background()}
+	if svc != nil && svc.repo != nil {
+		ix.ocrText = svc.repo
+		ix.docState = svc.repo
+	}
+	return ix
 }
 
-// Start subscribes to all search-relevant subjects. Idempotent if called
-// more than once. `parent` is the service lifecycle context — when it
-// cancels, every in-flight handler's derived ctx cancels with it.
-func (ix *Indexer) Start(parent context.Context) error {
-	if parent != nil {
-		ix.parent = parent
-	}
-	subjects := []struct {
-		subject string
-		handler nats.MsgHandler
-	}{
+// subscription is one subject the indexer consumes and its handler.
+type subscription struct {
+	subject string
+	handler nats.MsgHandler
+}
+
+// subscriptions lists every subject the indexer consumes.
+func (ix *Indexer) subscriptions() []subscription {
+	return []subscription{
 		{"dms.document.created.v1", ix.onDocCreated},
 		// updated.v1 is a SPARSE diff ({changed_fields, changed values})
 		// — routing it through the full-replace path wiped readable_by
@@ -98,6 +118,15 @@ func (ix *Indexer) Start(parent context.Context) error {
 		// point. Emitted by POST /internal/v1/search/reindex.
 		{"dms.document.reindexed.v1", ix.onDocCreated},
 		{"dms.document.deleted.v1", ix.onDocDeleted},
+		// dms.document.copied.v1 has no entry: it names the copy by id, and
+		// the document service follows it with reindexed.v1 for the new
+		// document, in the same transaction.
+		{"dms.document.moved.v1", ix.onDocMoved},
+		// A document's lifecycle state changes on three paths and each
+		// announces it on a subject of its own (see lifecycleChanged).
+		{"dms.document.state_changed.v1", ix.onLifecycleChanged},
+		{"dms.retention.archived.v1", ix.onLifecycleChanged},
+		{"dms.record.disposed.v1", ix.onLifecycleChanged},
 		{"dms.version.ocr_completed.v1", ix.onOCRCompleted},
 		{"dms.permission.changed.v1", ix.onPermissionChanged},
 		{"dms.version.classified.v1", ix.onClassified},
@@ -111,8 +140,16 @@ func (ix *Indexer) Start(parent context.Context) error {
 		// separately via dms.version.ocr_completed.v1.
 		{"dms.version.uploaded.v1", ix.onVersionUploaded},
 	}
+}
 
-	for _, s := range subjects {
+// Start subscribes to all search-relevant subjects. Idempotent if called
+// more than once. `parent` is the service lifecycle context — when it
+// cancels, every in-flight handler's derived ctx cancels with it.
+func (ix *Indexer) Start(parent context.Context) error {
+	if parent != nil {
+		ix.parent = parent
+	}
+	for _, s := range ix.subscriptions() {
 		durable := "search-" + strings.ReplaceAll(s.subject, ".", "_")
 		// M-10: deliver group = durable, so every replica binds and shares.
 		sub, err := jsconsumer.QueueSubscribe(ix.js, s.subject, durable,
@@ -142,10 +179,21 @@ func (ix *Indexer) Stop() {
 // reconcile job). Both full-replace the index doc — which is only safe
 // BECAUSE the payload is complete. Sparse updated.v1 events go through
 // onDocUpdated instead.
+//
+// reindexed.v1 carries the OCR text as a reference (ADR 0124, DEF-18):
+// `content_in_store: true` + the current `version_id`, and the text is read
+// from ocr_results under the event's tenant. Shipping up to 1M characters in
+// the event put large or non-Latin documents over the NATS max_payload, the
+// outbox dead-lettered the row and the reindex silently skipped them.
+// Events that still carry `content` are indexed as they are.
 func (ix *Indexer) onDocCreated(msg *nats.Msg) {
+	applyStoreReadOutcome(msg, ix.docCreated(msg))
+}
+
+func (ix *Indexer) docCreated(msg *nats.Msg) ackOutcome {
 	data, ok := ix.parseData(msg)
 	if !ok {
-		return
+		return ackHandled
 	}
 	doc := &model.IndexDocument{
 		TenantID:       strField(data, "tenant_id"),
@@ -193,17 +241,25 @@ func (ix *Indexer) onDocCreated(msg *nats.Msg) {
 	doc.ShareTokens = strSliceField(data, "share_tokens")
 	if doc.TenantID == "" || doc.DocumentID == "" {
 		ix.log.Warn().Msg("doc event missing tenant_id or document_id")
-		_ = msg.Term()
-		return
+		return ackTerm
 	}
 	ctx, cancel := handlerCtx(ix.parent, msg)
 	defer cancel()
+	if _, inline := data["content"].(string); !inline && boolField(data, "content_in_store") {
+		// A full replace from source of truth: an empty read means the
+		// current version has no OCR text, so the content is empty.
+		text, outcome, err := ix.ocrTextFromStore(ctx, "document projection", doc.TenantID, doc.DocumentID, strField(data, "version_id"))
+		if err != nil {
+			return outcome
+		}
+		doc.Content = text
+		doc.ContentSnippet = contentSnippet(text)
+	}
 	if err := ix.svc.IndexDocument(ctx, doc); err != nil {
 		ix.log.Error().Err(err).Str("document_id", doc.DocumentID).Msg("index failed")
-		_ = msg.Nak()
-		return
+		return ackNak
 	}
-	_ = msg.Ack()
+	return ackDone
 }
 
 // docUpdateWhitelist maps updated.v1 `changed` keys onto index fields
@@ -287,6 +343,53 @@ func (ix *Indexer) onDocUpdated(msg *nats.Msg) {
 		return
 	}
 	_ = msg.Ack()
+}
+
+func (ix *Indexer) onDocMoved(msg *nats.Msg) {
+	applyStoreReadOutcome(msg, ix.docMoved(msg))
+}
+
+// docMoved applies dms.document.moved.v1: the document's new folder, workspace
+// and readers. The ACL has to move with it: search matches on readable_by*, and
+// ACL events reach a document through the folder_id and workspace_id in the index.
+//
+// A partial update, not a full projection: that would drop what only the index
+// holds, on every move. The readers are on the event, computed in the
+// transaction of the move. An empty list is an answer and is written, or the
+// document would stay open to the readers of the folder it left. An event with
+// no such field predates them, and only the place can be repaired from it.
+//
+// Postgres says where the document is. If that is not this event's target the
+// document has moved again, and a redelivered older event must not put back the
+// older readers: the newer event carries the right ones.
+func (ix *Indexer) docMoved(msg *nats.Msg) ackOutcome {
+	data, ok := ix.parseData(msg)
+	if !ok {
+		return ackHandled
+	}
+	tenantID := strField(data, "tenant_id")
+	docID := strField(data, "document_id")
+	target := strField(data, "to_folder_id")
+	if tenantID == "" || docID == "" || target == "" {
+		ix.log.Warn().Msg("doc.moved missing tenant, document or target folder")
+		return ackTerm
+	}
+	ctx, cancel := handlerCtx(ix.parent, msg)
+	defer cancel()
+	doc, outcome, err := ix.documentState(ctx, tenantID, docID)
+	if err != nil {
+		return outcome
+	}
+	if doc == nil || doc.FolderID != target {
+		return ackDone
+	}
+	fields := map[string]any{"folder_id": doc.FolderID, "workspace_id": doc.WorkspaceID}
+	for _, key := range []string{"readable_by", "readable_by_users", "readable_by_groups"} {
+		if readers := strSliceField(data, key); readers != nil {
+			fields[key] = readers
+		}
+	}
+	return ix.updateIndexedDoc(ctx, tenantID, docID, fields)
 }
 
 func (ix *Indexer) onDocDeleted(msg *nats.Msg) {
@@ -402,6 +505,109 @@ func (ix *Indexer) versionUploaded(msg *nats.Msg) ackOutcome {
 	return ackDone
 }
 
+func (ix *Indexer) onLifecycleChanged(msg *nats.Msg) {
+	applyStoreReadOutcome(msg, ix.lifecycleChanged(msg))
+}
+
+// lifecycleChanged brings a document's lifecycle state in the index up to date.
+// The index is read for the lifecycle facet (Reports, the dashboard) and for
+// search results, and it holds the state the document was CREATED with until a
+// transition reaches it here: the document's own transitions and the workflow's
+// come as dms.document.state_changed.v1, the retention sweep's as
+// dms.retention.archived.v1, and a records disposition's as
+// dms.record.disposed.v1.
+//
+// The event is a signal; the state written is the one Postgres has now. Each of
+// those paths commits documents.lifecycle_state in the transaction that writes
+// its event, so by the time one arrives the row already says as much, or more.
+// The event's own state cannot be trusted to be the last word: the subjects have
+// durable consumers of their own, on two streams, which replay independently on
+// a first start, and SetDocumentLifecycle emits one event per hop of a single
+// write. Taken at face value the older transition could land last.
+//
+// A read and the write after it still race, between replicas: a handler can read,
+// lose the processor while a newer transition commits and is written, and then
+// write what it read. So it reads again after each write, and only stops once
+// the row agrees with what it wrote. That can only go round again for a real
+// transition, and the handler's context bounds it.
+//
+// A partial update, like every event that is not a full projection: the text and
+// the ACL stay. A missing index doc is the ordering race versionUploaded
+// describes, so it is redelivered later; a document with no live row needs no
+// repair and is acked.
+func (ix *Indexer) lifecycleChanged(msg *nats.Msg) ackOutcome {
+	data, ok := ix.parseData(msg)
+	if !ok {
+		return ackHandled
+	}
+	tenantID := strField(data, "tenant_id")
+	// RetentionTransition's payload is a CloudEvent of its own, which the outbox
+	// wraps in a second one: the fields sit one level further down.
+	if inner, ok := data["data"].(map[string]any); ok {
+		data = inner
+	}
+	docID := strField(data, "document_id")
+	if tenantID == "" || docID == "" {
+		ix.log.Warn().Str("subject", msg.Subject).Msg("lifecycle event missing tenant or document")
+		return ackTerm
+	}
+	ctx, cancel := handlerCtx(ix.parent, msg)
+	defer cancel()
+	written := ""
+	for {
+		doc, outcome, err := ix.documentState(ctx, tenantID, docID)
+		if err != nil {
+			return outcome
+		}
+		if doc == nil || doc.LifecycleState == written {
+			return ackDone
+		}
+		written = doc.LifecycleState
+		if outcome := ix.updateIndexedDoc(ctx, tenantID, docID, map[string]any{"lifecycle_state": written}); outcome != ackDone {
+			return outcome
+		}
+	}
+}
+
+// documentState reads the document's row under the event's tenant. On failure
+// the returned outcome is final for the message, as in ocrTextFromStore: ackTerm
+// for ids that are not UUIDs, ackNak when no reader is wired, and ackRetryLater
+// for anything else (the database being briefly unavailable). The event's own
+// value is never the fallback: it is what the row is read to replace.
+func (ix *Indexer) documentState(ctx context.Context, tenantID, docID string) (*model.DocumentState, ackOutcome, error) {
+	if ix.docState == nil {
+		ix.log.Error().Str("document_id", docID).Msg("the indexer has no document state reader")
+		return nil, ackNak, vdmserr.Internal("no document state reader")
+	}
+	doc, err := ix.docState.DocumentState(ctx, tenantID, docID)
+	if err == nil {
+		return doc, ackDone, nil
+	}
+	if vdmserr.KindOf(err) == vdmserr.KindValidation {
+		ix.log.Error().Err(err).Str("document_id", docID).Msg("malformed document reference; terminated")
+		return nil, ackTerm, err
+	}
+	ix.log.Error().Err(err).Str("document_id", docID).Dur("retry_in", ocrTextRetryDelay).
+		Msg("reading the document from Postgres failed; redelivering later")
+	return nil, ackRetryLater, err
+}
+
+// updateIndexedDoc applies a partial update for a handler whose message is
+// applied by applyStoreReadOutcome. A missing index doc is redelivered later:
+// MaxDeliver bounds that, which also covers a document deleted since.
+func (ix *Indexer) updateIndexedDoc(ctx context.Context, tenantID, docID string, fields map[string]any) ackOutcome {
+	err := ix.svc.PartialUpdate(ctx, tenantID, docID, fields)
+	if err == nil {
+		return ackDone
+	}
+	if strings.Contains(err.Error(), "document_missing_exception") || strings.Contains(err.Error(), "404") {
+		ix.log.Debug().Str("document_id", docID).Msg("index doc not there yet; retrying later")
+		return ackRetryLater
+	}
+	ix.log.Warn().Err(err).Str("document_id", docID).Msg("partial update failed; nak for retry")
+	return ackNak
+}
+
 // onFolderDeleted fans the document-side cascade out to OpenSearch.
 // The document service's SoftDeleteSubtree pre-computed the affected
 // document_ids and shipped them on the event payload (FIX-5 follow-up)
@@ -451,31 +657,116 @@ func (ix *Indexer) onFolderDeleted(msg *nats.Msg) {
 }
 
 func (ix *Indexer) onOCRCompleted(msg *nats.Msg) {
+	applyStoreReadOutcome(msg, ix.ocrCompleted(msg))
+}
+
+// ocrTextRetryDelay spaces the redeliveries of an event whose OCR text could
+// not be read from ocr_results. A bare Nak is redelivered at once, so a short
+// Postgres blip burned all MaxDeliver (5) attempts in milliseconds and the
+// document's content was never indexed; four 15 s delays ride out a minute.
+const ocrTextRetryDelay = 15 * time.Second
+
+// applyStoreReadOutcome acks a message whose handler may have read OCR text
+// from the store (claim check): ackRetryLater is a delayed redelivery.
+func applyStoreReadOutcome(msg *nats.Msg, outcome ackOutcome) {
+	switch outcome {
+	case ackHandled:
+		// parseData already acked or termed the message.
+	case ackDone:
+		_ = msg.Ack()
+	case ackTerm:
+		_ = msg.Term()
+	case ackNak:
+		_ = msg.Nak()
+	case ackRetryLater:
+		_ = msg.NakWithDelay(ocrTextRetryDelay)
+	}
+}
+
+// ocrTextFromStore resolves a claim-check reference: the version's OCR text
+// read from ocr_results under the event's tenant (ADR 0124). On failure the
+// returned outcome is final for the message: ackTerm for a malformed
+// reference (no version id, or ids that are not UUIDs — redelivery cannot
+// fix those), ackNak when no reader is wired, and ackRetryLater for anything
+// else (the database being briefly unavailable).
+func (ix *Indexer) ocrTextFromStore(ctx context.Context, event, tenantID, docID, versionID string) (string, ackOutcome, error) {
+	if versionID == "" {
+		ix.log.Error().Str("document_id", docID).Msg(event + ": text is in ocr_results but the event has no version_id")
+		return "", ackTerm, vdmserr.Validation("version_id", "missing")
+	}
+	if ix.ocrText == nil {
+		ix.log.Error().Str("document_id", docID).Msg(event + ": text is in ocr_results but the indexer has no store reader")
+		return "", ackNak, vdmserr.Internal("no OCR text reader")
+	}
+	text, err := ix.ocrText.OCRText(ctx, tenantID, versionID)
+	if err == nil {
+		return text, ackDone, nil
+	}
+	if vdmserr.KindOf(err) == vdmserr.KindValidation {
+		ix.log.Error().Err(err).Str("document_id", docID).Str("version_id", versionID).
+			Msg(event + ": malformed OCR text reference; terminated")
+		return "", ackTerm, err
+	}
+	ix.log.Error().Err(err).Str("document_id", docID).Str("version_id", versionID).
+		Dur("retry_in", ocrTextRetryDelay).
+		Msg(event + ": reading OCR text from ocr_results failed; redelivering later")
+	return "", ackRetryLater, err
+}
+
+// contentSnippet is the index's `content_snippet`: the first 500 bytes.
+func contentSnippet(content string) string {
+	if len(content) > 500 {
+		return content[:500]
+	}
+	return content
+}
+
+// ocrCompleted writes a version's OCR text into the index doc's `content`.
+//
+// The intelligence worker publishes a reference (ADR 0124) —
+// `text_in_store: true` plus the tenant/document/version ids — and the text
+// is read from ocr_results under the event's tenant (claim check). The text
+// is on the event (`content`) only when an operator opted in to inline text
+// for small documents; events published before the claim check always carry
+// `content`.
+func (ix *Indexer) ocrCompleted(msg *nats.Msg) ackOutcome {
 	data, ok := ix.parseData(msg)
 	if !ok {
-		return
+		return ackHandled
 	}
 	tenantID := strField(data, "tenant_id")
 	docID := strField(data, "document_id")
-	content := strField(data, "content")
 	if tenantID == "" || docID == "" {
-		_ = msg.Term()
-		return
-	}
-	fields := map[string]any{"content": content}
-	if len(content) > 500 {
-		fields["content_snippet"] = content[:500]
-	} else {
-		fields["content_snippet"] = content
+		return ackTerm
 	}
 	ctx, cancel := handlerCtx(ix.parent, msg)
 	defer cancel()
+
+	content, inline := data["content"].(string)
+	if !inline && boolField(data, "text_in_store") {
+		versionID := strField(data, "version_id")
+		text, outcome, err := ix.ocrTextFromStore(ctx, "ocr_completed", tenantID, docID, versionID)
+		if err != nil {
+			return outcome
+		}
+		if text == "" {
+			// The worker commits the pages before it publishes, so an
+			// empty read means the version's rows are gone (purged) or
+			// the tenant context is wrong. Leave the indexed content
+			// alone rather than wiping it.
+			ix.log.Warn().Str("document_id", docID).Str("version_id", versionID).
+				Msg("ocr_completed: text_in_store but ocr_results has no text for the version; content left unchanged")
+			return ackDone
+		}
+		content = text
+	}
+
+	fields := map[string]any{"content": content, "content_snippet": contentSnippet(content)}
 	if err := ix.svc.PartialUpdate(ctx, tenantID, docID, fields); err != nil {
 		ix.log.Error().Err(err).Str("document_id", docID).Msg("OCR content update failed")
-		_ = msg.Nak()
-		return
+		return ackNak
 	}
-	_ = msg.Ack()
+	return ackDone
 }
 
 func (ix *Indexer) onPermissionChanged(msg *nats.Msg) {

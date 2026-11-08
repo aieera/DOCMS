@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppMutation } from '@/hooks/useAppMutation'
 import { toast } from 'sonner'
+import { useTranslation } from 'react-i18next'
 import { Check, Edit2, Lock, Trash2, X } from 'lucide-react'
 
 import {
@@ -11,6 +12,7 @@ import {
   type EntitySource,
 } from '@/api/ner'
 import { getOCR } from '@/api/ocr'
+import { entityConfidenceLabel } from '@/lib/entityConfidence'
 import { Badge } from '@/components/ui/shadcn/badge'
 import { Button } from '@/components/ui/shadcn/button'
 import { LabeledSelect as Select } from '@/components/ui/shadcn/select'
@@ -18,16 +20,16 @@ import { HighlightedText } from './HighlightedText'
 
 // Per ADR 0078. Keep in sync with allowedEntityTypes in ner_service.go.
 const ENTITY_TYPES = [
-  'name', 'email', 'phone', 'national_id', 'address', 'dob',
+  'name', 'email', 'phone', 'national_id', 'emirates_id', 'address', 'dob',
   'patient_id', 'credit_card',
-  'amount', 'currency', 'account_number', 'tax_id',
+  'amount', 'currency', 'account_number', 'iban', 'tax_id', 'trn',
   'party_name', 'effective_date', 'jurisdiction', 'governing_law',
   'icd_code', 'cpt_code',
 ] as const
 
 const TYPE_GROUPS: { label: string; types: readonly string[] }[] = [
-  { label: 'PII',       types: ['name', 'email', 'phone', 'national_id', 'address', 'dob', 'patient_id', 'credit_card'] },
-  { label: 'Financial', types: ['amount', 'currency', 'account_number', 'tax_id'] },
+  { label: 'PII',       types: ['name', 'email', 'phone', 'national_id', 'emirates_id', 'address', 'dob', 'patient_id', 'credit_card'] },
+  { label: 'Financial', types: ['amount', 'currency', 'account_number', 'iban', 'tax_id', 'trn'] },
   { label: 'Legal',     types: ['party_name', 'effective_date', 'jurisdiction', 'governing_law'] },
   { label: 'Medical',   types: ['icd_code', 'cpt_code'] },
 ]
@@ -38,6 +40,9 @@ export const ENTITY_COLOR: Record<string, string> = {
   email:          'bg-rose-100 text-rose-900 border-rose-200',
   phone:          'bg-rose-100 text-rose-900 border-rose-200',
   national_id:    'bg-rose-100 text-rose-900 border-rose-200',
+  emirates_id:    'bg-rose-100 text-rose-900 border-rose-200',
+  iban:           'bg-rose-100 text-rose-900 border-rose-200',
+  trn:            'bg-rose-100 text-rose-900 border-rose-200',
   address:        'bg-rose-100 text-rose-900 border-rose-200',
   dob:            'bg-rose-100 text-rose-900 border-rose-200',
   patient_id:     'bg-rose-100 text-rose-900 border-rose-200',
@@ -209,11 +214,10 @@ export function EntitiesPanel({
 }
 
 function EmptyEntities() {
+  const { t } = useTranslation('documents')
   return (
     <div className="rounded border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-      No entities detected for this document yet.
-      <br />
-      OCR + NER run automatically once a document is uploaded.
+      {t('viewer.entities.empty')}
     </div>
   )
 }
@@ -284,6 +288,7 @@ function EntityRow({ entity, documentId, qc }: EntityRowProps) {
   }
 
   const colorClass = ENTITY_COLOR[entity.entity_type] ?? 'bg-muted text-muted-foreground border-border'
+  const confidence = entityConfidenceLabel(entity.confidence)
 
   return (
     <li className="flex items-center gap-2 px-3 py-2 text-sm">
@@ -298,9 +303,11 @@ function EntityRow({ entity, documentId, qc }: EntityRowProps) {
       <Badge variant="archived" className="text-[10px]">
         {SOURCE_LABEL[entity.source] ?? entity.source}
       </Badge>
-      <span className="tabular-nums text-xs text-[var(--color-text-secondary)]">
-        {(entity.confidence * 100).toFixed(0)}%
-      </span>
+      {confidence && (
+        <span className="tabular-nums text-xs text-[var(--color-text-secondary)]">
+          {confidence}
+        </span>
+      )}
       {editing ? (
         <div className="flex items-center gap-1">
           <Select

@@ -10,6 +10,9 @@ import json
 from typing import Any, Iterable
 
 from app.db.pool import get_pool
+# load_ocr_text lives in app.ocr_text (the OCR-completed claim check, now in
+# a tenant transaction); re-exported here for existing callers (extract).
+from app.ocr_text import load_ocr_text  # noqa: F401
 
 
 async def upsert_classification(
@@ -122,25 +125,6 @@ async def apply_document_class(
     return tag.endswith(" 1")
 
 
-async def load_ocr_text(*, tenant_id: str, version_id: str) -> str:
-    """Concatenate a version's OCR pages back into one document string,
-    in page order. Returns "" when no OCR rows exist yet."""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        await conn.execute(
-            "SELECT set_config('app.current_tenant', $1, true)", tenant_id
-        )
-        rows = await conn.fetch(
-            """
-            SELECT text_content FROM ocr_results
-             WHERE tenant_id = $1 AND version_id = $2
-             ORDER BY page_number ASC
-            """,
-            tenant_id, version_id,
-        )
-    return "\n\n".join((r["text_content"] or "") for r in rows).strip()
-
-
 # ---- WS3 pre-commit ingestion pipeline -------------------------------------
 
 # Statuses past which process_ingestion must NOT re-run (idempotency).
@@ -150,7 +134,7 @@ _INGESTION_DONE_STATES = ("processed", "routed", "needs_review", "committed", "r
 async def get_ingestion_status(*, tenant_id: str, ingestion_item_id: str) -> str:
     """Return the current status of a staged ingestion item ("" if missing)."""
     pool = await get_pool()
-    async with pool.acquire() as conn:
+    async with pool.acquire() as conn, conn.transaction():
         await conn.execute(
             "SELECT set_config('app.current_tenant', $1, true)", tenant_id
         )
@@ -167,7 +151,7 @@ async def mark_ingestion_status(
     """Flip a staged item's status (e.g. → ocr_running). Never moves a terminal
     item backwards."""
     pool = await get_pool()
-    async with pool.acquire() as conn:
+    async with pool.acquire() as conn, conn.transaction():
         await conn.execute(
             "SELECT set_config('app.current_tenant', $1, true)", tenant_id
         )
@@ -300,7 +284,7 @@ async def merge_custom_metadata(
     if not values:
         return
     pool = await get_pool()
-    async with pool.acquire() as conn:
+    async with pool.acquire() as conn, conn.transaction():
         await conn.execute(
             "SELECT set_config('app.current_tenant', $1, true)", tenant_id
         )
@@ -353,7 +337,7 @@ async def replace_entities(
                     str(e.get("entity_value", ""))[:500],
                     int(e.get("start_offset", 0)),
                     int(e.get("end_offset", 0)),
-                    float(e.get("confidence", 0.0)),
+                    None if e.get("confidence") is None else float(e["confidence"]),
                     bool(e.get("is_pii", False)),
                     str(e.get("source", "spacy")),
                 )

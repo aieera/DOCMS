@@ -67,6 +67,7 @@ export function MCPPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         title={t('adm.mcp.title')}
         description={t('adm.mcp.description')}
       />

@@ -191,7 +191,8 @@ func (s *DocumentService) ListFolders(ctx context.Context, workspaceID uuid.UUID
 	// admin) OR at least one folder grant in the workspace (direct
 	// user grant or via a group). Grantee-only callers get a
 	// read-only scoped view — the post-filter below drops shared
-	// folders so the grantee sees ONLY their entitled folders.
+	// folders so the grantee sees ONLY their entitled folders, and their
+	// top level is what they hold, at any depth (see below).
 	isMember := true
 	if err := s.requirePermission(ctx, userID, "view", "workspace", workspaceID, nil); err != nil {
 		if !errors.Is(err, vdmserr.ErrForbidden) {
@@ -210,8 +211,20 @@ func (s *DocumentService) ListFolders(ctx context.Context, workspaceID uuid.UUID
 		out       []model.Folder
 		nextToken string
 	)
+	isAdmin := s.callerIsTenantAdmin(ctx)
+	// The folders that hold a granted one are not a grantee's to list, so walking
+	// down from the parentless folders would never reach it.
+	listGranted := !isMember && !isAdmin && parentID == nil
 	err = s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		raw, lerr := s.repos.Folders.ListByParent(ctx, tx, tenantID, workspaceID, parentID, cursorName, cursorID, effLimit)
+		var (
+			raw  []model.Folder
+			lerr error
+		)
+		if listGranted {
+			raw, lerr = s.repos.Folders.ListGranted(ctx, tx, tenantID, workspaceID, userID, auth.GetUserGroups(ctx), cursorName, cursorID, effLimit)
+		} else {
+			raw, lerr = s.repos.Folders.ListByParent(ctx, tx, tenantID, workspaceID, parentID, cursorName, cursorID, effLimit)
+		}
 		if lerr != nil {
 			return lerr
 		}
@@ -222,6 +235,10 @@ func (s *DocumentService) ListFolders(ctx context.Context, workspaceID uuid.UUID
 			last := raw[len(raw)-1]
 			nextToken = encodeFolderToken(last.Name, last.ID)
 		}
+		if listGranted {
+			out = raw
+			return nil
+		}
 		// Filter private folders the caller can't access. Shared
 		// folders pass through for full members; grantee-only callers
 		// see no shared folders at all (their entry was the grant,
@@ -231,7 +248,6 @@ func (s *DocumentService) ListFolders(ctx context.Context, workspaceID uuid.UUID
 		// instead of N round-trips. Group grants are honored (the
 		// previous per-row loop passed nil for userGroups, which
 		// silently hid group-only entitlements).
-		isAdmin := s.callerIsTenantAdmin(ctx)
 		var privateIDs []uuid.UUID
 		for i := range raw {
 			if raw[i].Visibility != model.FolderShared {
@@ -565,7 +581,9 @@ const (
 )
 
 // ListEmptyFolders returns live leaf folders with no documents and no
-// child folders — a dry-run preview for the cleanup tool. Owner/admin
+// child folders — a dry-run preview for the cleanup tool. A workspace's
+// parentless Root (and any other top-level folder) is never listed, nor
+// swept by CleanupEmptyFolders: it is the upload target. Owner/admin
 // only (handler enforces role; this re-checks for defense in depth).
 // workspaceID == uuid.Nil scans the whole tenant; olderThanDays <= 0
 // disables the age filter.
@@ -683,6 +701,15 @@ type TrashedFolder struct {
 	DeletedCohortID *uuid.UUID
 	CohortDocs      int64
 	WorkspaceName   string
+	// WorkspaceDeleted: the folder's workspace is deleted too.
+	WorkspaceDeleted bool
+}
+
+// Restorable reports whether the folder can be brought back from Trash. Restore
+// works by cohort, so a legacy soft-delete with none is display-only; and it
+// puts the folder back in its workspace, which nobody can open once deleted.
+func (f *TrashedFolder) Restorable() bool {
+	return f.DeletedCohortID != nil && !f.WorkspaceDeleted
 }
 
 // ListTrashFolders returns soft-deleted folders for the tenant. Admin/
@@ -698,6 +725,14 @@ type TrashedFolder struct {
 // can still be hard-purged via the existing delete-permanently
 // flow on documents — folder rows linger until cascade-fk purges
 // them with the parent workspace.
+//
+// A folder of a deleted workspace with no cohort is left out: it is not a
+// folder anybody trashed but the workspace's own Root, which DeleteWorkspace
+// soft-deletes in its transaction. Workspaces have no restore, so the row could
+// only ever be a dead entry named "Root", and it holds nothing (DeleteWorkspace
+// refuses a workspace with documents). It stays in the table like the workspace
+// row it belongs to. A cohort in a deleted workspace is someone's trashed folder
+// and stays listed: it can be purged, not restored (see Restorable).
 func (s *DocumentService) ListTrashFolders(ctx context.Context) ([]TrashedFolder, error) {
 	tenantID, _, err := mustCaller(ctx)
 	if err != nil {
@@ -720,12 +755,14 @@ func (s *DocumentService) ListTrashFolders(ctx context.Context) ([]TrashedFolder
 			       cr.updated_at, cr.deleted_at, cr.visibility, cr.owner_id,
 			       cr.deleted_by, cr.deleted_cohort_id,
 			       COALESCE(w.name, '<deleted workspace>') AS workspace_name,
+			       w.deleted_at IS NOT NULL AS workspace_deleted,
 			       (SELECT count(*) FROM documents d
 			          WHERE d.tenant_id = cr.tenant_id
 			            AND d.deleted_cohort_id = cr.deleted_cohort_id) AS cohort_docs
 			  FROM cohort_roots cr
 			  LEFT JOIN workspaces w
 			    ON w.tenant_id = cr.tenant_id AND w.id = cr.workspace_id
+			 WHERE cr.deleted_cohort_id IS NOT NULL OR w.deleted_at IS NULL
 			 ORDER BY cr.deleted_at DESC NULLS LAST
 		`, tenantID)
 		if err != nil {
@@ -742,7 +779,7 @@ func (s *DocumentService) ListTrashFolders(ctx context.Context) ([]TrashedFolder
 				&f.Name, &f.Depth, &f.CreatedBy, &f.CreatedAt, &f.UpdatedAt,
 				&deletedAt, &visibility, &owner, &f.DeletedBy,
 				&f.DeletedCohortID,
-				&f.WorkspaceName, &f.CohortDocs,
+				&f.WorkspaceName, &f.WorkspaceDeleted, &f.CohortDocs,
 			); err != nil {
 				return err
 			}
@@ -779,6 +816,13 @@ func (s *DocumentService) RestoreFolder(ctx context.Context, id uuid.UUID) error
 			"workspace_id": cur.WorkspaceID.String(),
 		}); err != nil {
 			return err
+		}
+		// Restore puts the folder back in its workspace, which nobody can open
+		// once deleted. Trash hides the action there (TrashedFolder.Restorable).
+		if _, wsErr := s.repos.Workspaces.GetByID(ctx, tx, tenantID, cur.WorkspaceID); errors.Is(wsErr, vdmserr.ErrNotFound) {
+			return vdmserr.Conflict("this folder's workspace has been deleted, so the folder cannot be restored")
+		} else if wsErr != nil {
+			return wsErr
 		}
 		docIDs, err := s.repos.Folders.RestoreSubtree(ctx, tx, tenantID, id)
 		if err != nil {
@@ -835,7 +879,10 @@ func (s *DocumentService) PurgeFolder(ctx context.Context, id uuid.UUID) (*Folde
 		return nil, err
 	}
 	res := &FolderPurgeResult{}
-	var released []repository.BlobObject
+	var (
+		released []repository.BlobObject
+		sealed   []uuid.UUID
+	)
 	err = s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		targets, tErr := s.repos.Folders.PurgeTargets(ctx, tx, tenantID, id)
 		if tErr != nil {
@@ -868,11 +915,12 @@ func (s *DocumentService) PurgeFolder(ctx context.Context, id uuid.UUID) (*Folde
 				"%d document(s) in this folder are blocked from permanent deletion by legal hold or active retention", blocked))
 		}
 		for _, docID := range docIDs {
-			objs, pErr := s.purgeDocumentRowsTx(ctx, tx, tenantID, docID)
+			objs, containers, pErr := s.purgeDocumentRowsTx(ctx, tx, tenantID, docID, userID)
 			if pErr != nil {
 				return pErr
 			}
 			released = append(released, objs...)
+			sealed = append(sealed, containers...)
 			res.DocumentsDeleted++
 		}
 		if dErr := s.repos.Folders.HardDeleteFolders(ctx, tx, tenantID, targets.FolderIDs); dErr != nil {
@@ -905,6 +953,7 @@ func (s *DocumentService) PurgeFolder(ctx context.Context, id uuid.UUID) (*Folde
 		return nil, err
 	}
 	s.deleteReleasedObjects(ctx, tenantID, released)
+	s.deleteSealedObjects(ctx, tenantID, sealed)
 	return res, nil
 }
 

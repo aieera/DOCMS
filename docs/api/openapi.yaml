@@ -98,6 +98,7 @@ components:
         mime_type: { type: string }
         size_bytes: { type: integer, format: int64 }
         version_count: { type: integer }
+        doc_type: { type: string, enum: [file, note, wiki] }
         tags: { type: array, items: { type: string } }
         created_by: { type: string, format: uuid }
         created_by_name: { type: string }

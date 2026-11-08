@@ -8,6 +8,20 @@ import { Textarea } from '@/components/ui/shadcn/textarea'
 const HALO = 'focus-visible:shadow-focus-halo'
 
 describe('flat Input', () => {
+  // QA 2026-11-07: a typed "+971…" read "…971+" in Arabic. The value of these types runs left to
+  // right in any language; a caller can still say otherwise.
+  it.each(['tel', 'email', 'url'])('a %s field runs left to right', (type) => {
+    const { getByLabelText } = render(<Input aria-label="x" type={type} />)
+    expect(getByLabelText('x')).toHaveAttribute('dir', 'ltr')
+  })
+
+  it('leaves the direction of other fields to the page, and takes a caller\'s', () => {
+    const { getByLabelText, rerender } = render(<Input aria-label="x" type="text" />)
+    expect(getByLabelText('x')).not.toHaveAttribute('dir')
+    rerender(<Input aria-label="x" type="email" dir="auto" />)
+    expect(getByLabelText('x')).toHaveAttribute('dir', 'auto')
+  })
+
   it('is a 36px outline-surface field with a real border and a focus ring + halo', () => {
     const { getByRole } = render(<Input aria-label="x" />)
     const el = getByRole('textbox')

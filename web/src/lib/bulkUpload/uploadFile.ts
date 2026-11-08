@@ -1,5 +1,6 @@
 import { initiateUpload, uploadToPresigned, completeUpload } from '@/api/upload'
 import { createDocument, createVersion } from '@/api/documents'
+import i18n from '@/i18n'
 
 /**
  * Upload one file as a new document under (workspaceId, folderId), reusing the
@@ -32,7 +33,7 @@ export async function uploadFileToFolder(args: {
   await uploadToPresigned(session.presigned_put_url, file, onProgress)
   const completion = await completeUpload(session.upload_id)
   const blobId = (completion as { content_blob_id?: string } | null)?.content_blob_id
-  if (!blobId) throw new Error('storage did not return a content_blob_id')
+  if (!blobId) throw new Error(i18n.t('errors.upload_not_stored', { ns: 'common' }))
 
   const doc = await createDocument({ workspace_id: workspaceId, folder_id: folderId, title })
   await createVersion({ document_id: doc.id, content_blob_id: blobId, change_summary: 'initial' })

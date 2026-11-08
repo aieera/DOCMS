@@ -23,12 +23,12 @@ const SUBJECT_FILTER = 'dms.annotation.>';
  * close it on shutdown.
  * @param {import('ioredis').Redis} redisPub — ioredis publisher
  *   connected to the same Redis the WS connection manager reads.
- * @param {string} natsUrl — e.g. "nats://nats:4222"
+ * @param {string} natsUrl — e.g. "nats://user:pass@nats:4222"
  * @param {string} serviceId — unique per-pod id; used as the durable
  *   consumer name so re-starts resume where they left off.
  */
 export async function startAnnotationBridge(redisPub, natsUrl, serviceId) {
-  const nc = await connect({ servers: natsUrl, name: `collab-${serviceId}` });
+  const nc = await connect({ ...connectOptions(natsUrl), name: `collab-${serviceId}` });
   const jsm = await nc.jetstreamManager();
   const js = nc.jetstream();
   const jc = JSONCodec();
@@ -86,6 +86,19 @@ export async function startAnnotationBridge(redisPub, natsUrl, serviceId) {
   })().catch((err) => console.error('annotation bridge iterator:', err));
 
   return nc;
+}
+
+// O-4 puts the bus credentials in the URL (nats://USER:PASSWORD@nats:4222),
+// but nats.js does not accept them in `servers`, so hand them over as the
+// user/pass options instead, percent-decoded as Go's url.Userinfo does.
+function connectOptions(natsUrl) {
+  const url = new URL(natsUrl);
+  if (!url.username) return { servers: natsUrl };
+  return {
+    servers: `${url.protocol}//${url.host}`,
+    user: decodeURIComponent(url.username),
+    pass: decodeURIComponent(url.password),
+  };
 }
 
 function actionFromType(evType) {

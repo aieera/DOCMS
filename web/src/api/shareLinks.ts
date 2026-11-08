@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { api } from './client'
+import { csrfHeaders } from '@/lib/csrf'
 import type { Document } from '@/types/api'
 
 export interface ShareLink {
@@ -67,6 +68,8 @@ export async function deleteShareLink(linkId: string) {
 // two failures at once: the page's own error panel AND the interceptor's
 // "Not authorized for that request." toast — and for a genuinely
 // anonymous visitor it went further and hard-redirected them to /login.
+// A signed-in visitor's cookie still rides along, so the session middleware
+// wants the CSRF header here like on any other mutation.
 export async function accessShareLink(
   token: string,
   password?: string,
@@ -74,7 +77,7 @@ export async function accessShareLink(
   const { data } = await axios.post<ShareLinkAccessResult>(
     `/api/v1/shared/${token}`,
     password ? { password } : {},
-    { withCredentials: true },
+    { withCredentials: true, headers: csrfHeaders() },
   )
   return data
 }

@@ -27,6 +27,12 @@ interface Props {
   versionId: string
   imageUrl: string
   canCreate: boolean
+  /**
+   * Stretch the picture to the width of the box the layer sits in. By default the surface is the
+   * size of the picture (capped at the box), so a small picture keeps its own width; the viewer's
+   * canvas sets `fill` so the zoom scales every picture the way it scales a page.
+   */
+  fill?: boolean
 }
 
 interface Shape {
@@ -35,7 +41,7 @@ interface Shape {
   body?: string
 }
 
-export function ImageAnnotationLayer({ documentId, versionId, imageUrl, canCreate }: Props) {
+export function ImageAnnotationLayer({ documentId, versionId, imageUrl, canCreate, fill = false }: Props) {
   const [mode, setMode] = useState<ImageMode | null>(null)
   const [visible, setVisible] = useState(true)
   const [annotations, setAnnotations] = useState<Annotation[]>([])
@@ -89,9 +95,10 @@ export function ImageAnnotationLayer({ documentId, versionId, imageUrl, canCreat
       objects: [shape],
     }
     try {
+      // Quiet: a refusal is reported here, once.
       const created = await annotationsApi.create(documentId, versionId, {
         page: 1, type: 'image_shape', data: data as unknown as Record<string, unknown>,
-      })
+      }, { suppressErrorToast: true })
       setAnnotations((a) => [...a, created])
     } catch (e: unknown) {
       toast.error(readErrorMessage(e) ?? 'Failed to save annotation')
@@ -143,14 +150,14 @@ export function ImageAnnotationLayer({ documentId, versionId, imageUrl, canCreat
         onMouseDown={onMouseDown}
         onMouseMove={onMouseMove}
         onMouseUp={onMouseUp}
-        className={`relative inline-block ${mode ? 'cursor-crosshair' : 'cursor-default'}`}
+        className={`relative ${fill ? 'block w-full' : 'inline-block'} ${mode ? 'cursor-crosshair' : 'cursor-default'}`}
         data-testid="image-annotation-surface"
       >
         {blobUrl && (
           <img
             src={blobUrl}
             alt=""
-            className="block max-w-full select-none"
+            className={`block max-w-full select-none ${fill ? 'w-full' : ''}`}
             onLoad={(e) => {
               setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
               if (surfaceRef.current) setRenderedW(surfaceRef.current.clientWidth)

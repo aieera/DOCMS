@@ -169,6 +169,12 @@ type InitiateUploadInput struct {
 	DocumentID  *uuid.UUID
 	FolderID    *uuid.UUID
 	WorkspaceID *uuid.UUID
+
+	// SignedCopy marks the signing pipeline's output (the handler reads it
+	// from internal gRPC metadata, never from a client). The tenant's per-file
+	// size limit does not apply: a seal makes a file the tenant already holds
+	// slightly bigger, and refusing it loses the signature.
+	SignedCopy bool
 }
 
 // InitiateUploadResult is what handlers return to clients.
@@ -205,14 +211,25 @@ func (s *Service) InitiateUpload(ctx context.Context, in InitiateUploadInput) (*
 	if scanner.IsBlockedExtension(in.Filename) {
 		return nil, vdmserr.Validation("filename", "executable file extensions are not accepted")
 	}
-	// Per-tenant allowlist (migration 000060). Empty allowlist = not
-	// configured = no extra gate; the exec blocklist above still
-	// applies. When configured, BOTH the MIME and the extension must
-	// be in their respective allowlists. A policy-store read error now
-	// fails CLOSED (rejects the upload) — see enforceUploadPolicy. NOTE
-	// the type checked here is the CLIENT-DECLARED one; the authoritative
-	// re-check against the magic-byte-detected type happens in CompleteUpload.
-	if err := s.enforceUploadPolicy(ctx, in.TenantID, in.MimeType, in.Filename); err != nil {
+	// Per-tenant policy (migrations 000060, 000116). An empty allowlist or
+	// no size limit = not configured = no extra gate; the exec blocklist
+	// above still applies. When configured, BOTH the MIME and the extension
+	// must be in their respective allowlists. A policy-store read error now
+	// fails CLOSED (rejects the upload) — see loadUploadPolicy. NOTE the
+	// type and size checked here are the CLIENT-DECLARED ones; the
+	// authoritative re-checks against the stored object and its
+	// magic-byte-detected type happen in CompleteUpload.
+	policy, err := s.loadUploadPolicy(ctx, in.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	if in.SignedCopy {
+		policy.MaxFileSizeBytes = nil
+	}
+	if err := checkUploadSize(policy, in.SizeBytes); err != nil {
+		return nil, err
+	}
+	if err := checkUploadType(policy, in.MimeType, in.Filename); err != nil {
 		return nil, err
 	}
 	// Permission check. The handler populates DocumentID / FolderID /
@@ -328,6 +345,7 @@ type CompleteUploadInput struct {
 	UploadID   uuid.UUID
 	SHA256Hash string // optional integrity check
 	SizeBytes  int64  // claimed size; verified against S3 metadata
+	SignedCopy bool   // see InitiateUploadInput.SignedCopy
 }
 
 // CompleteUploadResult carries the scan outcome and final metadata.
@@ -364,7 +382,7 @@ func (s *Service) CompleteUpload(ctx context.Context, in CompleteUploadInput) (*
 	//                failUpload flipped the completed session to failed,
 	//                and the sha branch could even delete the stored
 	//                object. Retries after a client timeout are normal.
-	//   quarantined→ 409, terminal.
+	//   quarantined→ the refusal the first attempt gave, terminal.
 	//   expired    → failed (committed) + 409. Checked BEFORE scanning
 	//                (L-6): a claimer that died mid-pipeline leaves the
 	//                session in scanning, and only expiry releases it —
@@ -394,7 +412,11 @@ func (s *Service) CompleteUpload(ctx context.Context, in CompleteUploadInput) (*
 			return nil
 		}
 		if u.Status == model.UploadQuarantine {
-			return vdmserr.Conflict("upload quarantined")
+			rec, serr := s.repos.Scans.GetByUpload(ctx, tx, u.TenantID, u.ID)
+			if serr != nil {
+				return serr
+			}
+			return quarantineRefusal(rec.Signature)
 		}
 		if sessionExpired(u, s.now()) {
 			// A scanning claim gets ScanningGrace past expires_at before it
@@ -457,6 +479,26 @@ func (s *Service) CompleteUpload(ctx context.Context, in CompleteUploadInput) (*
 		return nil, vdmserr.Conflict("size mismatch with S3 object")
 	}
 
+	// Enforce the tenant's policy on what was actually stored, before the
+	// object is pulled into memory: initiate only saw what the client
+	// declared, and the policy may have changed since. Rejected content is
+	// deleted so it does not stay in the bucket.
+	reject := func(err error) error {
+		s.failUpload(ctx, session, "upload policy: "+err.Error())
+		_ = s.s3.DeleteObject(ctx, bucket, key)
+		return err
+	}
+	policy, err := s.loadUploadPolicy(ctx, session.TenantID)
+	if err != nil {
+		return nil, reject(err)
+	}
+	if in.SignedCopy {
+		policy.MaxFileSizeBytes = nil
+	}
+	if err := checkUploadSize(policy, info.Size); err != nil {
+		return nil, reject(err)
+	}
+
 	// 2. Pull object bytes into memory once, then fan out: SHA-256 verify,
 	//    MIME magic-byte detection, ClamAV scan, envelope encryption. The
 	//    5 GiB single-PUT ceiling bounds worst-case memory use.
@@ -472,6 +514,12 @@ func (s *Service) CompleteUpload(ctx context.Context, in CompleteUploadInput) (*
 		return nil, fmt.Errorf("read object: %w", err)
 	}
 	plainBytes := plainBuf.Bytes()
+	// The stat above was the cheap early look. The presigned PUT URL stays
+	// valid, so the object can have grown since; these are the bytes that
+	// get scanned and stored.
+	if err := checkUploadSize(policy, int64(len(plainBytes))); err != nil {
+		return nil, reject(err)
+	}
 
 	// 2a. SHA-256 verification (optional — only if client declared a hash).
 	sha := scanner.NewSHA256TeeReader(bytes.NewReader(plainBytes))
@@ -486,7 +534,7 @@ func (s *Service) CompleteUpload(ctx context.Context, in CompleteUploadInput) (*
 
 	// 2b. MIME magic-byte detection. If detected type is executable OR
 	//     conflicts with declared type and detected is exec → quarantine.
-	detected, _ := scanner.DetectFromBytes(plainBytes[:min(len(plainBytes), 262)])
+	detected := scanner.DetectContent(plainBytes)
 	mimeMismatch := detected.IsKnown && !scanner.MIMEMatchesDeclared(session.MimeType, detected)
 	detectedExec := detected.IsKnown && scanner.IsBlockedMIME(detected.MIME)
 	mustQuarantineMIME := detectedExec || (mimeMismatch && detectedExec)
@@ -494,23 +542,22 @@ func (s *Service) CompleteUpload(ctx context.Context, in CompleteUploadInput) (*
 	// Re-enforce the per-tenant allowlist against the MAGIC-BYTE-DETECTED type
 	// (authoritative), not just the client-declared type checked at initiate.
 	// Without this, a tenant allowlist is bypassed by declaring an allowed MIME at
-	// InitiateUpload and then PUTting disallowed bytes. Delete the object so
-	// rejected content is not left in the bucket.
-	policyMime := session.MimeType
-	if detected.IsKnown {
-		policyMime = detected.MIME
+	// InitiateUpload and then PUTting disallowed bytes.
+	if err := checkUploadType(policy, scanner.EffectiveMIME(session.MimeType, session.Filename, detected), session.Filename); err != nil {
+		return nil, reject(err)
 	}
-	if err := s.enforceUploadPolicy(ctx, session.TenantID, policyMime, session.Filename); err != nil {
-		s.failUpload(ctx, session, "upload policy: "+err.Error())
-		_ = s.s3.DeleteObject(ctx, bucket, key)
-		return nil, err
+	// The extension list above read the name; hold the bytes to it too, or a
+	// tenant that lists only extensions admits anything renamed. An executable
+	// stays with the blocklist, which quarantines it below.
+	if !mustQuarantineMIME && !scanner.ContentExtensionAllowed(policy.AllowedExtensions, session.Filename, detected) {
+		return nil, reject(vdmserr.Validation("filename", "this file's content type is not allowed by your organization"))
 	}
 
 	// 3. ClamAV stream scan against the in-memory bytes (no second S3 GET).
 	scanRes := s.scanBuffer(ctx, bytes.NewReader(plainBytes))
 	if mustQuarantineMIME {
 		scanRes.result = model.ScanInfected
-		scanRes.signature = "BlockedMIME:" + detected.MIME
+		scanRes.signature = blockedMIMESignature + detected.MIME
 	}
 	// Fail-closed on scan errors. A nil scanner means scanning is
 	// intentionally disabled (SEDOC_STORAGE_SKIP_VIRUS_SCAN) and stays
@@ -737,6 +784,12 @@ func (s *Service) CompleteUpload(ctx context.Context, in CompleteUploadInput) (*
 		}
 	}
 
+	// The quarantine is committed. Refused content has no blob for any caller
+	// to link, so it ends in an error, never a result.
+	if scanRes.result == model.ScanInfected {
+		return nil, quarantineRefusal(scanRes.signature)
+	}
+
 	return &CompleteUploadResult{
 		StorageBucket: bucket,
 		StorageKey:    key,
@@ -745,6 +798,19 @@ func (s *Service) CompleteUpload(ctx context.Context, in CompleteUploadInput) (*
 		ScanResult:    scanRes.result,
 		Tier:          finalTier,
 	}, nil
+}
+
+// blockedMIMESignature prefixes the scan signature of content quarantined for
+// its detected type, as opposed to one the virus scanner named.
+const blockedMIMESignature = "BlockedMIME:"
+
+// quarantineRefusal is why a quarantined upload was refused, from the
+// signature its scan recorded.
+func quarantineRefusal(signature string) error {
+	if strings.HasPrefix(signature, blockedMIMESignature) {
+		return vdmserr.ErrUploadExecutable
+	}
+	return vdmserr.ErrUploadInfected
 }
 
 // replayCompleted rebuilds the original CompleteUpload success from the
@@ -874,15 +940,21 @@ func (s *Service) GetDownloadURL(ctx context.Context, tenantID, uploadID uuid.UU
 	if ttl <= 0 || ttl > s.cfg.PresignTTL {
 		ttl = s.cfg.PresignTTL
 	}
-	// Force inline + the actual mime-type from the upload session so
-	// Chrome doesn't fall back to its "what is this?" heuristic and
-	// auto-download. The session row already carries the validated
-	// MIME type from the upload-complete path.
+	// Set the mime-type from the upload session so Chrome doesn't fall back
+	// to its "what is this?" heuristic. That type is the client's own claim,
+	// and the object store may share the app's origin
+	// (SEDOC_S3_PUBLIC_BASE on the web server), so only media that cannot
+	// run script renders inline. Same rule as the document service's
+	// decrypt-stream path.
 	mime := session.MimeType
 	if mime == "" {
 		mime = "application/octet-stream"
 	}
-	url, err := s.s3.GeneratePresignedGetURLWith(ctx, bucket, key, ttl, "inline", session.Filename, mime)
+	disposition := "attachment"
+	if storage.InlineSafeMIME(mime) {
+		disposition = "inline"
+	}
+	url, err := s.s3.GeneratePresignedGetURLWith(ctx, bucket, key, ttl, disposition, session.Filename, mime)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -961,18 +1033,11 @@ func (s *Service) emit(ctx context.Context, tx pgx.Tx, tenantID, aggregateID uui
 
 // ---- validation + helpers -------------------------------------------------
 
-// enforceUploadPolicy applies the per-tenant allowlist from
-// tenant_upload_policies. Empty lists (= unconfigured) short-circuit
-// to nil so prior tenants keep working unchanged. When configured,
-// BOTH the MIME and the extension must be in their respective lists
-// — a partial match still rejects, which matches the admin's mental
-// model ("only PDFs" should not let "evil.exe" through just because
-// its sniffed MIME is application/pdf). DB read errors fail-OPEN with
-// a warning: a brief Postgres blip must not strand the upload path
-// for the whole org.
-func (s *Service) enforceUploadPolicy(ctx context.Context, tenantID uuid.UUID, mime, filename string) error {
+// loadUploadPolicy reads the tenant's row in tenant_upload_policies. A
+// missing row is an empty policy, so prior tenants keep working unchanged.
+func (s *Service) loadUploadPolicy(ctx context.Context, tenantID uuid.UUID) (*repository.UploadPolicy, error) {
 	if s.repos.UploadPolicies == nil {
-		return nil
+		return &repository.UploadPolicy{}, nil
 	}
 	var pol *repository.UploadPolicy
 	err := database.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
@@ -989,11 +1054,47 @@ func (s *Service) enforceUploadPolicy(ctx context.Context, tenantID uuid.UUID, m
 		// DB error). Reject the upload instead.
 		s.log.Error().Err(err).Str("tenant_id", tenantID.String()).
 			Msg("upload policy read failed; failing closed (upload rejected)")
-		return fmt.Errorf("upload policy check unavailable: %w", err)
+		return nil, fmt.Errorf("upload policy check unavailable: %w", err)
 	}
-	if pol == nil || (len(pol.AllowedMimeTypes) == 0 && len(pol.AllowedExtensions) == 0) {
+	if pol == nil {
+		return &repository.UploadPolicy{}, nil
+	}
+	return pol, nil
+}
+
+// checkUploadSize applies the tenant's per-file limit. Unset = no tenant
+// limit; the plan's ceiling in validateInitiate applies either way.
+func checkUploadSize(pol *repository.UploadPolicy, size int64) error {
+	if pol.MaxFileSizeBytes == nil || size <= *pol.MaxFileSizeBytes {
 		return nil
 	}
+	return vdmserr.Validation("size_bytes", fmt.Sprintf(
+		"this file is %s; your organization allows up to %s per file",
+		humanBytes(size), humanBytes(*pol.MaxFileSizeBytes)))
+}
+
+// humanBytes renders a size for an error message, to one decimal at most.
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	value, suffix := float64(n)/unit, "KB"
+	for _, next := range []string{"MB", "GB", "TB"} {
+		if value < unit {
+			break
+		}
+		value, suffix = value/unit, next
+	}
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", value), ".0") + " " + suffix
+}
+
+// checkUploadType applies the tenant's format allowlists. Empty lists
+// (= unconfigured) short-circuit to nil. When configured, BOTH the MIME and
+// the extension must be in their respective lists — a partial match still
+// rejects, which matches the admin's mental model ("only PDFs" should not
+// let "evil.exe" through just because its sniffed MIME is application/pdf).
+func checkUploadType(pol *repository.UploadPolicy, mime, filename string) error {
 	if len(pol.AllowedMimeTypes) > 0 {
 		ok := false
 		for _, m := range pol.AllowedMimeTypes {

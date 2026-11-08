@@ -3,7 +3,8 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useQueries, useQuery } from '@tanstack/react-query'
 
 import { getFilingAnalytics } from '@/api/smart-routing'
-import { getWorkspaces, getFolders } from '@/api/workspaces'
+import { getWorkspaces } from '@/api/workspaces'
+import { getFolderChoices } from '@/lib/folderChoices'
 import type { Folder, Workspace } from '@/types/api'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { Card } from '@/components/ui/card'
@@ -32,7 +33,7 @@ function FilingAnalyticsPage() {
   const folderQueries = useQueries({
     queries: (hasFolderRows ? (workspacesQ.data ?? []) : []).map((w: Workspace) => ({
       queryKey: ['routing-rules', 'folders', w.id],
-      queryFn: () => getFolders(w.id),
+      queryFn: () => getFolderChoices(w.id),
       staleTime: 60_000,
     })),
   })

@@ -203,14 +203,23 @@ func (a *Activities) EscalateToManager(ctx context.Context, tenantID, userID str
 // delegator (when non-empty) is whose tasks they were acting on.
 type StepTransition struct {
 	InstanceID     string `json:"instance_id"`
+	DocumentID     string `json:"document_id,omitempty"`
 	StepID         string `json:"step_id"`
-	Outcome        string `json:"outcome"` // approve|reject|delegate|escalate|recall|expire
+	StepName       string `json:"step_name,omitempty"`
+	Outcome        string `json:"outcome"` // approve|reject|delegate|escalate|recall|expire|cancel
 	ActorID        string `json:"actor_id"`
+	ActorName      string `json:"actor_name,omitempty"`
 	DelegatorID    string `json:"delegator_id,omitempty"`
 	DelegationKind string `json:"delegation_kind,omitempty"`
 	FromStep       int    `json:"from_step"`
 	ToStep         int    `json:"to_step"`
 	At             string `json:"at"`
+	// ResourceType and ResourceID are what the audit service files the row
+	// under (they win over the envelope's workflow_instance subject). A
+	// step decision belongs on the document's trail, which is queried by
+	// document; the instance stays in instance_id.
+	ResourceType string `json:"resource_type,omitempty"`
+	ResourceID   string `json:"resource_id,omitempty"`
 }
 
 // EmitStepTransition publishes via the same outbox the rest of the
@@ -223,10 +232,36 @@ func (a *Activities) EmitStepTransition(ctx context.Context, tenantID string, t 
 	if err != nil {
 		return fmt.Errorf("tenant_id: %w", err)
 	}
+	if t.DocumentID != "" {
+		t.ResourceType, t.ResourceID = "document", t.DocumentID
+	}
 	aggID := parseUUIDOrNew(t.InstanceID)
-	payload, _ := json.Marshal(t)
-	evt := database.NewOutboxEvent(tenantUUID, "dms.workflow.step_transition.v1", "workflow_instance", aggID, payload)
 	return database.WithTenantTx(ctx, a.Pool, tenantUUID, func(tx pgx.Tx) error {
+		// Temporal's cancel carries no identity, so the workflow cannot name
+		// who cancelled. CancelInstance left that on the row before cancelling.
+		if t.Outcome == "cancel" && t.ActorID == "" {
+			err := tx.QueryRow(ctx,
+				`SELECT COALESCE(result->>'cancelled_by', '') FROM workflow_instances WHERE tenant_id = $1 AND id = $2`,
+				tenantUUID, aggID).Scan(&t.ActorID)
+			if err != nil && err != pgx.ErrNoRows {
+				return fmt.Errorf("cancelled by: %w", err)
+			}
+		}
+		// An activity has no request context, so the outbox cannot stamp the
+		// actor's name the way it does for a user's own request.
+		if actor, perr := uuid.Parse(t.ActorID); perr == nil {
+			err := tx.QueryRow(ctx,
+				`SELECT COALESCE(NULLIF(display_name, ''), email) FROM users WHERE tenant_id = $1 AND id = $2`,
+				tenantUUID, actor).Scan(&t.ActorName)
+			if err != nil && err != pgx.ErrNoRows {
+				return fmt.Errorf("actor name: %w", err)
+			}
+		}
+		payload, err := json.Marshal(t)
+		if err != nil {
+			return err
+		}
+		evt := database.NewOutboxEvent(tenantUUID, "dms.workflow.step_transition.v1", "workflow_instance", aggID, payload)
 		return a.Outbox.Insert(ctx, tx, evt)
 	})
 }

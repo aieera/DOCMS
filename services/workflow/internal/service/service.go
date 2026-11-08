@@ -54,6 +54,9 @@ func New(cfg Config) *Service {
 // CreateDefinition saves a workflow template. Visibility defaults to
 // 'shared'; pass 'private' to stamp the caller as owner.
 func (s *Service) CreateDefinition(ctx context.Context, tenantID, name, desc, createdBy, visibility string, steps []model.Step) (*model.WorkflowDefinition, error) {
+	if err := model.ValidateSteps(steps); err != nil {
+		return nil, err
+	}
 	id, _ := uuid.NewV7()
 	now := time.Now().UTC()
 	if visibility == "" {
@@ -129,6 +132,11 @@ func (s *Service) StartInstance(ctx context.Context, tenantID, defID, docID, ini
 		// Same existence-leak guard as GetDefinition.
 		return nil, ErrNotFound
 	}
+	// Saved before ValidateSteps existed, or by an older client: refuse it
+	// here rather than start a run that asks nobody.
+	if err := model.ValidateSteps(def.Steps); err != nil {
+		return nil, err
+	}
 	instID, _ := uuid.NewV7()
 	inst := &model.WorkflowInstance{
 		ID: instID.String(), TenantID: tenantID, DefinitionID: defID,
@@ -201,7 +209,7 @@ func (s *Service) CancelInstance(ctx context.Context, tenantID, actorID, actorRo
 	if inst.InitiatedBy != actorID && !isAdmin(actorRole) {
 		return ErrDelegationAuthority
 	}
-	if err := s.repo.MarkInstanceCancelled(ctx, tenantID, instanceID); err != nil {
+	if err := s.repo.MarkInstanceCancelled(ctx, tenantID, instanceID, actorID); err != nil {
 		return fmt.Errorf("mark cancelled: %w", err)
 	}
 	// Best-effort temporal cleanup. Already-completed workflows
@@ -262,6 +270,9 @@ func (s *Service) UpdateDefinition(ctx context.Context, tenantID, id, name, desc
 	if err != nil {
 		return nil, err
 	}
+	if err := model.ValidateSteps(steps); err != nil {
+		return nil, err
+	}
 	cur.Name = name
 	cur.Description = desc
 	cur.Steps = steps
@@ -290,11 +301,11 @@ func (s *Service) DeleteDefinition(ctx context.Context, tenantID, id string) err
 	return nil
 }
 
-// GetActiveInstanceByDocument returns the in-flight workflow instance
-// for a document, plus its full task timeline, in a single round
-// trip. Used by the document detail Workflow tab.
-func (s *Service) GetActiveInstanceByDocument(ctx context.Context, tenantID, documentID string) (*model.WorkflowInstance, []*model.Task, error) {
-	inst, err := s.repo.GetActiveInstanceByDocument(ctx, tenantID, documentID)
+// GetLatestInstanceByDocument returns the document's most recent workflow
+// instance, running or ended, plus its full task timeline, in a single
+// round trip. Used by the document detail Workflow tab.
+func (s *Service) GetLatestInstanceByDocument(ctx context.Context, tenantID, documentID string) (*model.WorkflowInstance, []*model.Task, error) {
+	inst, err := s.repo.GetLatestInstanceByDocument(ctx, tenantID, documentID)
 	if err != nil || inst == nil {
 		return nil, nil, err
 	}

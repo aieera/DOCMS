@@ -23,20 +23,24 @@ export function useCreateWorkspace() {
 }
 
 // Phase 3 — workspace settings mutations.
-export function useUpdateWorkspace() {
+//
+// `onError` replaces the default toast (useAppMutation's English one) for a caller that words
+// its own failure; without it the default stays.
+export function useUpdateWorkspace(opts?: { onError?: (e: unknown) => void }) {
   const qc = useQueryClient()
   return useAppMutation({
-    mutationFn: ({ id, input }: { id: string; input: { name?: string; description?: string } }) =>
+    mutationFn: ({ id, input }: { id: string; input: { name: string; description: string } }) =>
       updateWorkspace(id, input),
     onSuccess: (_data, { id }) => {
       qc.invalidateQueries({ queryKey: ['workspace', id] })
       qc.invalidateQueries({ queryKey: ['workspaces'] })
     },
+    onError: opts?.onError,
     defaultErrorMessage: 'Could not update workspace',
   })
 }
 
-export function useDeleteWorkspace() {
+export function useDeleteWorkspace(opts?: { onError?: (e: unknown) => void }) {
   const qc = useQueryClient()
   return useAppMutation({
     mutationFn: (id: string) => deleteWorkspace(id),
@@ -44,6 +48,7 @@ export function useDeleteWorkspace() {
       qc.invalidateQueries({ queryKey: ['workspace', id] })
       qc.invalidateQueries({ queryKey: ['workspaces'] })
     },
+    onError: opts?.onError,
     defaultErrorMessage: 'Could not delete workspace',
   })
 }
@@ -63,12 +68,21 @@ export function useTransferWorkspaceOwnership() {
 
 // Workspace members — settings → Members panel.
 
-export function useWorkspaceMembers(workspaceId: string | null) {
+// Both options are additive and for a caller that handles the failure itself (the workspace header
+// hides its member stack): `suppressErrorToast` goes to the request, `retry` to the query (a 403 is
+// an answer, not a hiccup, so the header does not ask twice). Without options nothing changes. The
+// key does not carry them, so the header and the settings Members card share one cache.
+export function useWorkspaceMembers(
+  workspaceId: string | null,
+  opts?: { suppressErrorToast?: boolean; retry?: (failureCount: number, error: unknown) => boolean },
+) {
+  const request = opts?.suppressErrorToast === undefined ? undefined : { suppressErrorToast: opts.suppressErrorToast }
   return useQuery({
     queryKey: ['workspace-members', workspaceId],
-    queryFn: () => listWorkspaceMembers(workspaceId!),
+    queryFn: () => listWorkspaceMembers(workspaceId!, request),
     enabled: !!workspaceId,
     staleTime: 30_000,
+    ...(opts?.retry ? { retry: opts.retry } : {}),
   })
 }
 

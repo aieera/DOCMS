@@ -6,7 +6,9 @@ export interface User {
   // compliance_officer was added in Wave 11.2 (legal-hold flow); the
   // type lagged the backend. Widening here fixes pre-existing TS
   // errors in the doc detail page comparing role === 'compliance_officer'.
-  role: 'owner' | 'admin' | 'member' | 'guest' | 'compliance_officer'
+  // viewer: the users.role CHECK (migration 000039), ChangeUserRole and the admin role pickers all
+  // allow it, so a /auth/me can carry it.
+  role: 'owner' | 'admin' | 'member' | 'viewer' | 'guest' | 'compliance_officer'
   // ADR 0069 — platform-admin is membership in the platform_admins
   // table, not a user role. The /auth/me handler joins against it
   // so the frontend can gate cross-tenant features (federated
@@ -38,6 +40,13 @@ export interface Workspace {
    *  member_count, which counts the auto-enrolled creator and misses
    *  grant-only access. */
   shared_with_count?: number
+  /** Folders in the workspace, the auto-created Root included. A proto int64, so the gateway
+   *  sends it as a string: `Number()` it before comparing. The server refuses to delete a
+   *  workspace that has documents or more than one folder (document.proto `folder_count`). */
+  folder_count?: number | string
+  /** BB-302: the workspace's total size. A proto int64, so a string on the wire. Not sent
+   *  yet; the files page reads it only behind `files.workspaceSize`. */
+  total_size_bytes?: number | string
 }
 
 export interface Folder {
@@ -61,6 +70,21 @@ export interface Folder {
   owner_id?: string
   created_at?: string
   updated_at?: string
+  // BB-303: size and recursive counts. Proto int64, so strings on the wire. Not sent yet;
+  // read only behind `files.folderSize`.
+  total_size_bytes?: number | string
+  descendant_document_count?: number | string
+  descendant_folder_count?: number | string
+}
+
+/** What the caller may do with a document, as the document service computes it on GET. Absent
+ *  (or a key absent) means allowed: the server enforces, the UI only hides what it knows is off. */
+export interface DocumentPermissions {
+  can_view?: boolean
+  can_edit?: boolean
+  can_delete?: boolean
+  can_share?: boolean
+  can_admin?: boolean
 }
 
 export interface Document {
@@ -80,9 +104,8 @@ export interface Document {
   has_pii?: boolean
   lifecycle_state: string
   mime_type: string
-  /** 'file' (default), 'note', or 'wiki'. Present on the createNote
-   *  response; the gateway GET/List proto does not yet carry it, so treat
-   *  as optional and fall back to mime (text/markdown) for recognition. */
+  /** 'file' (default), 'note', or 'wiki'. A note has no version and no mime
+   *  type, so this is the only thing that tells it from an empty file. */
   doc_type?: 'file' | 'note' | 'wiki'
   /** Sum of every version's blob size. Wire field is `total_size_bytes`
    *  on the document service (proto field 15). Empty/zero on legacy
@@ -118,6 +141,22 @@ export interface Document {
     current_step: number
     started_at: string
   } | null
+  // BB-305: AI tag suggestions waiting for review (proto int32). Not sent yet; read only
+  // behind `files.rowSuggestionFlag`.
+  pending_tag_suggestion_count?: number
+  /** WORM object-lock date. It binds while it is in the future (`wormLockedUntil`). */
+  worm_retain_until?: string | null
+  // BB-306: page count and image size, filled on version upload (proto int32). Not sent
+  // yet; read only behind `files.pageInfo`.
+  page_count?: number
+  image_width_px?: number
+  image_height_px?: number
+  /** Hex SHA-256 of the current version's content (the viewer's Checksum row). */
+  sha256_hash?: string
+  /** The version the document currently shows; changes when a redacted copy lands. */
+  current_version_id?: string
+  /** The caller's rights on this document (SP4). `can_edit === false` is read-only. */
+  permissions?: DocumentPermissions
 }
 
 export interface Version {

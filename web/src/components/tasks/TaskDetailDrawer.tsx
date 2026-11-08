@@ -9,7 +9,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { toast } from 'sonner'
+import { useTranslation } from 'react-i18next'
 import { CheckCircle2, FileText, Play, RotateCcw, Trash2, X, XCircle } from 'lucide-react'
 
 import {
@@ -33,11 +33,14 @@ import { AssigneePicker } from '@/components/tasks/AssigneePicker'
 import { DocumentPicker, type PickedDocument } from '@/components/tasks/DocumentPicker'
 import { TaskActivity } from '@/components/tasks/TaskActivity'
 import { TaskComments } from '@/components/tasks/TaskComments'
+import { StatusBadge } from '@/components/ui/StatusBadge'
 import { Badge } from '@/components/ui/shadcn/badge'
 import { ConfirmDialog } from '@/components/ui/shadcn/confirm-dialog'
 import { Button } from '@/components/ui/shadcn/button'
 import { Spinner } from '@/components/ui/Spinner'
 import { formatRelativeTime } from '@/lib/formatters'
+import { notify } from '@/lib/notify'
+import { PRIORITY_TONE, priorityLabel } from '@/lib/taskPriority'
 
 export interface TaskDetailDrawerProps {
   taskId: string | null
@@ -102,6 +105,9 @@ function TaskDetailBody({
   onClose: () => void
   onChanged: () => void
 }) {
+  // `priorityLabel` reads the i18next singleton; the hook re-renders the badge
+  // when the language changes.
+  useTranslation('common')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const isAdmin = meRole === 'admin' || meRole === 'owner'
   const isCreator = task.created_by === meId
@@ -117,28 +123,28 @@ function TaskDetailBody({
   // site conditional.
   const start = useAppMutation({
     mutationFn: () => startTask(task.id),
-    onSuccess: () => { toast.success('Task started'); onChanged() },
+    onSuccess: () => { notify.success('Task started'); onChanged() },
     defaultErrorMessage: 'Could not start task',
   })
   const complete = useAppMutation({
     mutationFn: () => completeTask(task.id),
-    onSuccess: () => { toast.success('Task completed'); onChanged() },
+    onSuccess: () => { notify.success('Task completed'); onChanged() },
     defaultErrorMessage: 'Could not complete task',
   })
   const reopen = useAppMutation({
     mutationFn: () => reopenTask(task.id),
-    onSuccess: () => { toast.success('Task reopened'); onChanged() },
+    onSuccess: () => { notify.success('Task reopened'); onChanged() },
     defaultErrorMessage: 'Could not reopen task',
   })
   const cancel = useAppMutation({
     mutationFn: () => cancelTask(task.id),
-    onSuccess: () => { toast.success('Task cancelled'); onChanged() },
+    onSuccess: () => { notify.success('Task cancelled'); onChanged() },
     defaultErrorMessage: 'Could not cancel task',
   })
   const remove = useAppMutation({
     mutationFn: () => deleteTask(task.id),
     onSuccess: () => {
-      toast.success('Task deleted')
+      notify.success('Task deleted')
       onChanged()
       onClose()
     },
@@ -183,7 +189,7 @@ function TaskDetailBody({
           <h2 className="text-lg font-semibold">{task.title}</h2>
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
             <Badge>{task.status.replace('_', ' ')}</Badge>
-            <Badge variant="secondary">{task.priority}</Badge>
+            <StatusBadge tone={PRIORITY_TONE[task.priority]}>{priorityLabel(task.priority)}</StatusBadge>
             {task.due_at && (
               <span className="text-muted-foreground">
                 due {formatRelativeTime(task.due_at)}

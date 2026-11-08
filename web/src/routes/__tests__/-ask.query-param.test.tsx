@@ -6,6 +6,10 @@
 //   the app cannot set history state, so it cannot make the page ask anything.
 // - `/ask?q=`: only PREFILLS the composer. Nothing is sent until the user
 //   presses Send, and q is cleared from the URL after the prefill.
+// - `/ask?workspace=`: only PRESELECTS the scope of a new chat (the workspace
+//   header's "Ask this workspace"), once the workspace list has loaded and only
+//   for an id that is in it. It never sends anything either, and is cleared from
+//   the URL with q.
 //
 // Unlike the other route tests this one mounts the real route on a real
 // router (memory history): the behaviour under test is the interaction
@@ -41,12 +45,13 @@ vi.mock('@/api/doc-qa', () => ({
 }))
 vi.mock('@/api/workspaces', () => ({ getWorkspaces: vi.fn(() => Promise.resolve([])) }))
 
-import { streamQA } from '@/api/doc-qa'
+import { getAskHistory, streamQA } from '@/api/doc-qa'
+import { getWorkspaces } from '@/api/workspaces'
 import { Route } from '../_authenticated/ask'
 
 const routeOptions = (Route as unknown as {
   options: {
-    validateSearch: (s: Record<string, unknown>) => { q?: string }
+    validateSearch: (s: Record<string, unknown>) => { q?: string; workspace?: string }
     component: () => React.ReactNode
   }
 }).options
@@ -93,8 +98,15 @@ async function askInApp(router: Awaited<ReturnType<typeof renderAt>>, question: 
 
 const calls = () => vi.mocked(streamQA).mock.calls.map(([p]) => p.question)
 
+const WORKSPACES = [
+  { id: 'ws-1', name: 'Contracts' },
+  { id: 'ws-2', name: 'Invoices' },
+] as Awaited<ReturnType<typeof getWorkspaces>>
+
 beforeEach(() => {
   vi.mocked(streamQA).mockClear()
+  vi.mocked(getWorkspaces).mockReset().mockResolvedValue(WORKSPACES)
+  vi.mocked(getAskHistory).mockReset().mockResolvedValue({ conversations: [], messages: [] })
 })
 
 describe('/ask validateSearch', () => {
@@ -108,6 +120,187 @@ describe('/ask validateSearch', () => {
   it('cuts q to the question limit', () => {
     const q = routeOptions.validateSearch({ q: 'x'.repeat(4100) }).q
     expect(q).toHaveLength(MAX_QUESTION_LEN)
+  })
+
+  it('keeps a non-empty string workspace and drops anything else', () => {
+    expect(routeOptions.validateSearch({ workspace: 'ws-1' })).toEqual({ workspace: 'ws-1' })
+    expect(routeOptions.validateSearch({ q: 'hello', workspace: 'ws-1' })).toEqual({ q: 'hello', workspace: 'ws-1' })
+    expect(routeOptions.validateSearch({ workspace: '' }).workspace).toBeUndefined()
+    expect(routeOptions.validateSearch({ workspace: 7 }).workspace).toBeUndefined()
+    expect(routeOptions.validateSearch({ workspace: ['ws-1'] }).workspace).toBeUndefined()
+    expect(routeOptions.validateSearch({}).workspace).toBeUndefined()
+  })
+
+  it('cuts workspace to 128 characters, as q is cut, and keeps one of exactly that length whole', () => {
+    expect(routeOptions.validateSearch({ workspace: 'w'.repeat(200) }).workspace).toBe('w'.repeat(128))
+    expect(routeOptions.validateSearch({ workspace: 'w'.repeat(128) }).workspace).toBe('w'.repeat(128))
+    expect(routeOptions.validateSearch({ workspace: 'w'.repeat(127) }).workspace).toBe('w'.repeat(127))
+  })
+
+  it('returns an explicit undefined for a dropped key (the router merges the raw search under what it returns)', () => {
+    expect(routeOptions.validateSearch({ q: 3, workspace: '' })).toStrictEqual({ q: undefined, workspace: undefined })
+    expect(routeOptions.validateSearch({ other: 'x' })).toStrictEqual({ q: undefined, workspace: undefined })
+  })
+})
+
+describe('/ask?workspace= preselects the scope and never asks', () => {
+  const scope = () => screen.getByTestId('ask-scope')
+
+  it('selects the workspace in the scope selector without calling the API', async () => {
+    await renderAt('/ask?workspace=ws-1')
+    await waitFor(() => expect(scope()).toHaveTextContent('Contracts'))
+    // Give any (wrong) auto-submit the chance to happen.
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(streamQA).not.toHaveBeenCalled()
+    expect(screen.getByTestId('ask-input')).toHaveValue('')
+  })
+
+  it('clears workspace from the URL after the preselect and keeps the scope', async () => {
+    const router = await renderAt('/ask?workspace=ws-1')
+    await waitFor(() => expect(router.state.location.search).toEqual({}))
+    expect(router.state.location.href).toBe('/ask')
+    expect(scope()).toHaveTextContent('Contracts')
+    expect(streamQA).not.toHaveBeenCalled()
+  })
+
+  it('asks in that workspace when the user presses Send', async () => {
+    await renderAt('/ask?workspace=ws-2')
+    await waitFor(() => expect(scope()).toHaveTextContent('Invoices'))
+    await userEvent.type(screen.getByTestId('ask-input'), 'what is due?')
+    await userEvent.click(screen.getByTestId('ask-send'))
+    await waitFor(() => expect(streamQA).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(streamQA).mock.calls[0][0]).toMatchObject({
+      question: 'what is due?', scope: 'workspace', workspaceId: 'ws-2',
+    })
+  })
+
+  it('drops an id that is not in the list silently: All workspaces, URL clean, nothing asked', async () => {
+    const router = await renderAt('/ask?workspace=nope')
+    await waitFor(() => expect(router.state.location.search).toEqual({}))
+    expect(router.state.location.href).toBe('/ask')
+    expect(scope()).toHaveTextContent('All workspaces')
+    expect(streamQA).not.toHaveBeenCalled()
+  })
+
+  it('waits for the list: the URL keeps workspace until the workspaces have loaded, then selects it', async () => {
+    let resolve: (w: typeof WORKSPACES) => void = () => {}
+    vi.mocked(getWorkspaces).mockImplementationOnce(() => new Promise((r) => { resolve = r }))
+    const router = await renderAt('/ask?workspace=ws-1')
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(router.state.location.search).toEqual({ q: undefined, workspace: 'ws-1' })
+    expect(scope()).toHaveTextContent('All workspaces')
+    await act(async () => { resolve(WORKSPACES) })
+    await waitFor(() => expect(scope()).toHaveTextContent('Contracts'))
+    await waitFor(() => expect(router.state.location.search).toEqual({}))
+  })
+
+  it('drops an over-long id like an unknown one: it is cut, matches nothing, and the URL is clean', async () => {
+    const router = await renderAt(`/ask?workspace=${'w'.repeat(300)}`)
+    await waitFor(() => expect(router.state.location.search).toEqual({}))
+    expect(scope()).toHaveTextContent('All workspaces')
+    expect(streamQA).not.toHaveBeenCalled()
+  })
+
+  it('treats a list that failed to load like an unknown id: All workspaces, URL clean', async () => {
+    vi.mocked(getWorkspaces).mockRejectedValue(new Error('boom'))
+    const router = await renderAt('/ask?workspace=ws-1')
+    await waitFor(() => expect(router.state.location.search).toEqual({}))
+    expect(scope()).toHaveTextContent('All workspaces')
+    expect(streamQA).not.toHaveBeenCalled()
+  })
+
+  it('uses q and workspace together: the composer is prefilled, the scope is set, both leave the URL, nothing is asked', async () => {
+    const router = await renderAt('/ask?q=hello&workspace=ws-1')
+    await waitFor(() => expect(scope()).toHaveTextContent('Contracts'))
+    await waitFor(() => expect(router.state.location.search).toEqual({}))
+    expect(screen.getByTestId('ask-input')).toHaveValue('hello')
+    expect(streamQA).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByTestId('ask-send'))
+    await waitFor(() => expect(streamQA).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(streamQA).mock.calls[0][0]).toMatchObject({ question: 'hello', scope: 'workspace', workspaceId: 'ws-1' })
+  })
+
+  it('does not select again once used: a scope the user changed afterwards stays, whatever re-renders', async () => {
+    const router = await renderAt('/ask?workspace=ws-1')
+    await waitFor(() => expect(router.state.location.search).toEqual({}))
+    await userEvent.click(scope())
+    await userEvent.click(await screen.findByRole('option', { name: 'Invoices' }))
+    await waitFor(() => expect(scope()).toHaveTextContent('Invoices'))
+    await act(async () => { router.rerenderTree() })
+    expect(scope()).toHaveTextContent('Invoices')
+  })
+
+  it('selects once per distinct value: the same workspace asked for again later is selected again', async () => {
+    const router = await renderAt('/ask?workspace=ws-1')
+    await waitFor(() => expect(router.state.location.search).toEqual({}))
+    await userEvent.click(scope())
+    await userEvent.click(await screen.findByRole('option', { name: 'All workspaces' }))
+    await waitFor(() => expect(scope()).toHaveTextContent('All workspaces'))
+    await act(async () => { void router.navigate({ to: '/ask', search: { workspace: 'ws-1' } }) })
+    await waitFor(() => expect(scope()).toHaveTextContent('Contracts'))
+    await waitFor(() => expect(router.state.location.search).toEqual({}))
+    // A different one arriving next selects that one.
+    await act(async () => { void router.navigate({ to: '/ask', search: { workspace: 'ws-2' } }) })
+    await waitFor(() => expect(scope()).toHaveTextContent('Invoices'))
+  })
+
+  describe('while a conversation is open', () => {
+    const CONV = { id: 'c1', title: 'Old question', scope: 'workspace', workspace_id: 'ws-1', created_at: '', updated_at: '' }
+
+    async function openConversation() {
+      vi.mocked(getAskHistory).mockResolvedValue({ conversations: [CONV], messages: [] } as never)
+      const router = await renderAt('/ask')
+      await userEvent.click(await screen.findByTestId('ask-conv-c1'))
+      // The selector is locked to the conversation's own scope.
+      await waitFor(() => expect(scope()).toHaveTextContent('Contracts'))
+      expect(scope()).toBeDisabled()
+      return router
+    }
+
+    it('leaves the selection alone, and the URL is still cleaned', async () => {
+      const router = await openConversation()
+      await act(async () => { void router.navigate({ to: '/ask', search: { workspace: 'ws-2' } }) })
+      await waitFor(() => expect(router.state.location.search).toEqual({}))
+      expect(scope()).toHaveTextContent('Contracts')
+      expect(streamQA).not.toHaveBeenCalled()
+    })
+
+    it('does not leave the workspace behind for the next new chat either: it was used up', async () => {
+      const router = await openConversation()
+      await act(async () => { void router.navigate({ to: '/ask', search: { workspace: 'ws-2' } }) })
+      await waitFor(() => expect(router.state.location.search).toEqual({}))
+      await userEvent.click(screen.getByTestId('ask-new-chat'))
+      await waitFor(() => expect(scope()).toHaveTextContent('All workspaces'))
+      expect(scope()).not.toBeDisabled()
+    })
+  })
+
+  it('clears a q-only URL at once, while the workspace list is still pending', async () => {
+    // Only a `workspace` in the URL waits for the list; q has nothing to wait for.
+    vi.mocked(getWorkspaces).mockImplementation(() => new Promise(() => {}))
+    const router = await renderAt('/ask?q=hello')
+    await waitFor(() => expect(router.state.location.search).toEqual({}))
+    expect(screen.getByTestId('ask-input')).toHaveValue('hello')
+    expect(getWorkspaces).toHaveBeenCalled()
+    expect(streamQA).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an empty workspace', '/ask?workspace='],
+    ['no workspace', '/ask'],
+  ])('selects nothing for %s', async (_name, path) => {
+    const router = await renderAt(path)
+    await screen.findByTestId('ask-thread')
+    expect(scope()).toHaveTextContent('All workspaces')
+    expect(streamQA).not.toHaveBeenCalled()
+    expect(router.state.location.pathname).toBe('/ask')
+  })
+
+  it('under StrictMode selects the workspace once and asks nothing', async () => {
+    const router = await renderAt('/ask?workspace=ws-1', { strict: true })
+    await waitFor(() => expect(scope()).toHaveTextContent('Contracts'))
+    await waitFor(() => expect(router.state.location.search).toEqual({}))
+    expect(streamQA).not.toHaveBeenCalled()
   })
 })
 

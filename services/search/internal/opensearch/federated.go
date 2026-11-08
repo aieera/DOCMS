@@ -28,7 +28,7 @@ func BuildFederatedSearchQuery(req *model.SearchRequest) map[string]any {
 	if req.Query != "" {
 		// Mirror the per-tenant field list so federated and per-tenant
 		// callers see consistent recall. See query.go for rationale.
-		musts = append(musts, map[string]any{
+		musts = append(musts, orTitleParts(req.Query, map[string]any{
 			"multi_match": map[string]any{
 				"query": req.Query,
 				"fields": []string{
@@ -48,7 +48,7 @@ func BuildFederatedSearchQuery(req *model.SearchRequest) map[string]any {
 				"fuzziness": "AUTO",
 				"lenient":   true,
 			},
-		})
+		}))
 	}
 	if len(musts) == 0 {
 		musts = []any{map[string]any{"match_all": map[string]any{}}}

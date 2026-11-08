@@ -26,7 +26,8 @@
 #     host's TLS reverse proxy:
 #         https://<domain>/api, /yjs, /ws  -> 127.0.0.1:8080 (gateway)
 #         https://<domain>/               -> 127.0.0.1:3000 (web)
-#         https://<s3 host>               -> 127.0.0.1:9000 (MinIO; = SEDOC_S3_PUBLIC_BASE)
+#         https://<s3 host>               -> 127.0.0.1:9000 (MinIO, Host kept;
+#                                            SEDOC_S3_PUBLIC_BASE=https://<s3 host>)
 #         https://<office host>           -> 127.0.0.1:8195 (OnlyOffice)
 #     Set SEDOC_GATEWAY_BIND=127.0.0.1 too when the proxy is on this host.
 #   * dev-only helpers (slapd, jaeger, temporal-ui, autoheal) are behind

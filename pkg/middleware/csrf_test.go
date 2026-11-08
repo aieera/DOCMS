@@ -93,6 +93,28 @@ func TestCSRF_APIKeyBearerBypasses(t *testing.T) {
 	}
 }
 
+// The prefix is a claim, not a credential: a browser that holds the session
+// cookie stays checked whatever Authorization value comes with it.
+func TestCSRF_APIKeyBearerWithSessionCookieIsChecked(t *testing.T) {
+	w := runCSRF(t, "POST", func(r *http.Request) {
+		r.Header.Set("Authorization", "Bearer vdms_testkey")
+		r.AddCookie(&http.Cookie{Name: "dms_session", Value: "live"})
+	})
+	if w.Code != http.StatusForbidden {
+		t.Errorf("an API-key value must not excuse a session cookie; got %d", w.Code)
+	}
+}
+
+func TestCSRF_APIKeyBearerWithAnUnrelatedCookiePasses(t *testing.T) {
+	w := runCSRF(t, "POST", func(r *http.Request) {
+		r.Header.Set("Authorization", "Bearer vdms_testkey")
+		r.AddCookie(&http.Cookie{Name: "lb_affinity", Value: "node-1"})
+	})
+	if w.Code != http.StatusOK {
+		t.Errorf("an API-key client with no session cookie must pass; got %d", w.Code)
+	}
+}
+
 func TestCSRF_CookielessSessionBearerBypasses(t *testing.T) {
 	// ADR 0117 (mobile) — a Bearer-session caller with NO session
 	// cookie is exempt: there is no ambient credential a cross-site

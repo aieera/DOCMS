@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, Link } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppMutation } from '@/hooks/useAppMutation'
+import { useOpenNotification } from '@/hooks/useOpenNotification'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
 import { readErrorMessage } from '@/api/client'
@@ -29,8 +30,9 @@ import { Button } from '@/components/ui/shadcn/button'
 import { Spinner } from '@/components/ui/Spinner'
 import { getNotifications, markAllRead, markAsRead } from '@/api/notifications'
 import { createSnooze } from '@/api/notification-prefs'
-import { formatRelativeTime, notificationTypeLabel, formatDateTime } from '@/lib/formatters'
+import { formatNumber, formatRelativeTime, notificationTypeLabel, formatDateTime } from '@/lib/formatters'
 import { cn } from '@/lib/cn'
+import { notificationText } from '@/lib/notificationText'
 
 // Map the event-type taxonomy (dms.{domain}.{action}) onto an icon +
 // colour so the list scans by kind at a glance. Prefix match keeps new
@@ -57,15 +59,20 @@ function typeVisual(type: string): { Icon: LucideIcon; fg: string } {
 // Each category self-hides when it has no notifications, so the rail only
 // ever shows kinds the user actually has.
 const CATEGORIES = [
-  { key: 'task', label: 'Tasks', Icon: CheckSquare, match: (t) => t.startsWith('task.') },
-  { key: 'document', label: 'Documents', Icon: FileText, match: (t) => t.startsWith('document.') },
-  { key: 'comment', label: 'Comments', Icon: MessageSquare, match: (t) => t.startsWith('comment.') },
-  { key: 'workflow', label: 'Workflow', Icon: Workflow, match: (t) => t.startsWith('workflow.') },
-  { key: 'signature', label: 'Signatures', Icon: PenLine, match: (t) => t.startsWith('signature.') },
-  { key: 'security', label: 'Security', Icon: ShieldAlert, match: (t) => t.startsWith('security.') || t.startsWith('auth.') },
+  { key: 'task', label: 'notifications_page.cat.task', Icon: CheckSquare, match: (t) => t.startsWith('task.') },
+  { key: 'document', label: 'notifications_page.cat.document', Icon: FileText, match: (t) => t.startsWith('document.') },
+  { key: 'comment', label: 'notifications_page.cat.comment', Icon: MessageSquare, match: (t) => t.startsWith('comment.') },
+  { key: 'workflow', label: 'notifications_page.cat.workflow', Icon: Workflow, match: (t) => t.startsWith('workflow.') },
+  { key: 'signature', label: 'notifications_page.cat.signature', Icon: PenLine, match: (t) => t.startsWith('signature.') },
+  { key: 'security', label: 'notifications_page.cat.security', Icon: ShieldAlert, match: (t) => t.startsWith('security.') || t.startsWith('auth.') },
 ] as const satisfies readonly { key: string; label: string; Icon: LucideIcon; match: (t: string) => boolean }[]
 
-const GROUP_ORDER = ['Today', 'Yesterday', 'This week', 'Earlier'] as const
+const GROUP_ORDER = [
+  'notifications_page.group.today',
+  'notifications_page.group.yesterday',
+  'notifications_page.group.this_week',
+  'notifications_page.group.earlier',
+] as const
 type GroupLabel = (typeof GROUP_ORDER)[number]
 
 function dateGroup(iso: string): GroupLabel {
@@ -76,10 +83,10 @@ function dateGroup(iso: string): GroupLabel {
   startOfYesterday.setDate(startOfYesterday.getDate() - 1)
   const startOfWeek = new Date(startOfToday)
   startOfWeek.setDate(startOfWeek.getDate() - 6)
-  if (d >= startOfToday) return 'Today'
-  if (d >= startOfYesterday) return 'Yesterday'
-  if (d >= startOfWeek) return 'This week'
-  return 'Earlier'
+  if (d >= startOfToday) return GROUP_ORDER[0]
+  if (d >= startOfYesterday) return GROUP_ORDER[1]
+  if (d >= startOfWeek) return GROUP_ORDER[2]
+  return GROUP_ORDER[3]
 }
 
 // `all` / `unread` are status views; anything else is a CATEGORIES key.
@@ -88,27 +95,10 @@ type View = 'all' | 'unread' | (typeof CATEGORIES)[number]['key']
 function NotificationsPage() {
   const { t } = useTranslation('common')
   const qc = useQueryClient()
-  const navigate = useNavigate()
   const [view, setView] = useState<View>('all')
   const list = useQuery({ queryKey: ['notifications-inbox'], queryFn: () => getNotifications() })
 
-  // Row activation — the notification carries only its own resource id
-  // (see services/notification/internal/service/notify_send.go and
-  // services/task/internal/service/events.go), never a workspace id, so
-  // a document notification can't route straight to the detail route
-  // (which needs both). /search?q=<id> reaches it in one click without
-  // a new lookup query.
-  const openNotification = (n: Notification) => {
-    if (n.resource_type === 'document' && n.resource_id) {
-      navigate({ to: '/search', search: { q: n.resource_id } })
-      return
-    }
-    if (n.resource_type === 'task' && n.resource_id) {
-      navigate({ to: '/tasks' })
-      return
-    }
-    navigate({ to: '/notifications' })
-  }
+  const openNotification = useOpenNotification()
 
   // Both mutations also invalidate the unread-count query so the
   // bell's red dot in the topbar clears without waiting for the
@@ -126,22 +116,22 @@ function NotificationsPage() {
     mutationFn: markAsRead,
     onSuccess: invalidate,
     onError: (e: unknown) =>
-      toast.error(readErrorMessage(e) ?? "Couldn't mark as read"),
+      toast.error(readErrorMessage(e) ?? t('notifications_menu.error_mark_read')),
   })
   const readAll = useAppMutation({
     mutationFn: markAllRead,
     onSuccess: () => {
-      toast.success('Marked all read')
+      toast.success(t('notifications_menu.marked_all_read'))
       invalidate()
     },
     onError: (e: unknown) =>
-      toast.error(readErrorMessage(e) ?? "Couldn't mark all as read"),
+      toast.error(readErrorMessage(e) ?? t('notifications_menu.error_mark_all')),
   })
   // ADR 0086 — per-notification "snooze this type for 1h" link.
   const snooze = useAppMutation({
     mutationFn: (eventType: string) => createSnooze({ event_type: eventType, duration_minutes: 60 }),
-    onSuccess: () => toast.success('Snoozed for 1 hour'),
-    defaultErrorMessage: 'Could not snooze notification',
+    onSuccess: () => toast.success(t('notifications_page.snoozed')),
+    defaultErrorMessage: t('notifications_page.snooze_failed'),
   })
 
   const items = useMemo(() => list.data?.items ?? [], [list.data])
@@ -193,20 +183,20 @@ function NotificationsPage() {
     // floating in the middle of the screen.
     <div>
       <PageHeader
-        title="Notifications"
+        title={t('notifications_menu.title')}
         description={
           unreadCount > 0
-            ? `${unreadCount} unread of ${items.length}`
+            ? t('notifications_page.unread_summary', { unread: unreadCount, total: items.length })
             : items.length > 0
-              ? "You're all caught up"
+              ? t('notifications_menu.empty')
               : undefined
         }
         actions={
           <div className="flex items-center gap-2">
             <Button size="sm" variant="ghost" asChild>
-              <Link to="/settings/notifications" data-testid="notif-preferences-link">
+              <Link to="/settings" search={{ section: 'notifications' }} data-testid="notif-preferences-link">
                 <Settings className="me-1.5 h-4 w-4" />
-                Preferences
+                {t('notifications_page.preferences')}
               </Link>
             </Button>
             {unreadCount > 0 && (
@@ -217,7 +207,7 @@ function NotificationsPage() {
                 loading={readAll.isPending}
                 data-testid="notif-mark-all-read"
               >
-                <CheckCheck className="me-1 h-4 w-4" /> Mark all read
+                <CheckCheck className="me-1 h-4 w-4" /> {t('notifications_menu.mark_all_read')}
               </Button>
             )}
           </div>
@@ -234,19 +224,19 @@ function NotificationsPage() {
       ) : items.length === 0 ? (
         <EmptyState
           icon={<Bell className="h-12 w-12" />}
-          title="No notifications"
-          description="You're all caught up"
+          title={t('notifications_page.empty_title')}
+          description={t('notifications_menu.empty')}
         />
       ) : (
         <div className="grid gap-6 lg:grid-cols-[210px_minmax(0,1fr)]">
           {/* Filter rail — horizontal scroll on mobile, vertical on lg. */}
           <nav
             className="flex flex-row gap-1 overflow-x-auto pb-1 lg:sticky lg:top-6 lg:flex-col lg:self-start lg:overflow-visible lg:pb-0 [&::-webkit-scrollbar]:hidden"
-            aria-label="Filter notifications"
+            aria-label={t('notifications_page.filter_label')}
           >
             <RailButton
               icon={Inbox}
-              label="All"
+              label={t('notifications_page.all')}
               count={counts.all}
               active={view === 'all'}
               onClick={() => setView('all')}
@@ -254,7 +244,7 @@ function NotificationsPage() {
             />
             <RailButton
               icon={Bell}
-              label="Unread"
+              label={t('notifications_menu.unread')}
               count={counts.unread}
               accent
               active={view === 'unread'}
@@ -264,13 +254,13 @@ function NotificationsPage() {
             {activeCategories.length > 0 && (
               <>
                 <p className="mt-3 hidden px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground lg:block">
-                  Categories
+                  {t('notifications_page.categories')}
                 </p>
                 {activeCategories.map((c) => (
                   <RailButton
                     key={c.key}
                     icon={c.Icon}
-                    label={c.label}
+                    label={t(c.label)}
                     count={counts[c.key]}
                     active={view === c.key}
                     onClick={() => setView(c.key)}
@@ -286,26 +276,22 @@ function NotificationsPage() {
             {groups.length === 0 ? (
               <EmptyState
                 icon={<CheckCheck className="h-12 w-12" />}
-                title={view === 'unread' ? 'No unread notifications' : 'Nothing here'}
-                description={
-                  view === 'unread'
-                    ? 'Everything in your inbox has been read.'
-                    : 'No notifications in this category.'
-                }
+                title={t(view === 'unread' ? 'notifications_page.empty_unread_title' : 'notifications_page.empty_category_title')}
+                description={t(view === 'unread' ? 'notifications_page.empty_unread_desc' : 'notifications_page.empty_category_desc')}
               />
             ) : (
               <div className="space-y-6" data-testid="notif-list">
                 {groups.map(([label, groupItems]) => (
-                  <section key={label} aria-label={label}>
+                  <section key={label} aria-label={t(label)}>
                     <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      {label}
+                      {t(label)}
                     </h2>
                     <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
                       {groupItems.map((n) => (
                         <NotificationRow
                           key={n.id}
                           n={n}
-                          onOpen={() => openNotification(n)}
+                          onOpen={() => void openNotification(n)}
                           onRead={() => readOne.mutate(n.id)}
                           onSnooze={() => snooze.mutate(n.type)}
                           snoozing={snooze.isPending && snooze.variables === n.type}
@@ -368,7 +354,7 @@ function RailButton({
               : 'bg-muted text-muted-foreground',
         )}
       >
-        {count}
+        {formatNumber(count)}
       </span>
     </button>
   )
@@ -390,6 +376,7 @@ function NotificationRow({ n, onOpen, onRead, onSnooze, snoozing }: RowProps) {
   // shows it as a pill, because the pill restated the title on every
   // row ("Document uploaded" above `Document uploaded`).
   const kind = notificationTypeLabel(n.type)
+  const { title, body } = notificationText(n)
   // Digest-produced rows carry a `digest.*` type prefix
   // (notification service's flushDigestsOnce in
   // services/notification/internal/service/decide.go).
@@ -424,7 +411,7 @@ function NotificationRow({ n, onOpen, onRead, onSnooze, snoozing }: RowProps) {
             third cue only striped the list. */}
         <span className="flex w-1.5 shrink-0 justify-center">
           {!n.read && (
-            <span className="h-1.5 w-1.5 rounded-full bg-destructive" aria-label="Unread" />
+            <span className="h-1.5 w-1.5 rounded-full bg-destructive" aria-label={t('notifications_menu.unread')} />
           )}
         </span>
 
@@ -440,9 +427,9 @@ function NotificationRow({ n, onOpen, onRead, onSnooze, snoozing }: RowProps) {
             end. */}
         <span dir="auto" className="min-w-0 flex-1 truncate text-sm">
           <span className={n.read ? 'text-muted-foreground' : 'font-medium text-foreground'}>
-            {n.title}
+            {title}
           </span>
-          {n.body && <span className="text-muted-foreground"> &middot; {n.body}</span>}
+          {body && <span className="text-muted-foreground"> &middot; {body}</span>}
         </span>
 
         {isDigest && (
@@ -483,7 +470,7 @@ function NotificationRow({ n, onOpen, onRead, onSnooze, snoozing }: RowProps) {
             variant="ghost"
             className="h-8 w-8 p-0"
             onClick={onRead}
-            title="Mark as read"
+            title={t('notifications_menu.mark_as_read')}
             data-testid={`notif-read-${n.id}`}
           >
             <CheckCheck className="h-4 w-4" />
@@ -495,8 +482,8 @@ function NotificationRow({ n, onOpen, onRead, onSnooze, snoozing }: RowProps) {
           className="h-8 w-8 p-0"
           onClick={onSnooze}
           loading={snoozing}
-          title={`Mute "${kind}" notifications for 1 hour`}
-          aria-label={`Snooze ${kind} notifications for 1 hour`}
+          title={t('notifications_page.mute_title', { kind })}
+          aria-label={t('notifications_page.snooze_aria', { kind })}
           data-testid={`notif-snooze-${n.id}`}
         >
           <BellOff className="h-4 w-4" />

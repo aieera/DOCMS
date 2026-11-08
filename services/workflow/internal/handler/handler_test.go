@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/aieera/sedoc/pkg/auth"
+	"github.com/aieera/sedoc/services/workflow/internal/model"
 	"github.com/aieera/sedoc/services/workflow/internal/service"
 )
 
@@ -63,6 +67,77 @@ func TestCreateDefinition_HeaderAndBodyValidation(t *testing.T) {
 				t.Errorf("want %d, got %d (body: %s)", tc.want, w.Code, w.Body.String())
 			}
 		})
+	}
+}
+
+// The seam of QA finding 1: the body the template editor really sends (pinned
+// from the web side by editorPayload.test.tsx) goes through the same decoder
+// the handler uses, and every step comes out with its approver. The editor
+// used to send `assignee: {type, value}`, which this decoder drops without a
+// word, so every saved step had nobody to ask.
+func TestEditorPayload_KeepsTheApproverThroughTheDecoder(t *testing.T) {
+	raw, err := os.ReadFile("../../../../docs/api/workflow-examples/editor-save-payload.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body createDefBody
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("the backend cannot decode what the editor sends: %v", err)
+	}
+	want := map[string]string{
+		"step-legal": "486d4442-32cc-4820-b1b4-a9c04f87abd2",
+		"step-sign":  "0193f0f6-7a11-7c3e-8a55-3f7f1a2b4c5d",
+	}
+	if len(body.Steps) != len(want) {
+		t.Fatalf("got %d steps, want %d", len(body.Steps), len(want))
+	}
+	for _, s := range body.Steps {
+		if s.AssigneeID != want[s.ID] {
+			t.Errorf("step %s: assignee_id = %q, want %q", s.ID, s.AssigneeID, want[s.ID])
+		}
+	}
+	if err := model.ValidateSteps(body.Steps); err != nil {
+		t.Errorf("the editor's payload must pass the server's validation: %v", err)
+	}
+}
+
+func postDefinition(t *testing.T, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	h := New(service.New(service.Config{}), zerolog.Nop())
+	mux := http.NewServeMux()
+	h.Register(mux)
+	tenant, user := uuid.New(), uuid.New()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/workflows/definitions", bytes.NewBufferString(body))
+	ctx := auth.WithUser(req.Context(), auth.UserInfo{ID: user, TenantID: tenant, Role: "member"})
+	req = req.WithContext(auth.SetTenantID(ctx, tenant))
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	return w
+}
+
+func TestCreateDefinition_RefusesAStepWithNoApprover(t *testing.T) {
+	// What an out-of-date client (or the ADR's `assignee` object) sends: the
+	// decoder drops the field, so the step has no approver and is refused
+	// here rather than stored.
+	w := postDefinition(t, `{"name":"x","steps":[{"id":"s1","type":"approval","name":"Legal",`+
+		`"assignee":{"type":"user","value":"486d4442-32cc-4820-b1b4-a9c04f87abd2"}}]}`)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("want 422, got %d (body: %s)", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `step \"Legal\" has no approver`) {
+		t.Errorf("the refusal must name the step: %s", w.Body.String())
+	}
+}
+
+func TestCreateDefinition_SaysWhatIsWrongWithUndecodableSteps(t *testing.T) {
+	// on_true holds step ids in the editor and nested steps in the engine, so
+	// this body does not decode. It used to answer "name required".
+	w := postDefinition(t, `{"name":"x","steps":[{"id":"c","type":"conditional","condition_rego":"true","on_true":["s2"]}]}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("want 400, got %d", w.Code)
+	}
+	if strings.Contains(w.Body.String(), "name required") {
+		t.Errorf("a template with a name must not be told it needs one: %s", w.Body.String())
 	}
 }
 

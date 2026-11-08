@@ -2,6 +2,7 @@
 package workflows
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -13,9 +14,33 @@ import (
 
 const StepCompletedSignal = "step_completed"
 
+// Change ids for the commands a pre-change history never recorded. One id per
+// site: the SDK caches an id's version for the whole run, so a site replaying
+// at DefaultVersion would pin every later site sharing its id to the old path.
+const (
+	// runEndChangeID versions the commands that close a run.
+	runEndChangeID = "run-end"
+	// noTaskChangeID versions ending a run whose approver got no task.
+	noTaskChangeID = "run-end-no-task"
+	// taskExpiryChangeID versions closing the task an SLA ran out on.
+	taskExpiryChangeID = "task-expiry"
+)
+
+// How an approval run ends. The workflow's return value, and the outcome
+// FinishInstance records on the run.
+const (
+	outcomeApproved  = "approved"
+	outcomeRejected  = "rejected"
+	outcomeRecalled  = "recalled"
+	outcomeCancelled = "cancelled"
+	outcomeFailed    = "failed"
+)
+
 // ApprovalWorkflow executes sequential approval steps. Each step waits for
 // a signal or timeout. On reject the document reverts to draft. On full
-// approval the document transitions to active.
+// approval the document transitions to active. However the run ends, the
+// document leaves In review and workflow_instances records the end
+// (endApproval). A run that ends without that is RunReconciler's to close.
 func ApprovalWorkflow(ctx workflow.Context, input model.ApprovalInput) (string, error) {
 	logger := workflow.GetLogger(ctx)
 	logger.Info("approval workflow started", "document", input.DocumentID, "steps", len(input.Steps))
@@ -26,54 +51,119 @@ func ApprovalWorkflow(ctx workflow.Context, input model.ApprovalInput) (string, 
 	}
 	ctx = workflow.WithActivityOptions(ctx, ao)
 
+	outcome, err := runApprovalSteps(ctx, input)
+	return endApproval(ctx, input, outcome, err)
+}
+
+// runApprovalSteps walks the steps until one of them ends the run.
+func runApprovalSteps(ctx workflow.Context, input model.ApprovalInput) (string, error) {
 	for i, step := range input.Steps {
 		// ADR 0064 — both `condition` (legacy) and `conditional` (new
 		// schema type) take the conditional branch. ConditionRego (new)
 		// uses OPA Rego; legacy Condition uses expr-lang.
 		if step.Type == "condition" || step.Type == "conditional" {
 			condResult, err := evaluateCondition(ctx, input, step)
+			if temporal.IsCanceledError(err) {
+				return outcomeCancelled, nil
+			}
 			if err != nil {
-				return "error", err
+				return outcomeFailed, err
 			}
 			branch := step.OnFalse
 			if condResult {
 				branch = step.OnTrue
 			}
 			for _, s := range branch {
-				outcome := executeStep(ctx, input, i, s)
-				if outcome == "rejected" {
-					return "rejected", nil
-				}
-				if outcome == "recalled" {
-					applyDocumentLifecycle(ctx, input.TenantID, input.InstanceID, input.DocumentID, "draft")
-					return "recalled", nil
+				if outcome, err := executeStep(ctx, input, i, s); outcome != outcomeApproved {
+					return outcome, err
 				}
 			}
 			continue
 		}
 
-		outcome := executeStep(ctx, input, i, step)
-		if outcome == "rejected" {
-			applyDocumentLifecycle(ctx, input.TenantID, input.InstanceID, input.DocumentID, "draft")
-			return "rejected", nil
+		if outcome, err := executeStep(ctx, input, i, step); outcome != outcomeApproved {
+			return outcome, err
 		}
-		if outcome == "recalled" {
-			applyDocumentLifecycle(ctx, input.TenantID, input.InstanceID, input.DocumentID, "draft")
-			_ = workflow.ExecuteActivity(ctx, "PublishEvent", input.TenantID, "dms.workflow.recalled.v1", map[string]string{
-				"instance_id": input.InstanceID, "document_id": input.DocumentID,
-			}).Get(ctx, nil)
-			return "recalled", nil
+	}
+	return outcomeApproved, nil
+}
+
+// endApproval applies the run's outcome to the document, then closes the
+// run's record. It works on a disconnected context: a cancel, already in or
+// landing during this, refuses every activity on the run's own, and the
+// document still has to leave In review.
+//
+// A document that cannot be moved fails the run, whatever was decided: the
+// record must not read as a success with the document stuck In review.
+//
+// Everything a pre-change run never did is gated on runEndChangeID, so a
+// history recorded before it replays with the commands it recorded.
+// GetVersion cannot make an OLD worker replay a NEW history; a rolling deploy
+// still has to drain old workflow workers (see applyDocumentLifecycle).
+func endApproval(ctx workflow.Context, input model.ApprovalInput, outcome string, runErr error) (string, error) {
+	ctx, _ = workflow.NewDisconnectedContext(ctx)
+	closesRun := workflow.GetVersion(ctx, runEndChangeID, workflow.DefaultVersion, 1) != workflow.DefaultVersion
+
+	publish := func(subject string, data map[string]string) {
+		data["instance_id"], data["document_id"] = input.InstanceID, input.DocumentID
+		_ = workflow.ExecuteActivity(ctx, "PublishEvent", input.TenantID, subject, data).Get(ctx, nil)
+	}
+	var lifecycleErr error
+	switch outcome {
+	case outcomeApproved:
+		lifecycleErr = applyDocumentLifecycle(ctx, input.TenantID, input.InstanceID, input.DocumentID, "active")
+		publish("dms.workflow.completed.v1", map[string]string{"outcome": outcomeApproved})
+	case outcomeRejected:
+		lifecycleErr = applyDocumentLifecycle(ctx, input.TenantID, input.InstanceID, input.DocumentID, "draft")
+		if closesRun {
+			publish("dms.workflow.completed.v1", map[string]string{"outcome": outcomeRejected})
+		}
+	case outcomeRecalled:
+		lifecycleErr = applyDocumentLifecycle(ctx, input.TenantID, input.InstanceID, input.DocumentID, "draft")
+		publish("dms.workflow.recalled.v1", map[string]string{})
+	default: // cancelled, failed
+		if closesRun {
+			lifecycleErr = applyDocumentLifecycle(ctx, input.TenantID, input.InstanceID, input.DocumentID, "draft")
 		}
 	}
 
-	applyDocumentLifecycle(ctx, input.TenantID, input.InstanceID, input.DocumentID, "active")
-	_ = workflow.ExecuteActivity(ctx, "PublishEvent", input.TenantID, "dms.workflow.completed.v1", map[string]string{
-		"instance_id": input.InstanceID, "document_id": input.DocumentID, "outcome": "approved",
-	}).Get(ctx, nil)
-	return "approved", nil
+	if lifecycleErr != nil {
+		outcome, runErr = outcomeFailed, errors.Join(runErr, lifecycleErr)
+	}
+	if closesRun {
+		detail := ""
+		if runErr != nil {
+			detail = runErr.Error()
+		}
+		finishInstance(ctx, input, outcome, detail)
+	}
+	switch outcome {
+	case outcomeCancelled:
+		return outcome, temporal.NewCanceledError()
+	case outcomeFailed:
+		return outcome, runErr
+	}
+	return outcome, nil
 }
 
-func executeStep(ctx workflow.Context, input model.ApprovalInput, idx int, step model.Step) string {
+// finishInstance writes the run's end to workflow_instances, the row every
+// reader goes by. It outlasts a database blip: a lost write leaves the run
+// reading In progress for good.
+func finishInstance(ctx workflow.Context, input model.ApprovalInput, outcome, detail string) {
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 30 * time.Second,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval: time.Second, BackoffCoefficient: 2,
+			MaximumInterval: 30 * time.Second, MaximumAttempts: 10,
+		},
+	})
+	if err := workflow.ExecuteActivity(ctx, "FinishInstance", input.TenantID, input.InstanceID, outcome, detail).Get(ctx, nil); err != nil {
+		workflow.GetLogger(ctx).Error("could not record the end of the run",
+			"instance", input.InstanceID, "outcome", outcome, "error", err)
+	}
+}
+
+func executeStep(ctx workflow.Context, input model.ApprovalInput, idx int, step model.Step) (string, error) {
 	logger := workflow.GetLogger(ctx)
 
 	// ADR 0064 — resolve tenant-wide forwarding before creating the
@@ -93,7 +183,16 @@ func executeStep(ctx workflow.Context, input model.ApprovalInput, idx int, step 
 		}
 	}
 
-	_ = workflow.ExecuteActivity(ctx, "CreateTask", input.TenantID, input.InstanceID, input.DocumentID, step.Name, effective).Get(ctx, nil)
+	// With no task nobody can act, and waiting would only hold the document
+	// In review until the SLA. A pre-change history carries on as it did.
+	if err := workflow.ExecuteActivity(ctx, "CreateTask", input.TenantID, input.InstanceID, input.DocumentID, step.Name, effective).Get(ctx, nil); err != nil {
+		if temporal.IsCanceledError(err) {
+			return outcomeCancelled, nil
+		}
+		if workflow.GetVersion(ctx, noTaskChangeID, workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+			return outcomeFailed, fmt.Errorf("step %q: no task could be created for its approver: %w", stepLabel(step), err)
+		}
+	}
 	_ = workflow.ExecuteActivity(ctx, "NotifyAssignee", input.TenantID, effective, input.DocumentID, step.Name).Get(ctx, nil)
 
 	// SLAHours is the ADR 0064 field; TimeoutHours is the legacy one.
@@ -122,15 +221,28 @@ func executeStep(ctx workflow.Context, input model.ApprovalInput, idx int, step 
 	var signal model.StepSignal
 	for {
 		var got model.StepSignal
-		timedOut := false
+		timedOut, cancelled := false, false
 		sel := workflow.NewSelector(ctx)
 		sel.AddReceive(signalCh, func(ch workflow.ReceiveChannel, _ bool) {
 			ch.Receive(ctx, &got)
 		})
 		sel.AddFuture(timerFuture, func(f workflow.Future) {
+			// The run being cancelled cancels this timer too. That is not
+			// the SLA running out.
+			if temporal.IsCanceledError(f.Get(ctx, nil)) {
+				cancelled = true
+				return
+			}
 			timedOut = true
 		})
 		sel.Select(ctx)
+
+		if cancelled {
+			dctx, _ := workflow.NewDisconnectedContext(ctx)
+			_ = workflow.ExecuteActivity(dctx, "CompleteTask", input.TenantID, input.InstanceID, idx, outcomeCancelled, "workflow cancelled").Get(dctx, nil)
+			emitTransition(dctx, input, step, "cancel", "", "", "", idx, idx)
+			return outcomeCancelled, nil
+		}
 
 		if timedOut {
 			logger.Info("step timeout", "step", step.Name)
@@ -170,26 +282,21 @@ func executeStep(ctx workflow.Context, input model.ApprovalInput, idx int, step 
 	}
 	timerCancel()
 
-	stepID := step.ID
-	if stepID == "" {
-		stepID = step.Name
-	}
-
 	switch signal.Outcome {
 	case "approve":
 		_ = workflow.ExecuteActivity(ctx, "CompleteTask", input.TenantID, input.InstanceID, idx, "approved", signal.Notes).Get(ctx, nil)
-		emitTransition(ctx, input, stepID, "approve", signal.ActorID, delegatorOnAssign, delegationKindOnAssign, idx, idx+1)
-		return "approved"
+		emitTransition(ctx, input, step, "approve", signal.ActorID, delegatorOnAssign, delegationKindOnAssign, idx, idx+1)
+		return outcomeApproved, nil
 	case "reject":
 		_ = workflow.ExecuteActivity(ctx, "CompleteTask", input.TenantID, input.InstanceID, idx, "rejected", signal.Notes).Get(ctx, nil)
-		emitTransition(ctx, input, stepID, "reject", signal.ActorID, delegatorOnAssign, delegationKindOnAssign, idx, idx)
-		return "rejected"
+		emitTransition(ctx, input, step, "reject", signal.ActorID, delegatorOnAssign, delegationKindOnAssign, idx, idx)
+		return outcomeRejected, nil
 	case "delegate":
 		_ = workflow.ExecuteActivity(ctx, "DelegateTask", input.TenantID, input.InstanceID, idx, signal.DelegateTo).Get(ctx, nil)
 		// Per-instance delegation. Audit row carries actor (the
 		// delegator who clicked) and delegate (the target). Both
 		// identities are visible in the audit trail per ADR 0064.
-		emitTransition(ctx, input, stepID, "delegate", signal.ActorID, signal.DelegateTo, "per_instance", idx, idx)
+		emitTransition(ctx, input, step, "delegate", signal.ActorID, signal.DelegateTo, "per_instance", idx, idx)
 		return executeStep(ctx, input, idx, model.Step{
 			ID: step.ID, Name: step.Name, Type: "approval",
 			AssigneeID: signal.DelegateTo,
@@ -202,12 +309,22 @@ func executeStep(ctx workflow.Context, input model.ApprovalInput, idx int, step 
 		// Falls back to the legacy escalate_to_id / Escalation.FixedTo
 		// when manager_id isn't populated.
 		nextAssignee := resolveEscalationTarget(ctx, input.TenantID, effective, step)
+		// The task the SLA ran out on closes here. Left pending it would stay
+		// in My tasks, and CompleteTask, which takes the oldest pending task,
+		// would give it the next approver's decision.
+		if workflow.GetVersion(ctx, taskExpiryChangeID, workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+			closedAs := "escalated"
+			if nextAssignee == "" {
+				closedAs = "expired"
+			}
+			_ = workflow.ExecuteActivity(ctx, "CompleteTask", input.TenantID, input.InstanceID, idx, closedAs, "SLA expired").Get(ctx, nil)
+		}
 		if nextAssignee == "" {
-			emitTransition(ctx, input, stepID, "expire", "", delegatorOnAssign, delegationKindOnAssign, idx, idx)
-			return "rejected" // no escalation target → reject by ADR 0064 default
+			emitTransition(ctx, input, step, "expire", "", delegatorOnAssign, delegationKindOnAssign, idx, idx)
+			return outcomeRejected, nil // no escalation target → reject by ADR 0064 default
 		}
 		_ = workflow.ExecuteActivity(ctx, "NotifyAssignee", input.TenantID, nextAssignee, input.DocumentID, fmt.Sprintf("Escalated: %s", step.Name)).Get(ctx, nil)
-		emitTransition(ctx, input, stepID, "escalate", "", nextAssignee, "", idx, idx)
+		emitTransition(ctx, input, step, "escalate", "", nextAssignee, "", idx, idx)
 		return executeStep(ctx, input, idx, model.Step{
 			ID: step.ID, Name: step.Name + " (escalated)", Type: "approval",
 			AssigneeID: nextAssignee,
@@ -219,11 +336,19 @@ func executeStep(ctx workflow.Context, input model.ApprovalInput, idx int, step 
 		// The service-side gate (Service.RecallInstance) ensures we
 		// only see this signal when no prior step has settled.
 		_ = workflow.ExecuteActivity(ctx, "CompleteTask", input.TenantID, input.InstanceID, idx, "cancelled", "recalled by initiator").Get(ctx, nil)
-		emitTransition(ctx, input, stepID, "recall", signal.ActorID, "", "", idx, idx)
-		return "recalled"
+		emitTransition(ctx, input, step, "recall", signal.ActorID, "", "", idx, idx)
+		return outcomeRecalled, nil
 	default:
-		return "approved"
+		return outcomeApproved, nil
 	}
+}
+
+// stepLabel is what a person calls a step: its name, else its id.
+func stepLabel(step model.Step) string {
+	if step.Name != "" {
+		return step.Name
+	}
+	return step.ID
 }
 
 // activitiesAssigneeResolution mirrors activities.AssigneeResolution.
@@ -237,10 +362,16 @@ type activitiesAssigneeResolution struct {
 
 // emitTransition is a small wrapper around the EmitStepTransition
 // activity that builds the dual-id audit payload.
-func emitTransition(ctx workflow.Context, input model.ApprovalInput, stepID, outcome, actor, delegator, kind string, fromStep, toStep int) {
+func emitTransition(ctx workflow.Context, input model.ApprovalInput, step model.Step, outcome, actor, delegator, kind string, fromStep, toStep int) {
+	stepID := step.ID
+	if stepID == "" {
+		stepID = step.Name
+	}
 	_ = workflow.ExecuteActivity(ctx, "EmitStepTransition", input.TenantID, struct {
 		InstanceID     string `json:"instance_id"`
+		DocumentID     string `json:"document_id,omitempty"`
 		StepID         string `json:"step_id"`
+		StepName       string `json:"step_name,omitempty"`
 		Outcome        string `json:"outcome"`
 		ActorID        string `json:"actor_id"`
 		DelegatorID    string `json:"delegator_id,omitempty"`
@@ -249,7 +380,8 @@ func emitTransition(ctx workflow.Context, input model.ApprovalInput, stepID, out
 		ToStep         int    `json:"to_step"`
 		At             string `json:"at"`
 	}{
-		InstanceID: input.InstanceID, StepID: stepID, Outcome: outcome,
+		InstanceID: input.InstanceID, DocumentID: input.DocumentID,
+		StepID: stepID, StepName: stepLabel(step), Outcome: outcome,
 		ActorID: actor, DelegatorID: delegator, DelegationKind: kind,
 		FromStep: fromStep, ToStep: toStep,
 	}).Get(ctx, nil)

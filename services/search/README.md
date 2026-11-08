@@ -32,6 +32,7 @@ NATS consumers (durable):
 - `dms.document.created.v1` → index new document
 - `dms.document.updated.v1` → reindex
 - `dms.document.deleted.v1` → drop from index
+- `dms.document.moved.v1` → new folder, workspace and readers (a copy arrives as `dms.document.reindexed.v1`)
 - `dms.version.ocr_completed.v1` → partial update `content`
 - `dms.permission.changed.v1` → partial update `readable_by`
 - `dms.version.classified.v1` → partial update `document_class`

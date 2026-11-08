@@ -1,13 +1,49 @@
 package handler
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/aieera/sedoc/pkg/auth"
 )
+
+// The ERP page waits on this proxy, so what it waits for is bounded. A BFF that
+// is down or has nothing listening is the usual failure, and on a dropped SYN
+// http.DefaultTransport's dial holds the request for 30 s. The first byte of a
+// download may take a while (the BFF fetches the file first); the body is
+// streamed and has no limit.
+const (
+	integrationDialTimeout           = 5 * time.Second
+	integrationResponseHeaderTimeout = 30 * time.Second
+)
+
+// newIntegrationTransport is http.DefaultTransport's settings with the bounds
+// above. One per Handler: IntegrationERPProxy builds a ReverseProxy per request,
+// and a transport per request would strand its idle connections.
+func newIntegrationTransport(
+	dial func(ctx context.Context, network, addr string) (net.Conn, error),
+	dialTimeout time.Duration,
+) *http.Transport {
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+			defer cancel()
+			return dial(ctx, network, addr)
+		},
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+		ResponseHeaderTimeout: integrationResponseHeaderTimeout,
+	}
+}
 
 // IntegrationERPProxy is the same-origin bridge between the SeDoc web app and
 // the ERP integration "Files BFF" (the service on :8091 that the standalone
@@ -47,6 +83,7 @@ func (h *Handler) IntegrationERPProxy(w http.ResponseWriter, r *http.Request) {
 	// hop-by-hop (and inbound X-Forwarded-*) headers are removed from the
 	// outbound request first, and only then are ours added.
 	proxy := &httputil.ReverseProxy{
+		Transport: h.integrationTransport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			req := pr.Out
 			req.URL.Scheme = target.Scheme

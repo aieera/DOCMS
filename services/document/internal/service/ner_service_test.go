@@ -143,7 +143,20 @@ func TestIsPIIType(t *testing.T) {
 		{"governing_law", false},
 		{"icd_code", false},
 		{"patient_id", true},
+		{"iban", true},
+		{"trn", true},
+		{"emirates_id", true},
 	} {
 		require.Equal(t, tc.want, isPIIType(tc.t), tc.t)
+	}
+}
+
+// The intelligence detectors emit these; a reviewer has to be able to relabel
+// to them and add them by hand.
+func TestValidateCorrectEntity_AcceptsTheUAETypes(t *testing.T) {
+	for _, entityType := range []string{"iban", "trn", "emirates_id"} {
+		require.NoError(t, validateCorrectEntity(CorrectEntityInput{
+			Action: "add", CorrectedType: entityType, EntityValue: "x", StartOffset: 0, EndOffset: 1,
+		}), entityType)
 	}
 }

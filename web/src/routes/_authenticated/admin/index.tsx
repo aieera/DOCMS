@@ -6,12 +6,15 @@ import { Card } from '@/components/ui/card'
 import { useAuthStore } from '@/store/authStore'
 import { adminPathAllowsComplianceOfficer } from '@/routes/_authenticated'
 import { cn } from '@/lib/cn'
+import { routeLabelKey } from '@/lib/routeMeta'
 import { DirectionalIcon } from '@/components/shared/DirectionalIcon'
 
+// A card's name is its page's name in the route map (lib/routeMeta.ts), the one its crumb, its tab
+// title and its h1 show (QA review X Minor 4: "Devices & Sync" on the card, "Devices & sync" in the
+// crumb). Only the description is the card's own.
 interface Section {
   to: string
   icon: LucideIcon
-  labelKey: string
   descKey: string
 }
 
@@ -45,43 +48,43 @@ const TENANT_GROUP: SectionGroup = {
     {
       labelKey: 'admin.group.people',
       sections: [
-        { to: '/admin/identity', icon: Users, labelKey: 'admin.card.admin_identity.label', descKey: 'admin.card.admin_identity.desc' },
-        { to: '/admin/api-keys', icon: KeyRound, labelKey: 'admin.card.admin_api_keys.label', descKey: 'admin.card.admin_api_keys.desc' },
-        { to: '/admin/share-links', icon: Link2, labelKey: 'admin.card.admin_share_links.label', descKey: 'admin.card.admin_share_links.desc' },
+        { to: '/admin/identity', icon: Users, descKey: 'admin.card.admin_identity.desc' },
+        { to: '/admin/api-keys', icon: KeyRound, descKey: 'admin.card.admin_api_keys.desc' },
+        { to: '/admin/share-links', icon: Link2, descKey: 'admin.card.admin_share_links.desc' },
       ],
     },
     {
       labelKey: 'admin.group.security',
       sections: [
-        { to: '/admin/protection', icon: ShieldCheck, labelKey: 'admin.card.admin_protection.label', descKey: 'admin.card.admin_protection.desc' },
-        { to: '/admin/tenant/encryption', icon: Lock, labelKey: 'admin.card.admin_tenant_encryption.label', descKey: 'admin.card.admin_tenant_encryption.desc' },
-        { to: '/admin/tenant/sync', icon: FolderSync, labelKey: 'admin.card.admin_tenant_sync.label', descKey: 'admin.card.admin_tenant_sync.desc' },
+        { to: '/admin/protection', icon: ShieldCheck, descKey: 'admin.card.admin_protection.desc' },
+        { to: '/admin/tenant/encryption', icon: Lock, descKey: 'admin.card.admin_tenant_encryption.desc' },
+        { to: '/admin/tenant/sync', icon: FolderSync, descKey: 'admin.card.admin_tenant_sync.desc' },
       ],
     },
     {
       labelKey: 'admin.group.compliance',
       sections: [
-        { to: '/admin/records-retention', icon: FolderTree, labelKey: 'admin.card.admin_records_retention.label', descKey: 'admin.card.admin_records_retention.desc' },
-        { to: '/admin/legal', icon: Scale, labelKey: 'admin.card.admin_legal.label', descKey: 'admin.card.admin_legal.desc' },
-        { to: '/admin/privacy', icon: UserCog, labelKey: 'admin.card.admin_privacy.label', descKey: 'admin.card.admin_privacy.desc' },
-        { to: '/admin/audit', icon: ScrollText, labelKey: 'admin.card.admin_audit.label', descKey: 'admin.card.admin_audit.desc' },
-        { to: '/admin/data-governance', icon: ShieldAlert, labelKey: 'admin.card.admin_data_governance.label', descKey: 'admin.card.admin_data_governance.desc' },
+        { to: '/admin/records-retention', icon: FolderTree, descKey: 'admin.card.admin_records_retention.desc' },
+        { to: '/admin/legal', icon: Scale, descKey: 'admin.card.admin_legal.desc' },
+        { to: '/admin/privacy', icon: UserCog, descKey: 'admin.card.admin_privacy.desc' },
+        { to: '/admin/audit', icon: ScrollText, descKey: 'admin.card.admin_audit.desc' },
+        { to: '/admin/data-governance', icon: ShieldAlert, descKey: 'admin.card.admin_data_governance.desc' },
       ],
     },
     {
       labelKey: 'admin.group.config',
       sections: [
-        { to: '/admin/subscription', icon: CreditCard, labelKey: 'admin.card.admin_subscription.label', descKey: 'admin.card.admin_subscription.desc' },
-        { to: '/admin/tenant-settings', icon: Settings, labelKey: 'admin.card.admin_tenant_settings.label', descKey: 'admin.card.admin_tenant_settings.desc' },
-        { to: '/admin/metadata-schema', icon: FileJson, labelKey: 'admin.card.admin_metadata_schema.label', descKey: 'admin.card.admin_metadata_schema.desc' },
-        { to: '/admin/workflows', icon: Workflow, labelKey: 'admin.card.admin_workflows.label', descKey: 'admin.card.admin_workflows.desc' },
+        { to: '/admin/subscription', icon: CreditCard, descKey: 'admin.card.admin_subscription.desc' },
+        { to: '/admin/tenant-settings', icon: Settings, descKey: 'admin.card.admin_tenant_settings.desc' },
+        { to: '/admin/metadata-schema', icon: FileJson, descKey: 'admin.card.admin_metadata_schema.desc' },
+        { to: '/admin/workflows', icon: Workflow, descKey: 'admin.card.admin_workflows.desc' },
         // /templates has no sidebar entry (removed 2026-07-28 by request)
         // and nothing else linked to it, so the page was reachable only
         // by typing the URL. Provisioning a workspace from a template is
         // a setup task, so the admin hub is where it belongs.
-        { to: '/templates', icon: LayoutTemplate, labelKey: 'admin.card.templates.label', descKey: 'admin.card.templates.desc' },
-        { to: '/admin/bulk', icon: Upload, labelKey: 'admin.card.admin_bulk.label', descKey: 'admin.card.admin_bulk.desc' },
-        { to: '/admin/permission-lag', icon: Activity, labelKey: 'admin.card.admin_permission_lag.label', descKey: 'admin.card.admin_permission_lag.desc' },
+        { to: '/templates', icon: LayoutTemplate, descKey: 'admin.card.templates.desc' },
+        { to: '/admin/bulk', icon: Upload, descKey: 'admin.card.admin_bulk.desc' },
+        { to: '/admin/permission-lag', icon: Activity, descKey: 'admin.card.admin_permission_lag.desc' },
       ],
     },
   ],
@@ -96,7 +99,7 @@ const INTEGRATIONS_GROUP: SectionGroup = {
   labelKey: 'admin.group.integrations',
   descKey: 'admin.group.integrations_desc',
   sections: [
-    { to: '/admin/integrations', icon: Plug, labelKey: 'admin.card.admin_integrations.label', descKey: 'admin.card.admin_integrations.desc' },
+    { to: '/admin/integrations', icon: Plug, descKey: 'admin.card.admin_integrations.desc' },
   ],
 }
 
@@ -107,14 +110,14 @@ const INTEL_GROUP: SectionGroup = {
   labelKey: 'admin.group.intel',
   descKey: 'admin.group.intel_desc',
   sections: [
-    { to: '/admin/ai', icon: Brain, labelKey: 'admin.card.admin_ai.label', descKey: 'admin.card.admin_ai.desc' },
-    { to: '/admin/tagging', icon: TagsIcon, labelKey: 'admin.card.admin_tagging.label', descKey: 'admin.card.admin_tagging.desc' },
-    { to: '/admin/ocr', icon: FileSearch, labelKey: 'admin.card.admin_ocr.label', descKey: 'admin.card.admin_ocr.desc' },
-    { to: '/admin/ingestion', icon: Upload, labelKey: 'admin.card.admin_ingestion.label', descKey: 'admin.card.admin_ingestion.desc' },
-    { to: '/admin/pii-scanning', icon: Shield, labelKey: 'admin.card.admin_pii_scanning.label', descKey: 'admin.card.admin_pii_scanning.desc' },
-    { to: '/admin/intelligence/routing-rules', icon: MapPinned, labelKey: 'admin.card.admin_intelligence_routing_rules.label', descKey: 'admin.card.admin_intelligence_routing_rules.desc' },
-    { to: '/admin/intelligence/filing-analytics', icon: FileSearch, labelKey: 'admin.card.admin_intelligence_filing_analytics.label', descKey: 'admin.card.admin_intelligence_filing_analytics.desc' },
-    { to: '/admin/intelligence/anomalies', icon: AlertTriangle, labelKey: 'admin.card.admin_intelligence_anomalies.label', descKey: 'admin.card.admin_intelligence_anomalies.desc' },
+    { to: '/admin/ai', icon: Brain, descKey: 'admin.card.admin_ai.desc' },
+    { to: '/admin/tagging', icon: TagsIcon, descKey: 'admin.card.admin_tagging.desc' },
+    { to: '/admin/ocr', icon: FileSearch, descKey: 'admin.card.admin_ocr.desc' },
+    { to: '/admin/ingestion', icon: Upload, descKey: 'admin.card.admin_ingestion.desc' },
+    { to: '/admin/pii-scanning', icon: Shield, descKey: 'admin.card.admin_pii_scanning.desc' },
+    { to: '/admin/intelligence/routing-rules', icon: MapPinned, descKey: 'admin.card.admin_intelligence_routing_rules.desc' },
+    { to: '/admin/intelligence/filing-analytics', icon: FileSearch, descKey: 'admin.card.admin_intelligence_filing_analytics.desc' },
+    { to: '/admin/intelligence/anomalies', icon: AlertTriangle, descKey: 'admin.card.admin_intelligence_anomalies.desc' },
   ],
 }
 
@@ -124,9 +127,9 @@ const PLATFORM_GROUP: SectionGroup = {
   labelKey: 'admin.group.platform',
   descKey: 'admin.group.platform_desc',
   sections: [
-    { to: '/admin/platform/support-search', icon: ShieldAlert, labelKey: 'admin.card.admin_platform_support_search.label', descKey: 'admin.card.admin_platform_support_search.desc' },
-    { to: '/admin/platform/db-info', icon: Database, labelKey: 'admin.card.admin_platform_db_info.label', descKey: 'admin.card.admin_platform_db_info.desc' },
-    { to: '/admin/platform/load-tests', icon: Activity, labelKey: 'admin.card.admin_platform_load_tests.label', descKey: 'admin.card.admin_platform_load_tests.desc' },
+    { to: '/admin/platform/support-search', icon: ShieldAlert, descKey: 'admin.card.admin_platform_support_search.desc' },
+    { to: '/admin/platform/db-info', icon: Database, descKey: 'admin.card.admin_platform_db_info.desc' },
+    { to: '/admin/platform/load-tests', icon: Activity, descKey: 'admin.card.admin_platform_load_tests.desc' },
   ],
 }
 
@@ -209,7 +212,7 @@ function SectionGrid({ sections }: { sections: Section[] }) {
   )
 }
 
-function SectionCard({ section: { to, icon: Icon, labelKey, descKey } }: { section: Section }) {
+function SectionCard({ section: { to, icon: Icon, descKey } }: { section: Section }) {
   const { t } = useTranslation('common')
   return (
     <Link
@@ -228,7 +231,7 @@ function SectionCard({ section: { to, icon: Icon, labelKey, descKey } }: { secti
         </span>
         <div className="min-w-0 flex-1">
           <p className="flex items-center justify-between gap-1 truncate text-sm font-medium">
-            <span className="truncate">{t(labelKey)}</span>
+            <span className="truncate">{t(routeLabelKey(to))}</span>
             <DirectionalIcon name="ChevronRight" className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
           </p>
           <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{t(descKey)}</p>

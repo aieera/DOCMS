@@ -3,6 +3,7 @@ package opensearch
 import (
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 
 	"github.com/aieera/sedoc/services/search/internal/model"
 )
@@ -21,6 +22,13 @@ var SourceFields = []string{
 	"size_bytes", "mime_type", "has_thumbnail", "version_count",
 	"content_snippet",
 }
+
+// titlePartsField is the title split into the words of a file name (template.go).
+const titlePartsField = "title.parts"
+
+// maxTitlePartsWords bounds the per-word clauses orTitleParts adds, so a pasted
+// paragraph does not become a query with one clause per word.
+const maxTitlePartsWords = 16
 
 // FacetSizes controls how many buckets each facet returns.
 var FacetSizes = map[string]int{
@@ -52,7 +60,7 @@ func BuildSearchQuery(req *model.SearchRequest) map[string]any {
 		// JSON-Schema admin) are included automatically. `lenient:
 		// true` makes type mismatches between text/keyword/numeric
 		// custom-metadata children non-fatal.
-		musts = append(musts, map[string]any{
+		musts = append(musts, orTitleParts(req.Query, map[string]any{
 			"multi_match": map[string]any{
 				"query": req.Query,
 				"fields": []string{
@@ -78,7 +86,7 @@ func BuildSearchQuery(req *model.SearchRequest) map[string]any {
 				"fuzziness": "AUTO",
 				"lenient":   true,
 			},
-		})
+		}))
 	}
 
 	filters := buildFilters(req)
@@ -112,8 +120,9 @@ func BuildSearchQuery(req *model.SearchRequest) map[string]any {
 	if req.Highlight {
 		hl := map[string]any{
 			"fields": map[string]any{
-				"title":   map[string]any{"number_of_fragments": 1, "fragment_size": 200},
-				"content": map[string]any{"number_of_fragments": 3, "fragment_size": 150},
+				"title":         map[string]any{"number_of_fragments": 1, "fragment_size": 200},
+				titlePartsField: map[string]any{"number_of_fragments": 1, "fragment_size": 200},
+				"content":       map[string]any{"number_of_fragments": 3, "fragment_size": 150},
 			},
 			"pre_tags":  []string{"<mark>"},
 			"post_tags": []string{"</mark>"},
@@ -135,7 +144,7 @@ func BuildSearchQuery(req *model.SearchRequest) map[string]any {
 			hl["highlight_query"] = map[string]any{
 				"multi_match": map[string]any{
 					"query":  req.Query,
-					"fields": []string{"title", "content", "tags", "description"},
+					"fields": []string{"title", titlePartsField, "content", "tags", "description"},
 					"type":   "best_fields",
 				},
 			}
@@ -201,13 +210,13 @@ func BuildAutocompleteQuery(tenantID, userID string, groupIDs []string, q string
 		"query": map[string]any{
 			"bool": map[string]any{
 				"must": []any{
-					map[string]any{
+					orTitleParts(q, map[string]any{
 						"multi_match": map[string]any{
 							"query":  q,
 							"fields": []string{"title.autocomplete^2", "title^1"},
 							"type":   "best_fields",
 						},
-					},
+					}),
 				},
 				"filter": []any{
 					map[string]any{"term": map[string]any{"tenant_id": tenantID}},
@@ -231,6 +240,35 @@ func BuildAutocompleteQuery(tenantID, userID string, groupIDs []string, q string
 }
 
 // ---- internal helpers -----------------------------------------------------
+
+// orTitleParts widens a text clause with title.parts, one clause per
+// whitespace-separated word. A word's parts are ANDed so "contract.pdf" asks for
+// contract and pdf, not for every PDF; the words stay ORed as they are on every
+// other field. The boost sits below `title`, so a whole-word title hit keeps
+// outranking a hit on part of a file name. An index not yet migrated has no such
+// field, and the clause then simply matches nothing.
+func orTitleParts(query string, clause map[string]any) map[string]any {
+	should := []any{clause}
+	words := strings.Fields(query)
+	if len(words) > maxTitlePartsWords {
+		words = words[:maxTitlePartsWords]
+	}
+	for _, word := range words {
+		should = append(should, map[string]any{
+			"match": map[string]any{
+				titlePartsField: map[string]any{
+					"query":     word,
+					"operator":  "and",
+					"fuzziness": "AUTO",
+					"boost":     2.0,
+				},
+			},
+		})
+	}
+	return map[string]any{
+		"bool": map[string]any{"should": should, "minimum_should_match": 1},
+	}
+}
 
 func buildFilters(req *model.SearchRequest) []any {
 	// ADR 0083 — split readable_by into per-shape clauses so the

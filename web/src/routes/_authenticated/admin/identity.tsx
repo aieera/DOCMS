@@ -1,5 +1,7 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { routeLabelKey } from '@/lib/routeMeta'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/shadcn/tabs'
 import { UsersPage } from './users'
 import { GroupsPage } from './groups'
@@ -14,7 +16,12 @@ import { ScimPage } from './scim'
 // SCIM (IdP user/group provisioning + deprovision) folds in here as an
 // authentication concern alongside SSO/LDAP. Sub-tab state is URL-driven
 // via `?group=` and `?sub=` so deep links (incl. the old /admin/scim, which
-// still resolves standalone) keep working.
+// redirects here) keep working.
+//
+// The page owns the one h1 (QA 2026-11-04 #5, #18): its title is the route
+// map's name, which the hub card and the breadcrumb read too. The six
+// embedded panels render section headings (h2), and Radix mounts only the
+// active panel's content, so no tab state shows a second h1.
 type Group = 'people' | 'auth'
 type Sub =
   | 'users'
@@ -48,6 +55,11 @@ function IdentityPage() {
 
   return (
     <div className="space-y-4">
+      <PageHeader
+        noMargin
+        title={t(routeLabelKey('/admin/identity'))}
+        description={t('identity.page.description')}
+      />
       <Tabs
         value={activeGroup}
         onValueChange={(v) =>

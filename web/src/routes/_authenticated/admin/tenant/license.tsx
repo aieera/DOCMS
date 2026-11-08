@@ -39,6 +39,7 @@ export function LicensePage() {
   return (
     <div className="mx-auto max-w-5xl p-6">
       <PageHeader
+        variant="section"
         title={t('adm.lic.title')}
         description={t('adm.lic.description')}
       />

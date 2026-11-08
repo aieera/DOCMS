@@ -1,12 +1,12 @@
 // Compliance PII/PHI REST endpoints (ADR 0054).
 //
-//   GET  /api/v1/documents/{id}/compliance
-//   POST /api/v1/documents/{id}/compliance/{fid}/review
-//   GET  /api/v1/admin/compliance/dashboard
-//   GET  /api/v1/admin/compliance/findings
-//   GET  /api/v1/admin/compliance/config
-//   PUT  /api/v1/admin/compliance/config
-//   POST /api/v1/admin/compliance/rescan/{id}
+//	GET  /api/v1/documents/{id}/compliance
+//	POST /api/v1/documents/{id}/compliance/{fid}/review
+//	GET  /api/v1/admin/compliance/dashboard
+//	GET  /api/v1/admin/compliance/findings
+//	GET  /api/v1/admin/compliance/config
+//	PUT  /api/v1/admin/compliance/config
+//	POST /api/v1/admin/compliance/rescan/{id}
 //
 // Type named ComplianceHandler — no clash with the existing HoldsHandler
 // (legal-hold compliance, in compliance_handler.go).
@@ -46,22 +46,22 @@ func (h *ComplianceHandler) Register(mux *http.ServeMux) {
 // ---- DTOs ----------------------------------------------------------------
 
 type complianceFindingDTO struct {
-	ID                string  `json:"id"`
-	DocumentID        string  `json:"document_id"`
-	VersionID         string  `json:"version_id"`
-	EntityType        string  `json:"entity_type"`
-	EntityCategory    string  `json:"entity_category"`
-	OccurrenceCount   int32   `json:"occurrence_count"`
-	PageNumbers       []int32 `json:"page_numbers"`
-	Confidence        float32 `json:"confidence"`
-	RiskLevel         string  `json:"risk_level"`
-	SampleContext     string  `json:"sample_context"`
-	DetectionSource   string  `json:"detection_source"`
-	RemediationStatus string  `json:"remediation_status"`
-	RemediatedBy      *string `json:"remediated_by,omitempty"`
-	RemediatedAt      *string `json:"remediated_at,omitempty"`
-	RemediationNote   string  `json:"remediation_note,omitempty"`
-	CreatedAt         string  `json:"created_at"`
+	ID                string   `json:"id"`
+	DocumentID        string   `json:"document_id"`
+	VersionID         string   `json:"version_id"`
+	EntityType        string   `json:"entity_type"`
+	EntityCategory    string   `json:"entity_category"`
+	OccurrenceCount   int32    `json:"occurrence_count"`
+	PageNumbers       []int32  `json:"page_numbers"`
+	Confidence        *float32 `json:"confidence"` // null: no score
+	RiskLevel         string   `json:"risk_level"`
+	SampleContext     string   `json:"sample_context"`
+	DetectionSource   string   `json:"detection_source"`
+	RemediationStatus string   `json:"remediation_status"`
+	RemediatedBy      *string  `json:"remediated_by,omitempty"`
+	RemediatedAt      *string  `json:"remediated_at,omitempty"`
+	RemediationNote   string   `json:"remediation_note,omitempty"`
+	CreatedAt         string   `json:"created_at"`
 }
 
 type complianceSummaryDTO struct {

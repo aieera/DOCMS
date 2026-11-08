@@ -1,8 +1,10 @@
 package scanner
 
 import (
+	"archive/zip"
 	"bytes"
 	"io"
+	"path"
 	"strings"
 
 	"github.com/h2non/filetype"
@@ -141,4 +143,152 @@ func PeekHead(r io.Reader) ([]byte, io.Reader, error) {
 	}
 	head = head[:n]
 	return head, io.MultiReader(bytes.NewReader(head), r), nil
+}
+
+// detectHeadBytes is how much of a file DetectContent shows the library. The
+// 262 bytes it advertises cover plain signatures only: its OOXML check walks ZIP
+// entries thousands of bytes apart and its OLE checks read offset 512.
+const detectHeadBytes = 64 * 1024
+
+// DetectContent identifies a file from its whole content. Given only the first
+// bytes, a Word, Excel or PowerPoint file written by Office reads as a bare ZIP,
+// so a tenant allowlist of Office types refused real Office files. An archive
+// the library still calls a ZIP gets one more look: its directory says whether
+// it is an Office package, which also covers the entry order LibreOffice writes.
+func DetectContent(data []byte) DetectedType {
+	detected, err := DetectFromBytes(data[:min(len(data), detectHeadBytes)])
+	if err != nil {
+		return DetectedType{}
+	}
+	if detected.MIME == "application/zip" {
+		if office, ok := officePackageType(data); ok {
+			return office
+		}
+	}
+	return detected
+}
+
+// officePackageType reads a ZIP's directory. An Office package has a
+// [Content_Types].xml at its root and its parts in a folder named for the app.
+func officePackageType(data []byte) (DetectedType, bool) {
+	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return DetectedType{}, false
+	}
+	var isPackage bool
+	var kind DetectedType
+	for _, f := range r.File {
+		switch {
+		case f.Name == "[Content_Types].xml":
+			isPackage = true
+		case strings.HasPrefix(f.Name, "word/"):
+			kind = DetectedType{Extension: ".docx", MIME: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", IsKnown: true}
+		case strings.HasPrefix(f.Name, "xl/"):
+			kind = DetectedType{Extension: ".xlsx", MIME: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", IsKnown: true}
+		case strings.HasPrefix(f.Name, "ppt/"):
+			kind = DetectedType{Extension: ".pptx", MIME: "application/vnd.openxmlformats-officedocument.presentationml.presentation", IsKnown: true}
+		}
+	}
+	return kind, isPackage && kind.IsKnown
+}
+
+// containerFormats are formats stored inside a ZIP or OLE file for which the
+// bytes can say no more than that container. Only these extensions may answer
+// for a container: anything else named .pdf or .txt is simply not what it says.
+var containerFormats = map[string]struct{}{
+	// OOXML variants, which read as their plain Office type.
+	".docm": {}, ".dotx": {}, ".dotm": {}, ".xlsm": {}, ".xlsb": {}, ".xltx": {}, ".xltm": {},
+	".pptm": {}, ".potx": {}, ".potm": {}, ".ppsx": {}, ".ppsm": {},
+	// OpenDocument.
+	".odt": {}, ".ott": {}, ".ods": {}, ".ots": {}, ".odp": {}, ".otp": {}, ".odg": {}, ".odf": {},
+	// Other ZIP-based formats.
+	".vsdx": {}, ".vsdm": {}, ".xps": {}, ".oxps": {}, ".pages": {}, ".numbers": {}, ".key": {}, ".kmz": {},
+	// OLE variants.
+	".dot": {}, ".xlt": {}, ".pot": {}, ".pps": {}, ".msg": {}, ".vsd": {}, ".pub": {}, ".mpp": {},
+}
+
+// extensionAliases folds spellings of one format onto the extension the library
+// reports for it.
+var extensionAliases = map[string]string{
+	".jpeg": ".jpg", ".jpe": ".jpg", ".jfif": ".jpg",
+	".tiff": ".tif",
+	".heic": ".heif",
+	".mpeg": ".mpg",
+	".oga":  ".ogg", ".ogv": ".ogg",
+	".tgz": ".gz",
+	".eps": ".ps",
+	".ai":  ".pdf",
+}
+
+func answersForContainer(filename string, detected DetectedType) bool {
+	switch detected.Extension {
+	case ".zip", ".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt":
+		_, ok := containerFormats[strings.ToLower(path.Ext(filename))]
+		return ok
+	}
+	return false
+}
+
+// containerMIMEPrefixes are the declared types a format stored inside a ZIP or
+// OLE file goes by. A file's name decides whether its container may stand in for
+// a format; the declared type still has to be one such a format can have. PDF or
+// an image has a signature of its own, which these bytes just failed to show.
+var containerMIMEPrefixes = []string{
+	"application/vnd.openxmlformats-officedocument.",
+	"application/vnd.oasis.opendocument.",
+	"application/vnd.ms-", // macro-enabled OOXML, .xps, .msg, .xls, .ppt, .mpp, .pub
+	"application/msword",
+	"application/vnd.visio",
+	"application/vnd.apple.",
+	"application/x-iwork-",
+	"application/x-mspublisher",
+	"application/oxps",
+	"application/vnd.google-earth.kmz",
+}
+
+func declaredContainerFormat(declared string) bool {
+	declared = strings.ToLower(strings.TrimSpace(declared))
+	for _, prefix := range containerMIMEPrefixes {
+		if strings.HasPrefix(declared, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// EffectiveMIME is the type a tenant allowlist judges: what the bytes are, or
+// the declared type when they say nothing or only name the container of a
+// format built on one.
+func EffectiveMIME(declared, filename string, detected DetectedType) string {
+	if !detected.IsKnown || (answersForContainer(filename, detected) && declaredContainerFormat(declared)) {
+		return declared
+	}
+	return detected.MIME
+}
+
+// ContentExtensionAllowed reports whether what the bytes are is on a tenant's
+// extension allowlist, so that list does not rest on the file's name alone. It
+// passes when the bytes say nothing: text formats have no signature.
+func ContentExtensionAllowed(allowed []string, filename string, detected DetectedType) bool {
+	if len(allowed) == 0 || !detected.IsKnown || answersForContainer(filename, detected) {
+		return true
+	}
+	want := canonicalExtension(detected.Extension)
+	for _, e := range allowed {
+		if canonicalExtension(e) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalExtension(ext string) string {
+	ext = strings.ToLower(strings.TrimSpace(ext))
+	if !strings.HasPrefix(ext, ".") {
+		ext = "." + ext
+	}
+	if canonical, ok := extensionAliases[ext]; ok {
+		return canonical
+	}
+	return ext
 }

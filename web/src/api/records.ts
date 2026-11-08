@@ -89,11 +89,19 @@ export async function deleteCategory(id: string): Promise<void> {
 
 // ---- declare / dispose / queue -------------------------------------------
 
-export async function declareRecord(documentId: string, categoryId: string): Promise<RecordRow> {
-  const { data } = await api.post<RecordRow>('/records/declare', {
-    document_id: documentId,
-    category_id: categoryId,
-  })
+// `suppressErrorToast` on declareRecord, setVital, freezeRecord and unfreezeRecord (client-side
+// only): the record status and the declare dialog report a failure themselves, so the client's
+// generic toast would be a second message for it. The request is unchanged.
+export async function declareRecord(
+  documentId: string,
+  categoryId: string,
+  opts?: { suppressErrorToast?: boolean },
+): Promise<RecordRow> {
+  const { data } = await api.post<RecordRow>(
+    '/records/declare',
+    { document_id: documentId, category_id: categoryId },
+    opts as Parameters<typeof api.post>[2],
+  )
   return data
 }
 export async function disposeRecord(id: string, reason: string): Promise<RecordRow> {
@@ -113,14 +121,14 @@ export async function getRecordForDocument(documentId: string): Promise<RecordRo
 
 // ---- E3.2 certification: record gap-closers ------------------------------
 
-export async function setVital(id: string, vital: boolean): Promise<void> {
-  await api.post(`/records/${id}/vital`, { vital })
+export async function setVital(id: string, vital: boolean, opts?: { suppressErrorToast?: boolean }): Promise<void> {
+  await api.post(`/records/${id}/vital`, { vital }, opts as Parameters<typeof api.post>[2])
 }
-export async function freezeRecord(id: string, reason: string): Promise<void> {
-  await api.post(`/records/${id}/freeze`, { reason })
+export async function freezeRecord(id: string, reason: string, opts?: { suppressErrorToast?: boolean }): Promise<void> {
+  await api.post(`/records/${id}/freeze`, { reason }, opts as Parameters<typeof api.post>[2])
 }
-export async function unfreezeRecord(id: string): Promise<void> {
-  await api.post(`/records/${id}/unfreeze`)
+export async function unfreezeRecord(id: string, opts?: { suppressErrorToast?: boolean }): Promise<void> {
+  await api.post(`/records/${id}/unfreeze`, undefined, opts as Parameters<typeof api.post>[2])
 }
 export async function setRecordMetadata(id: string, metadata: Record<string, unknown>): Promise<RecordRow> {
   const { data } = await api.put<RecordRow>(`/records/${id}/metadata`, { metadata })

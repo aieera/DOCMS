@@ -43,6 +43,62 @@ The indexer fix stops new wipes. **This runbook repairs docs that were
 already wiped** — and is the standing tool for any future projection
 drift.
 
+### Words inside a file name (title.parts)
+
+`title` uses the standard analyzer, which keeps `_` inside a word, so
+`erp_competitor_pricing_q3.xlsx` was one token and `pricing` could not find
+it. `title.parts` is the same title split on `_ . -` and camelCase.
+
+**No reindex is needed for this.** The search service upgrades every existing
+`dms-documents-*` index on start (`MigrateTitleParts`), before it consumes
+events: add the analyzer (the only step that closes the index, briefly and
+once), add the sub-field, then re-index the documents in place from their
+`_source` as a background OpenSearch task. It is idempotent and resumes after
+a failure on the next start. To confirm an index is done, this count is 0:
+
+```bash
+curl -s "$OPENSEARCH/dms-documents-<tenant>/_count" -H 'Content-Type: application/json' -d '{
+  "query": {"bool": {"must": [{"exists": {"field": "title"}}],
+                     "must_not": [{"exists": {"field": "title.parts"}}]}}}'
+```
+
+During a rolling restart an older replica can still be writing while an index
+closes; a write refused in that moment can use up its redeliveries. The
+whole-tenant pass below repairs that if a document is found missing.
+
+If an index cannot be reopened, the service retries for a minute and then stops
+instead of starting (`indexer start: search index left closed`). A closed index
+refuses every search and write, and each refused event would burn its
+redeliveries. The next start reopens it, so a crash loop here means OpenSearch
+needs looking at, not search.
+
+### Lifecycle, folder and copies (run after any upgrade that adds an indexer subject)
+
+Reports and the dashboard read `lifecycle_state` from this index, and the index
+only learns of a change from an event. A durable that is new in a release replays
+what its stream still holds, which is 7 days. Older changes never reach it:
+
+- a document approved or archived last month still counts as `draft`;
+- a document moved before the release keeps its old `folder_id` and the old
+  folder's readers (a replayed move fixes the folder but not the readers, as
+  events from before the release do not carry them);
+- a copy made before the release is not indexed at all, and does not count.
+
+**The replay alone does not repair the counts.** Once the new build is up:
+
+1. Wait for the replay to drain. This prints each search durable with what it
+   still has to deliver; wait until every line starts with 0:
+
+   ```bash
+   curl -s 'http://nats:8222/jsz?consumers=true' | jq -r '
+     .account_details[].stream_detail[] | .name as $s | .consumer_detail[]?
+     | select(.name | startswith("search-"))
+     | "\(.num_pending + .num_ack_pending)\t\($s)\t\(.name)"'
+   ```
+
+2. Run the whole-tenant pass below, once per tenant.
+3. Confirm with [Verifying](#verifying).
+
 ## How it works
 
 `POST /internal/v1/search/reindex` on the **document service** rebuilds
@@ -53,7 +109,7 @@ the full search projection from source of truth, per live document:
 | title, description, tags, document_class, lifecycle_state, region_pin, mime_type, size_bytes | `documents` row |
 | created_at, updated_at | `documents` row (RFC3339; omitted when NULL rather than written as year 1) |
 | created_by_name | `users.display_name` via `LEFT JOIN users ON (tenant_id, created_by)` |
-| content, content_snippet | `ocr_results` pages of the current version (ordered, capped at 1 MB) |
+| content, content_snippet | `ocr_results` pages of the current version. The event carries `content_in_store: true` + `version_id`, not the text; the search indexer reads the store (ordered, joined with `\n\n`, capped at 1,000,000 characters) |
 | readable_by, readable_by_users, readable_by_groups | folder/workspace ACL (`computeFolderReaders` — same query that stamps created events) |
 | version_count | `document_versions` count |
 
@@ -65,16 +121,18 @@ transaction; safe to re-run (idempotent upserts).
 ## Running it
 
 The endpoint lives on the internal mux (not routed by the gateway), so
-the call must carry BOTH the shared gateway secret and the tenant
-header — `X-Auth-Tenant-ID`, not the legacy `X-Tenant-ID`. Omitting
-either returns 401.
+the call must carry the shared gateway secret, the internal service key
+and the tenant header, `X-Auth-Tenant-ID`. Without the key the tenant
+header is ignored, and any one of the three missing returns 401. It is on
+the service's HTTP port, not its health port.
 
 Whole tenant:
 
 ```bash
 curl -sf -X POST "http://document:8080/internal/v1/search/reindex" \
   -H "X-Gateway-Signature: $SEDOC_GATEWAY_SECRET" \
-  -H "X-Auth-Tenant-ID: <tenant-uuid>" -H "X-User-ID: <admin-user-uuid>"
+  -H "X-Internal-Service-Key: $SEDOC_INTERNAL_API_KEY" \
+  -H "X-Auth-Tenant-ID: <tenant-uuid>"
 # → {"reindexed": <count>}   (counts only live documents: deleted_at IS NULL)
 ```
 
@@ -83,25 +141,28 @@ Single document (spot repair):
 ```bash
 curl -sf -X POST "http://document:8080/internal/v1/search/reindex" \
   -H "X-Gateway-Signature: $SEDOC_GATEWAY_SECRET" \
-  -H "X-Auth-Tenant-ID: <tenant-uuid>" -H "X-User-ID: <admin-user-uuid>" \
+  -H "X-Internal-Service-Key: $SEDOC_INTERNAL_API_KEY" \
+  -H "X-Auth-Tenant-ID: <tenant-uuid>" \
   -H "Content-Type: application/json" \
   -d '{"document_id": "<doc-uuid>"}'
 ```
 
-All tenants (deploy repair — run once after shipping the indexer fix):
+All tenants (deploy repair):
 
 ```bash
 for t in $(psql "$DATABASE_URL" -Atc \
     "SELECT id FROM organizations WHERE deleted_at IS NULL"); do
   curl -sf -X POST "http://document:8080/internal/v1/search/reindex" \
     -H "X-Gateway-Signature: $SEDOC_GATEWAY_SECRET" \
-    -H "X-Auth-Tenant-ID: $t" -H "X-User-ID: 00000000-0000-0000-0000-000000000000"
+    -H "X-Internal-Service-Key: $SEDOC_INTERNAL_API_KEY" \
+    -H "X-Auth-Tenant-ID: $t"
   echo " tenant $t done"
 done
 ```
 
-Local stack: `http://localhost:8081` (document service host port) works
-the same way.
+Local stack: `http://127.0.0.1:8182` (the document service's HTTP port on
+the host; 8084 is its health port) works the same way, with both secrets
+from `.env`, and NATS monitoring is on `http://127.0.0.1:8222`.
 
 ## Verifying
 
@@ -113,6 +174,9 @@ the same way.
 4. Date repair: `POST /api/v1/search` returns a real `created_at` on every
    hit (no `0001-01-01`), `sort_by=created_at` reorders the list, and the
    author / lifecycle facets have non-empty bucket values.
+5. Lifecycle: the facet matches
+   `SELECT lifecycle_state, count(*) FROM documents WHERE tenant_id='…' AND deleted_at IS NULL GROUP BY 1`.
+   If the index counts more, see the note on deleted documents below.
 
 ## Notes
 
@@ -123,3 +187,12 @@ the same way.
   OCR re-emits content when it completes.
 - The event subject is covered by the `DOC_EVENTS` stream binding
   (`dms.document.>`), so no NATS topology change is needed.
+- **A pass only writes live documents.** An index doc whose row has since been
+  deleted stays and keeps counting. Compare the `_id`s in the index with
+  `SELECT id FROM documents WHERE tenant_id='…' AND deleted_at IS NULL`, and
+  delete the extras from the index, with `?routing=<tenant-uuid>` on the call.
+- **A pass drops `custom_metadata` from the index.** It is a full replace and
+  the event does not carry the field, so searching by a metadata value stops
+  finding a document until its metadata is next edited. Check first on a tenant
+  that uses metadata fields. An ordinary move does not do this: it is a partial
+  update.

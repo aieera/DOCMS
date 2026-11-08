@@ -29,14 +29,47 @@ function tokens(selector: ':root' | '.dark'): Record<string, string> {
 const light = tokens(':root')
 const dark = tokens('.dark')
 
+/** The HSL hue, in degrees, of a `#rrggbb` token. */
+function hue(value: string): number {
+  const n = parseInt(value.slice(1), 16)
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+  const max = Math.max(r, g, b)
+  const d = max - Math.min(r, g, b)
+  if (d === 0) return 0
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4
+  return (h * 60 + 360) % 360
+}
+const hueDistance = (a: number, b: number) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b))
+
 describe('design tokens', () => {
   it('uses the flat neutral values from the spec', () => {
     expect(light['--background']).toBe('#ffffff')
-    expect(light['--muted-foreground']).toBe('#6f6f6f')
+    expect(light['--muted-foreground']).toBe('#6b6b6b')
     expect(light['--radius']).toBe('10px')
     expect(dark['--background']).toBe('#0a0a0a')
     expect(dark['--border']).toBe('rgb(255 255 255 / .10)')
-    expect(dark['--chart-1']).toBe('#1447e6')
+    expect(dark['--chart-1']).toBe('#ff6900')
+  })
+
+  // SP1 surfaces (spec 2026-10-27 SP1 §4): row selection, active tab, table
+  // header and the page canvas. Exact strings: components read them as var().
+  it('defines the selection, active-tab, table-head and canvas tokens', () => {
+    expect(light['--selected']).toBe('color-mix(in oklab, var(--foreground) 6%, transparent)')
+    expect(dark['--selected']).toBe('color-mix(in oklab, var(--foreground) 9%, transparent)')
+    expect(light['--tab-active-bg']).toBe('#ffffff')
+    expect(dark['--tab-active-bg']).toBe('rgb(255 255 255 / .10)')
+    expect(light['--table-head']).toBe('color-mix(in oklab, var(--muted) 45%, var(--card))')
+    expect(dark['--table-head']).toBe('color-mix(in oklab, var(--muted) 45%, var(--card))')
+    expect(light['--canvas']).toBe('#ececec')
+    expect(dark['--canvas']).toBe('#141414')
+  })
+
+  it('maps the new tokens to Tailwind colours (bg-selected, bg-tab-active, bg-table-head, bg-canvas)', () => {
+    const config = readFileSync(resolve(__dirname, '../../../tailwind.config.js'), 'utf8')
+    expect(config).toMatch(/selected:\s*token\('selected'\)/)
+    expect(config).toMatch(/'tab-active':\s*token\('tab-active-bg'\)/)
+    expect(config).toMatch(/'table-head':\s*token\('table-head'\)/)
+    expect(config).toMatch(/canvas:\s*token\('canvas'\)/)
   })
 
   it('drops the neumorphic layer and the HSL-channel form', () => {
@@ -58,7 +91,9 @@ describe('design tokens', () => {
     ['--secondary', '#f5f5f5', '#262626'],
     ['--secondary-foreground', '#171717', '#fafafa'],
     ['--muted', '#f5f5f5', '#262626'],
-    ['--muted-foreground', '#6f6f6f', '#a1a1a1'],
+    // Light darkened from #6f6f6f (4.42:1 on --selected over the card, 4.25:1
+    // on --canvas) so muted text keeps 4.5:1 on the new surfaces.
+    ['--muted-foreground', '#6b6b6b', '#a1a1a1'],
     ['--accent', '#f5f5f5', '#262626'],
     ['--accent-foreground', '#171717', '#fafafa'],
     // Light darkened from the mock's #e7000b (same hue) so error text passes
@@ -72,9 +107,12 @@ describe('design tokens', () => {
     // meets the 3:1 of WCAG 1.4.11 on white.
     ['--ring', '#737373', '#737373'],
     ['--outline-bg', '#ffffff', 'rgb(255 255 255 / .045)'],
-    ['--chart-1', '#f54900', '#1447e6'],
+    // QA 2026-11-04 #17.3: the lead series was orange in light and blue in dark. Dark keeps the
+    // light hues, lightened for the dark card; chart-3 leaves amber, now next to orange, for the
+    // cyan of its light value.
+    ['--chart-1', '#f54900', '#ff6900'],
     ['--chart-2', '#009689', '#00bc7d'],
-    ['--chart-3', '#104e64', '#fe9a00'],
+    ['--chart-3', '#104e64', '#00b8db'],
     ['--chart-4', '#ffb900', '#ad46ff'],
     ['--chart-5', '#fe9a00', '#ff2056'],
     ['--sidebar', '#fafafa', '#171717'],
@@ -86,6 +124,19 @@ describe('design tokens', () => {
   it.each(TABLE)('%s is %s light / %s dark', (name, l, d) => {
     expect(light[name]).toBe(l)
     expect(dark[name]).toBe(d)
+  })
+
+  // A series keeps its colour family across themes, and the dark ramp keeps its series apart.
+  it('gives --chart-1 and --chart-3 the same hue in light and dark, and keeps the dark ramp distinct', () => {
+    for (const name of ['--chart-1', '--chart-3']) {
+      expect(hueDistance(hue(light[name]), hue(dark[name])), name).toBeLessThanOrEqual(15)
+    }
+    const ramp = ['--chart-1', '--chart-2', '--chart-3', '--chart-4', '--chart-5'].map((n) => hue(dark[n]))
+    for (let i = 0; i < ramp.length; i++) {
+      for (let j = i + 1; j < ramp.length; j++) {
+        expect(hueDistance(ramp[i], ramp[j]), `dark chart-${i + 1} vs chart-${j + 1}`).toBeGreaterThanOrEqual(20)
+      }
+    }
   })
 
   it('defines the elevation scale in both themes', () => {

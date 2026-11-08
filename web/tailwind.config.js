@@ -39,6 +39,13 @@ export default {
         background: token('background'),
         foreground: token('foreground'),
         'outline-bg': token('outline-bg'),
+        // Surfaces: bg-selected (row/option selection tint), bg-tab-active
+        // (active tab pill), bg-table-head (table header band), bg-canvas
+        // (page canvas behind the cards).
+        selected: token('selected'),
+        'tab-active': token('tab-active-bg'),
+        'table-head': token('table-head'),
+        canvas: token('canvas'),
         primary: {
           DEFAULT: token('primary'),
           foreground: token('primary-foreground'),

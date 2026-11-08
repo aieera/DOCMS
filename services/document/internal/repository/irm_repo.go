@@ -39,6 +39,21 @@ type IRMRepository interface {
 	// RevokeContainer sets the container-level kill switch (revokes all its
 	// licenses at once). Returns false if already revoked / not found.
 	RevokeContainer(ctx context.Context, tx pgx.Tx, tenantID, containerID uuid.UUID) (bool, error)
+
+	// RevokeDocumentContainers revokes every container of a document being
+	// purged and wipes their wrapped keys in the caller's tx, so the sealed
+	// payload is unreadable from the moment the purge commits, even while its
+	// object still exists.
+	RevokeDocumentContainers(ctx context.Context, tx pgx.Tx, tenantID, documentID uuid.UUID) ([]model.IRMPurgedContainer, error)
+	// ListPurgedSealed reads the sealed-object delete queue: containers whose
+	// document no longer exists and whose object has not been deleted.
+	ListPurgedSealed(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, limit int) ([]uuid.UUID, error)
+	// LockPurgedSealed row-locks one queue entry and returns its object. ok is
+	// false when it is no longer in the queue.
+	LockPurgedSealed(ctx context.Context, tx pgx.Tx, tenantID, containerID uuid.UUID) (bucket, key string, ok bool, err error)
+	// MarkSealedPurged takes an entry off the queue. It also revokes the
+	// container, for one whose document was purged without doing so.
+	MarkSealedPurged(ctx context.Context, tx pgx.Tx, tenantID, containerID uuid.UUID) error
 }
 
 type irmRepo struct{}
@@ -49,11 +64,11 @@ func (r *irmRepo) CreateContainer(ctx context.Context, tx pgx.Tx, c model.IRMCon
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `
 		INSERT INTO irm_containers
-		    (tenant_id, document_id, version_id, sealed_bucket, sealed_key, payload_nonce,
+		    (tenant_id, id, document_id, version_id, sealed_bucket, sealed_key, payload_nonce,
 		     payload_sha256, mime, title, allowed_actions, expires_at, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 		RETURNING id`,
-		c.TenantID, c.DocumentID, c.VersionID, c.SealedBucket, c.SealedKey, c.PayloadNonce,
+		c.TenantID, c.ID, c.DocumentID, c.VersionID, c.SealedBucket, c.SealedKey, c.PayloadNonce,
 		c.PayloadSHA256, c.Mime, c.Title, c.AllowedActions, c.ExpiresAt, c.CreatedBy).Scan(&id)
 	if err != nil {
 		return uuid.Nil, mapPgError(err)
@@ -111,15 +126,18 @@ func (r *irmRepo) LookupByToken(ctx context.Context, pool *pgxpool.Pool, tokenHa
 			SELECT l.tenant_id, l.id, l.container_id, l.recipient_type, l.recipient_ref, l.wrapped_dek,
 			       l.key_ref, l.open_count, l.revoked_at,
 			       c.id, c.document_id, c.version_id, c.sealed_bucket, c.sealed_key, c.payload_nonce,
-			       c.payload_sha256, c.mime, c.title, c.allowed_actions, c.expires_at, c.created_by, c.revoked_at
+			       c.payload_sha256, c.mime, c.title, c.allowed_actions, c.expires_at, c.created_by, c.revoked_at,
+			       d.id IS NULL OR d.deleted_at IS NOT NULL
 			FROM irm_licenses l
 			JOIN irm_containers c ON c.tenant_id = l.tenant_id AND c.id = l.container_id
+			LEFT JOIN documents d ON d.tenant_id = c.tenant_id AND d.id = c.document_id
 			WHERE l.tenant_id = $1 AND l.id = $2 AND l.token_hash = $3`,
 			tenantID, licenseID, tokenHash).Scan(
 			&l.TenantID, &l.ID, &l.ContainerID, &l.RecipientType, &l.RecipientRef, &l.WrappedDEK,
 			&l.KeyRef, &l.OpenCount, &l.RevokedAt,
 			&c.ID, &c.DocumentID, &c.VersionID, &c.SealedBucket, &c.SealedKey, &c.PayloadNonce,
-			&c.PayloadSHA256, &c.Mime, &c.Title, &c.AllowedActions, &c.ExpiresAt, &c.CreatedBy, &c.RevokedAt)
+			&c.PayloadSHA256, &c.Mime, &c.Title, &c.AllowedActions, &c.ExpiresAt, &c.CreatedBy, &c.RevokedAt,
+			&c.DocumentUnavailable)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, nil
@@ -235,4 +253,90 @@ func (r *irmRepo) RevokeLicense(ctx context.Context, tx pgx.Tx, tenantID, licens
 		return false, mapPgError(err)
 	}
 	return ct.RowsAffected() > 0, nil
+}
+
+func (r *irmRepo) RevokeDocumentContainers(ctx context.Context, tx pgx.Tx, tenantID, documentID uuid.UUID) ([]model.IRMPurgedContainer, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, revoked_at IS NULL FROM irm_containers
+		 WHERE tenant_id = $1 AND document_id = $2 FOR UPDATE`, tenantID, documentID)
+	if err != nil {
+		return nil, mapPgError(err)
+	}
+	defer rows.Close()
+	out := []model.IRMPurgedContainer{}
+	for rows.Next() {
+		var c model.IRMPurgedContainer
+		if err := rows.Scan(&c.ID, &c.WasLive); err != nil {
+			return nil, mapPgError(err)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapPgError(err)
+	}
+	rows.Close()
+	if len(out) == 0 {
+		return out, nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE irm_containers SET revoked_at = COALESCE(revoked_at, now())
+		 WHERE tenant_id = $1 AND document_id = $2`, tenantID, documentID); err != nil {
+		return nil, mapPgError(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE irm_licenses l SET wrapped_dek = ''::bytea
+		  FROM irm_containers c
+		 WHERE l.tenant_id = $1 AND c.tenant_id = $1
+		   AND c.id = l.container_id AND c.document_id = $2`, tenantID, documentID); err != nil {
+		return nil, mapPgError(err)
+	}
+	return out, nil
+}
+
+// purgedSealedQueue is the delete-queue predicate over irm_containers c.
+const purgedSealedQueue = `c.tenant_id = $1 AND c.sealed_purged_at IS NULL
+		   AND NOT EXISTS (SELECT 1 FROM documents d
+		                    WHERE d.tenant_id = c.tenant_id AND d.id = c.document_id)`
+
+func (r *irmRepo) ListPurgedSealed(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, limit int) ([]uuid.UUID, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT c.id FROM irm_containers c
+		 WHERE `+purgedSealedQueue+`
+		 ORDER BY c.created_at LIMIT $2`, tenantID, limit)
+	if err != nil {
+		return nil, mapPgError(err)
+	}
+	defer rows.Close()
+	out := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, mapPgError(err)
+		}
+		out = append(out, id)
+	}
+	return out, mapPgError(rows.Err())
+}
+
+func (r *irmRepo) LockPurgedSealed(ctx context.Context, tx pgx.Tx, tenantID, containerID uuid.UUID) (string, string, bool, error) {
+	var bucket, key string
+	err := tx.QueryRow(ctx, `
+		SELECT c.sealed_bucket, c.sealed_key FROM irm_containers c
+		 WHERE `+purgedSealedQueue+` AND c.id = $2
+		 FOR UPDATE`, tenantID, containerID).Scan(&bucket, &key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, mapPgError(err)
+	}
+	return bucket, key, true, nil
+}
+
+func (r *irmRepo) MarkSealedPurged(ctx context.Context, tx pgx.Tx, tenantID, containerID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE irm_containers
+		   SET sealed_purged_at = now(), revoked_at = COALESCE(revoked_at, now())
+		 WHERE tenant_id = $1 AND id = $2`, tenantID, containerID)
+	return mapPgError(err)
 }

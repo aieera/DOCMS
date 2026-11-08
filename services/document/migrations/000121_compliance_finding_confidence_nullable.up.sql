@@ -1,0 +1,15 @@
+-- QA2 — compliance_findings.confidence is NULL when nothing behind the finding
+-- has a score.
+--
+-- spaCy assigns no score to an entity (000115), so a finding built only from
+-- its entities, an ADDRESS for one, has none to average. The compliance scan
+-- stored 0.0, which reads as a measured zero. It now writes NULL and the API
+-- returns null; this file makes the column accept it. The CHECK on the range
+-- passes NULL as it stands.
+--
+-- MUST run before the new intelligence and document binaries roll out: new
+-- intelligence INSERTs NULL (refused by the old constraint, which would fail
+-- the scan of every document with such a finding), and the new document binary
+-- is the one that can read it. DROP NOT NULL is metadata only. No backfill: no
+-- released scan wrote the 0.0.
+ALTER TABLE compliance_findings ALTER COLUMN confidence DROP NOT NULL;

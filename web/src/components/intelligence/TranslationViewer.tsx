@@ -14,7 +14,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/shadcn/dialog'
-import { DocumentPreview } from '@/components/viewer/DocumentPreview'
+import { PreviewPane } from '@/components/viewer/document/PreviewPane'
 import { cn } from '@/lib/cn'
 import { downloadTranslationText, translationFilename } from '@/lib/download'
 import { isRTL, languageLabel } from './LanguageBadge'
@@ -36,9 +36,9 @@ interface Props {
  *
  * Shares its chrome with `DocumentViewerModal` (same Radix dialog, same
  * 92vh/94vw geometry, same custom header bar) so opening a translation feels
- * like opening the document. The left pane is literally `<DocumentPreview>` —
- * the component the doc detail page's preview tab renders — so PDFs, images
- * and text bodies all behave exactly as they do there.
+ * like opening the document. The left pane is the document viewer's own
+ * `<PreviewPane>` (its page canvas for a PDF, the same picture, stored-text and
+ * fallback cards for the rest), so the original looks as it does there.
  */
 export function TranslationViewer({
   translationId,
@@ -152,7 +152,7 @@ export function TranslationViewer({
         {/* Panes stack below md — two 380px columns would make both unreadable. */}
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden md:grid-cols-2">
           <Pane label={`Original${data ? ` (${languageLabel(data.source_language)})` : ''}`}>
-            <DocumentPreview
+            <PreviewPane
               documentId={documentId}
               versionId={versionId}
               mimeType={mimeType}
@@ -192,7 +192,9 @@ export function TranslationViewer({
                   lang={targetLang || undefined}
                   data-testid="translation-text"
                   className={cn(
-                    'mx-auto max-w-prose whitespace-pre-wrap rounded-xl bg-muted p-6 text-start',
+                    // Line by line: a line of its own such as a phone number has no direction of
+                    // its own, and in the block's RTL its "+" would land after the digits.
+                    'mx-auto max-w-prose whitespace-pre-wrap rounded-xl bg-muted p-6 text-start [unicode-bidi:plaintext]',
                     // Arabic/Hebrew/Persian glyphs render visually smaller and
                     // need more leading than Latin at the same px.
                     rtl ? 'text-[15px] leading-loose' : 'text-sm leading-relaxed',

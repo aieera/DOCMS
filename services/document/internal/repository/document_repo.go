@@ -182,7 +182,7 @@ func (r *documentRepo) GetByID(ctx context.Context, tx pgx.Tx, tenantID, id uuid
 		       d.created_at, d.updated_by, d.updated_at, d.deleted_at,
 		       COALESCE(d.external_id, '') AS external_id,
 		       wf.id, wf.definition_id, wf.definition_name, wf.status, wf.current_step_id, wf.started_at,
-		       d.doc_type
+		       d.doc_type, d.worm_retain_until
 		FROM documents d
 		LEFT JOIN users u ON u.tenant_id = d.tenant_id AND u.id = d.created_by
 		LEFT JOIN LATERAL (
@@ -212,7 +212,7 @@ func (r *documentRepo) FindByContentHash(ctx context.Context, tx pgx.Tx, tenantI
 	q := `
 		SELECT DISTINCT ON (d.id) d.id, d.title, d.workspace_id, d.folder_id, d.created_at
 		FROM documents d
-		JOIN versions v ON v.tenant_id = d.tenant_id AND v.document_id = d.id
+		JOIN document_versions v ON v.tenant_id = d.tenant_id AND v.document_id = d.id
 		WHERE d.tenant_id = $1 AND d.deleted_at IS NULL AND v.sha256_hash = $2`
 	args := []any{tenantID, sha256}
 	if workspaceID != uuid.Nil {
@@ -929,7 +929,7 @@ func (r *documentRepo) List(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, 
 		       d.created_at, d.updated_by, d.updated_at, d.deleted_at,
 		       COALESCE(d.external_id, '') AS external_id,
 		       wf.id, wf.definition_id, wf.definition_name, wf.status, wf.current_step_id, wf.started_at,
-		       d.doc_type
+		       d.doc_type, d.worm_retain_until
 		FROM documents d
 		LEFT JOIN users u ON u.tenant_id = d.tenant_id AND u.id = d.created_by
 		LEFT JOIN LATERAL (
@@ -1019,7 +1019,7 @@ func scanDocument(r rowScanner) (*model.Document, error) {
 		&d.CreatedBy, &d.CreatedByName,
 		&d.CreatedAt, &d.UpdatedBy, &d.UpdatedAt, &deleted, &d.ExternalID,
 		&wfID, &wfDefinitionID, &wfDefName, &wfStatus, &wfCurrentStepID, &wfStartedAt,
-		&d.DocType,
+		&d.DocType, &d.WORMRetainUntil,
 	); err != nil {
 		return nil, mapPgError(err)
 	}

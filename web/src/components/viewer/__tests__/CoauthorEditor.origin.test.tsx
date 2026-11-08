@@ -19,7 +19,7 @@ const close = JSON.stringify({ MessageId: 'Close_Session' })
 
 async function openEditor() {
   render(
-    <CoauthorEditor documentId="d" versionId="v" mimeType={DOCX} fileName="a.docx" downloadUrl="/dl" canEdit />,
+    <CoauthorEditor documentId="d" versionId="v" mimeType={DOCX} fileName="a.docx" canEdit />,
   )
   fireEvent.click(screen.getByTestId('edit-in-browser'))
   await screen.findByTestId('coauth-modal')

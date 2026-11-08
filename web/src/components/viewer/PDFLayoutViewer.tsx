@@ -1,14 +1,19 @@
 import { useMemo, useState } from 'react'
 import { Document, Page } from 'react-pdf'
+import { useTranslation } from 'react-i18next'
 // W-1: bundled same-origin pdf.js worker (side-effect import).
 import '@/lib/pdfWorker'
 import { Spinner } from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/shadcn/button'
 import type { OCRPage } from '@/api/ocr'
 import type { Entity } from '@/api/ner'
+import { entityConfidenceLabel } from '@/lib/entityConfidence'
 import { ENTITY_COLOR } from '@/components/intelligence/EntitiesPanel'
 import { DirectionalIcon } from '@/components/shared/DirectionalIcon'
-
+import { PDF_OPTIONS } from '@/components/viewer/document/pdfHooks'
+import { isolate } from '@/lib/bidi'
+import { formatNumber, formatPercent } from '@/lib/formatters'
+import { parseWordBoxes, type WordBoxPayload } from '@/lib/wordBoxes'
 
 // Surya emits boxes in pixel coordinates of the rasterized page (150 DPI).
 // We don't persist the raster's width/height yet, so we infer them from
@@ -18,11 +23,6 @@ import { DirectionalIcon } from '@/components/shared/DirectionalIcon'
 // falls back through gracefully.
 type SuryaBox = { x1: number; y1: number; x2: number; y2: number; text: string; confidence: number }
 
-// Per-page word-box payload the OCR worker writes (ADR 0078
-// follow-up). Empty array when the engine doesn't produce them.
-type WordBox = { start: number; end: number; x0: number; y0: number; x1: number; y1: number }
-type WordBoxPayload = { page_width: number; page_height: number; words: WordBox[] }
-
 interface Props {
   url: string
   pages: OCRPage[]
@@ -31,13 +31,29 @@ interface Props {
   entities?: Entity[]
   /** 1-based page to open on (e.g. from a citation deep-link). */
   initialPage?: number
+  /**
+   * 1-based page shown. With it the viewer is controlled: it draws exactly this page and hides its
+   * own pager (the host's toolbar turns the pages). Without it the viewer pages itself.
+   */
+  page?: number
+  /** Told of a page change the viewer makes: its own pager (uncontrolled) or, when controlled, a `page` past the last page (clamped to it). */
+  onPageChange?: (n: number) => void
   onSelectLine?: (page: number, text: string) => void
   onSelectEntity?: (e: Entity) => void
 }
 
-export function PDFLayoutViewer({ url, pages, entities, initialPage, onSelectLine, onSelectEntity }: Props) {
+export function PDFLayoutViewer({
+  url, pages, entities, initialPage, page: controlledPage, onPageChange, onSelectLine, onSelectEntity,
+}: Props) {
+  const { t } = useTranslation('documents')
   const [numPages, setNumPages] = useState(0)
-  const [page, setPage] = useState(initialPage && initialPage >= 1 ? Math.floor(initialPage) : 1)
+  const [ownPage, setOwnPage] = useState(initialPage && initialPage >= 1 ? Math.floor(initialPage) : 1)
+  const controlled = controlledPage !== undefined
+  const page = controlledPage ?? ownPage
+  const goToPage = (n: number) => {
+    if (!controlled) setOwnPage(n)
+    onPageChange?.(n)
+  }
   const [renderWidth, setRenderWidth] = useState(800)
   const [showEntities, setShowEntities] = useState(true)
   const [showLines, setShowLines] = useState(true)
@@ -109,18 +125,19 @@ export function PDFLayoutViewer({ url, pages, entities, initialPage, onSelectLin
     <div className="flex flex-col items-center">
       <Document
         file={url}
+        // Untrusted content: no eval, only the pages in view are fetched, same-origin maps and fonts.
+        options={PDF_OPTIONS}
         onLoadSuccess={({ numPages: n }) => {
           setNumPages(n)
           // Clamp a deep-linked initial page that overshoots the doc.
-          setPage((p) => (p > n ? n : p))
+          if (!controlled) setOwnPage((p) => (p > n ? n : p))
+          else if (controlledPage > n) onPageChange?.(n)
         }}
         loading={<Spinner />}
         error={
           <div className="rounded-md border border-destructive/40 bg-destructive/5 p-4 text-sm">
-            <p className="font-medium text-destructive">PDF unavailable — cannot render layout.</p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              The document bytes couldn't be fetched from storage. Check that the storage service is healthy and the version exists.
-            </p>
+            <p className="font-medium text-destructive">{t('viewer.layout.unavailable')}</p>
+            <p className="mt-1 text-xs text-muted-foreground">{t('viewer.layout.unavailable_hint')}</p>
           </div>
         }
       >
@@ -149,26 +166,27 @@ export function PDFLayoutViewer({ url, pages, entities, initialPage, onSelectLin
         </div>
       </Document>
       <div className="mt-3 flex items-center gap-3 text-xs text-[var(--color-text-secondary)]">
-        {numPages > 1 && (
+        {!controlled && numPages > 1 && (
           <div className="flex items-center gap-2">
-            <Button variant="ghost" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+            <Button variant="ghost" size="sm" disabled={page <= 1} onClick={() => goToPage(page - 1)}>
               <DirectionalIcon name="ChevronLeft" className="h-4 w-4" />
             </Button>
             <span>{page} / {numPages}</span>
-            <Button variant="ghost" size="sm" disabled={page >= numPages} onClick={() => setPage((p) => p + 1)}>
+            <Button variant="ghost" size="sm" disabled={page >= numPages} onClick={() => goToPage(page + 1)}>
               <DirectionalIcon name="ChevronRight" className="h-4 w-4" />
             </Button>
           </div>
         )}
         {current ? (
-          <span>{current.boxes.length} line{current.boxes.length === 1 ? '' : 's'} detected</span>
+          <span>{t('viewer.layout.lines', { count: current.boxes.length })}</span>
         ) : (
-          <span>No layout boxes on this page (text-PDF fast path or empty page)</span>
+          <span>{t('viewer.layout.no_boxes')}</span>
         )}
+        {/* The confidence bands are figures, not words: they read left to right in any language. */}
         <span className="ms-2 inline-flex items-center gap-2">
-          <LegendSwatch className="bg-success/40" /> ≥95%
-          <LegendSwatch className="bg-warning/40" /> 80–95%
-          <LegendSwatch className="bg-red-400/40" /> &lt;80%
+          <LegendSwatch className="bg-success/40" /> <bdi dir="ltr">≥95%</bdi>
+          <LegendSwatch className="bg-warning/40" /> <bdi dir="ltr">80–95%</bdi>
+          <LegendSwatch className="bg-red-400/40" /> <bdi dir="ltr">&lt;80%</bdi>
         </span>
         <label className="flex items-center gap-1">
           <input
@@ -176,7 +194,7 @@ export function PDFLayoutViewer({ url, pages, entities, initialPage, onSelectLin
             checked={showLines}
             onChange={(e) => setShowLines(e.target.checked)}
           />
-          Lines
+          {t('viewer.layout.show_lines')}
         </label>
         {hasEntities && (
           <label className="flex items-center gap-1">
@@ -185,8 +203,8 @@ export function PDFLayoutViewer({ url, pages, entities, initialPage, onSelectLin
               checked={showEntities}
               onChange={(e) => setShowEntities(e.target.checked)}
             />
-            Entities
-            <span>· {currentEntities.length} on this page</span>
+            {t('viewer.layout.show_entities')}
+            <span>· {t('viewer.layout.entities_on_page', { n: formatNumber(currentEntities.length) })}</span>
           </label>
         )}
       </div>
@@ -219,7 +237,7 @@ function EntityOverlay({
           <button
             key={i}
             type="button"
-            title={`${r.entity.entity_type}: ${r.entity.entity_value}\n${(r.entity.confidence * 100).toFixed(0)}% · ${r.entity.source}`}
+            title={`${r.entity.entity_type}: ${r.entity.entity_value}\n${[entityConfidenceLabel(r.entity.confidence), r.entity.source].filter(Boolean).join(' · ')}`}
             onClick={onSelect ? () => onSelect(r.entity) : undefined}
             className={`pointer-events-auto absolute rounded-sm border-2 ${cls} opacity-60 hover:opacity-100`}
             style={{
@@ -233,38 +251,6 @@ function EntityOverlay({
       })}
     </div>
   )
-}
-
-// parseWordBoxes accepts the wrapper shape the worker writes
-// ({page_width, page_height, words:[...]}) and the legacy empty-array
-// shape. Returns null when there's nothing usable.
-function parseWordBoxes(raw: unknown): WordBoxPayload | null {
-  if (!raw) return null
-  if (Array.isArray(raw)) return null // legacy empty / Surya path
-  if (typeof raw !== 'object') return null
-  const r = raw as Record<string, unknown>
-  const pw = num(r.page_width)
-  const ph = num(r.page_height)
-  if (pw === null || ph === null || pw <= 0 || ph <= 0) return null
-  const words: WordBox[] = []
-  if (Array.isArray(r.words)) {
-    for (const w of r.words) {
-      if (!w || typeof w !== 'object') continue
-      const o = w as Record<string, unknown>
-      const start = num(o.start)
-      const end = num(o.end)
-      const x0 = num(o.x0)
-      const y0 = num(o.y0)
-      const x1 = num(o.x1)
-      const y1 = num(o.y1)
-      if (
-        start === null || end === null ||
-        x0 === null || y0 === null || x1 === null || y1 === null
-      ) continue
-      words.push({ start, end, x0, y0, x1, y1 })
-    }
-  }
-  return { page_width: pw, page_height: ph, words }
 }
 
 // entityToRect finds the union bounding box of all word boxes that
@@ -308,6 +294,7 @@ function BoxOverlay({
   srcH: number
   onSelect?: (b: SuryaBox) => void
 }) {
+  const { t } = useTranslation('documents')
   return (
     <div className="pointer-events-none absolute inset-0">
       {boxes.map((b, i) => {
@@ -324,7 +311,7 @@ function BoxOverlay({
           <button
             key={i}
             type="button"
-            title={`${b.text}\n${(conf * 100).toFixed(1)}% confidence`}
+            title={t('viewer.layout.box_title', { text: isolate(b.text), percent: formatPercent(conf, 1) })}
             onClick={onSelect ? () => onSelect(b) : undefined}
             className={`pointer-events-auto absolute border ${color} hover:ring-2 hover:ring-[var(--color-primary)]`}
             style={{ left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` }}

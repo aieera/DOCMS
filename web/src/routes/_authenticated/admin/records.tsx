@@ -34,6 +34,7 @@ export function RecordsAdminPage() {
   return (
     <div>
       <PageHeader
+        variant="section"
         noMargin
         title={t('adm.rec.title')}
         description={t('adm.rec.description')}

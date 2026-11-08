@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/expr-lang/expr"
@@ -73,7 +74,7 @@ func taskStatusFor(outcome string) string {
 		return "escalated"
 	case "delegate", "delegated":
 		return "delegated"
-	case "skip", "skipped", "cancel", "cancelled", "canceled", "recall", "recalled":
+	case "skip", "skipped", "cancel", "cancelled", "canceled", "recall", "recalled", "expire", "expired":
 		return "skipped"
 	case "pending", "in_progress":
 		return outcome
@@ -97,6 +98,9 @@ func taskStatusFor(outcome string) string {
 // decision to its exact reviewer's row rather than the oldest — needs the
 // activity to carry the assignee/task id and is tracked as a follow-up;
 // stepIndex is retained in the signature for that work.)
+//
+// An approved step also moves the run's current_step_id on: nothing else
+// writes it, so a multi-step run read as being on its first step throughout.
 func (a *Activities) CompleteTask(ctx context.Context, tenantID, instanceID string, stepIndex int, outcome, notes string) error {
 	status := taskStatusFor(outcome)
 	return a.runTenant(ctx, tenantID, func(tx pgx.Tx) error {
@@ -111,7 +115,77 @@ func (a *Activities) CompleteTask(ctx context.Context, tenantID, instanceID stri
 			      FOR UPDATE SKIP LOCKED
 			 )
 		`, status, outcome, notes, time.Now().UTC(), tenantID, instanceID)
+		if err != nil || status != "completed" {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE workflow_instances SET current_step_id = $3
+			 WHERE tenant_id = $1 AND id = $2`,
+			tenantID, instanceID, strconv.Itoa(stepIndex+1))
 		return err
+	})
+}
+
+// instanceStatusFor maps how a run ended onto the workflow_instances.status
+// CHECK (pending, running, completed, failed, cancelled). A rejected run ran
+// to its end: it is 'completed', and result.outcome says how.
+func instanceStatusFor(outcome string) string {
+	switch outcome {
+	case "recalled", "cancelled":
+		return "cancelled"
+	case "failed":
+		return "failed"
+	default:
+		return "completed"
+	}
+}
+
+// FinishInstance closes the run's record. Temporal knowing a run has ended
+// tells no reader: the UI, the document's workflow badge and the admin's
+// active list all read this row. A row already closed is left alone
+// (CancelInstance writes 'cancelled' before the run ends). No row at all is
+// an error, so Temporal retries: StartInstance writes it after the run has
+// started, and a run that fails at once can get here first.
+func (a *Activities) FinishInstance(ctx context.Context, tenantID, instanceID, outcome, detail string) error {
+	return a.closeRun(ctx, tenantID, instanceID, outcome, detail, time.Now().UTC())
+}
+
+// closeRun is FinishInstance for a run that ended at a given time. Tasks close
+// with the run: nobody can act on one any more, so none stays in My tasks.
+func (a *Activities) closeRun(ctx context.Context, tenantID, instanceID, outcome, detail string, at time.Time) error {
+	return a.runTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			UPDATE workflow_tasks
+			   SET status = 'skipped', outcome = 'skipped', notes = 'the run ended', completed_at = $3
+			 WHERE tenant_id = $1 AND instance_id = $2 AND status IN ('pending', 'in_progress')`,
+			tenantID, instanceID, at); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE workflow_instances
+			   SET status = $3,
+			       completed_at = $6,
+			       result = jsonb_build_object('outcome', $4::text),
+			       error_message = NULLIF($5, '')
+			 WHERE tenant_id = $1 AND id = $2
+			   AND status NOT IN ('completed', 'failed', 'cancelled')`,
+			tenantID, instanceID, instanceStatusFor(outcome), outcome, detail, at)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() > 0 {
+			return nil
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM workflow_instances WHERE tenant_id = $1 AND id = $2)`,
+			tenantID, instanceID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("workflow instance %s has no row yet", instanceID)
+		}
+		return nil
 	})
 }
 

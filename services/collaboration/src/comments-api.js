@@ -11,7 +11,9 @@
  * headers of the /ws session (Bearer token, or the browser's dms_session
  * Cookie in cookie mode, CB-3) or a bare token string (Bearer). The document
  * service resolves + authorizes the real user — "validate session +
- * tenant + doc ACL" happens there, where the policy engine lives).
+ * tenant + doc ACL" happens there, where the policy engine lives). A cookie
+ * session must pass its CSRF double-submit check there like any browser
+ * mutation, so mutations echo the upgrade's dms_csrf cookie as X-CSRF-Token.
  * X-Gateway-Signature is the in-cluster call convention (same as the
  * connector's ingest client); empty secret omits the header for dev
  * stacks that run without the gateway posture.
@@ -23,12 +25,20 @@
 import { documentServiceURL as baseURL } from './doc-permissions.js';
 import { gatewayHeaders } from './gateway-sig.js';
 
+const CSRF_COOKIE_RE = /(?:^|;\s*)dms_csrf=([^;]+)/;
+
 function credentialHeaders(auth) {
   return typeof auth === 'string' ? { Authorization: `Bearer ${auth}` } : { ...auth };
 }
 
+function csrfHeaders(auth, method) {
+  if (method === 'GET' || typeof auth === 'string') return {};
+  const token = CSRF_COOKIE_RE.exec(auth.Cookie || '')?.[1];
+  return token ? { 'X-CSRF-Token': token } : {};
+}
+
 async function call(auth, method, path, body) {
-  const headers = { ...credentialHeaders(auth), ...gatewayHeaders() };
+  const headers = { ...credentialHeaders(auth), ...csrfHeaders(auth, method), ...gatewayHeaders() };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const resp = await fetch(`${baseURL()}${path}`, {
     method,

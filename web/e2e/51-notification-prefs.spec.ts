@@ -1,15 +1,18 @@
 // ADR 0086 — unified notification preferences journey.
 //
 // Coverage:
-//   1. /settings/notifications renders the matrix + DND + snoozes.
-//   2. Toggling a cell + clicking Save PUTs /preferences/matrix.
-//   3. DND save → PUT /dnd; clear → DELETE /dnd.
+//   1. My settings, Notifications renders the matrix + DND + snoozes, and the
+//      old /settings/notifications URL lands there.
+//   2. Toggling a cell + Save in the bar PUTs /preferences/matrix.
+//   3. DND save through the bar → PUT /dnd; Turn off → DELETE /dnd at once.
 //   4. Inbox row's bell-off button POSTs /snooze with duration=60.
 
 import { test, expect } from '@playwright/test'
 
 const TENANT = 't-1'
 const USER   = 'u-1'
+
+const SECTION = '/settings?section=notifications'
 
 const futureISO = () => new Date(Date.now() + 60 * 60_000).toISOString()
 
@@ -30,7 +33,26 @@ test.describe('Journey 51 — notification preferences', () => {
     )
   })
 
-  test('/settings/notifications shows matrix + DND + snoozes blocks', async ({ page }) => {
+  test('the Notifications section shows matrix + DND + snoozes blocks', async ({ page }) => {
+    await page.route('**/api/v1/notifications/preferences/matrix', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ cells: [] }) }),
+    )
+    await page.route('**/api/v1/notifications/snoozes', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ snoozes: [] }) }),
+    )
+    await page.route('**/api/v1/notifications/dnd', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ dnd: null }) }),
+    )
+
+    await page.goto(SECTION)
+    await expect(page.getByTestId('prefs-matrix-section')).toBeVisible()
+    await expect(page.getByTestId('prefs-dnd-section')).toBeVisible()
+    await expect(page.getByTestId('prefs-snoozes-section')).toBeVisible()
+    // Default in_app cell exists for first event type.
+    await expect(page.getByTestId('prefs-cell-document.shared-in_app')).toBeVisible()
+  })
+
+  test('the old /settings/notifications URL lands on the section', async ({ page }) => {
     await page.route('**/api/v1/notifications/preferences/matrix', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ cells: [] }) }),
     )
@@ -42,11 +64,8 @@ test.describe('Journey 51 — notification preferences', () => {
     )
 
     await page.goto('/settings/notifications')
+    await expect(page).toHaveURL(/\/settings\?section=notifications$/)
     await expect(page.getByTestId('prefs-matrix-section')).toBeVisible()
-    await expect(page.getByTestId('prefs-dnd-section')).toBeVisible()
-    await expect(page.getByTestId('prefs-snoozes-section')).toBeVisible()
-    // Default in_app cell exists for first event type.
-    await expect(page.getByTestId('prefs-cell-document.shared-in_app')).toBeVisible()
   })
 
   test('toggling a cell + Save PUTs the matrix', async ({ page }) => {
@@ -63,18 +82,24 @@ test.describe('Journey 51 — notification preferences', () => {
     await page.route('**/api/v1/notifications/dnd', (r) =>
       r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ dnd: null }) }))
 
-    await page.goto('/settings/notifications')
+    await page.goto(SECTION)
     // Enable email for "comment.mention".
-    await page.getByTestId('prefs-cell-comment.mention-email').check()
-    await page.getByTestId('prefs-matrix-save').click()
+    const email = page.getByTestId('prefs-cell-comment.mention-email')
+    await expect(email).toHaveAttribute('aria-checked', 'false')
+    await email.click()
+    await expect(email).toHaveAttribute('aria-checked', 'true')
+    await page.getByTestId('unsaved-save').click()
     await expect.poll(() => putBody).not.toBeNull()
     expect(putBody.cells.some((c: any) =>
       c.event_type === 'comment.mention' && c.channel === 'email' && c.is_enabled === true)).toBe(true)
+    // The default stays delivering: email on must not silently stop in-app and push.
+    expect(putBody.cells.filter((c: any) => c.event_type === 'comment.mention' && c.is_enabled).length).toBe(3)
   })
 
   test('DND save and clear', async ({ page }) => {
     let dndState: any = null
     let putBody: any = null
+    let deleted = false
     await page.route('**/api/v1/notifications/preferences/matrix', (r) =>
       r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ cells: [] }) }))
     await page.route('**/api/v1/notifications/snoozes', (r) =>
@@ -87,19 +112,25 @@ test.describe('Journey 51 — notification preferences', () => {
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(dndState) })
       }
       if (m === 'DELETE') {
+        deleted = true
         dndState = null
         return route.fulfill({ status: 204, body: '' })
       }
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ dnd: dndState }) })
     })
 
-    await page.goto('/settings/notifications')
+    await page.goto(SECTION)
     await page.getByTestId('dnd-start').fill('22:00')
     await page.getByTestId('dnd-end').fill('07:00')
-    await page.getByTestId('dnd-save').click()
+    await page.getByTestId('unsaved-save').click()
     await expect.poll(() => putBody).not.toBeNull()
     expect(putBody.start).toBe('22:00')
     expect(putBody.end).toBe('07:00')
+
+    await page.getByTestId('dnd-clear').click()
+    await expect.poll(() => deleted).toBe(true)
+    await expect(page.getByTestId('dnd-start')).toHaveValue('')
+    await expect(page.getByTestId('dnd-start')).toBeFocused()
   })
 
   test('inbox snooze button POSTs /snooze with 60 minutes', async ({ page }) => {

@@ -1,6 +1,6 @@
 // CollaborativeEditor — conflict-free (CRDT) plain-text editing surface for
 // a (tenant, doc) room, backed by the same useYDoc + awareness + WS-auth +
-// Postgres-snapshot chain as RealtimePresence (ADR 0096 / §17.4).
+// Postgres-snapshot chain as the viewer's presence (usePresence; ADR 0096 / §17.4).
 //
 // Conflict-free by construction (Yjs Y.Text) — no merge dialogs. A
 // monospace textarea is bound two-way to ytext('content'); remote carets
@@ -31,8 +31,8 @@ interface RemoteCursor {
 
 const PALETTE = ['#3b82f6', '#10b981', '#f97316', '#8b5cf6', '#ec4899', '#06b6d4', '#eab308']
 
-// Deterministic per-user colour — same hash/palette as RealtimePresence so a
-// user is the same colour everywhere without server coordination.
+// Deterministic per-user colour, from the user id alone, so a user is the same
+// colour everywhere without server coordination.
 function colorForUser(id: string): string {
   let h = 0
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0

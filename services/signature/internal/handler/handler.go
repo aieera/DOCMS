@@ -32,7 +32,6 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/signatures/document/{documentId}", h.listByDocument)
 	mux.HandleFunc("POST /api/v1/signatures/requests/{id}/sign/{signerId}", limitBody(jsonBodyLimit, h.recordSignature))
 	mux.HandleFunc("POST /api/v1/signatures/requests/{id}/cancel", limitBody(jsonBodyLimit, h.cancelRequest))
-	mux.HandleFunc("GET /api/v1/signatures/verify/{documentId}", h.verify)
 	// ADR 0072 — PAdES-LTV validator. Body is the raw PDF bytes;
 	// content-type is application/pdf. Used by the "Re-validate"
 	// UX in the signature panel.
@@ -210,17 +209,6 @@ func (h *Handler) cancelRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
-}
-
-func (h *Handler) verify(w http.ResponseWriter, r *http.Request) {
-	tenantID := auth.TenantIDString(r)
-	docID := r.PathValue("documentId")
-	result, err := h.svc.Verify(r.Context(), tenantID, docID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

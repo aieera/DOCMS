@@ -56,6 +56,7 @@ export function SsoPage() {
   return (
     <div>
       <PageHeader
+        variant="section"
         title={t('identity.sso.title')}
         description={t('identity.sso.description')}
         actions={

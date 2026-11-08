@@ -157,6 +157,64 @@ func (s *Service) ListCheckpoints(ctx context.Context, tenantID string, limit in
 	return s.repo.ListCheckpoints(ctx, tenantID, limit)
 }
 
+// stepDecisionActions names what a workflow step's outcome did. Every outcome
+// travels on dms.workflow.step_transition.v1 (ADR 0064), and the trail has to
+// say which one happened: the document's Activity tab and the admin log see
+// only the action. source_event keeps the subject it arrived on.
+var stepDecisionActions = map[string]string{
+	"approve":  "dms.workflow.step_approved.v1",
+	"reject":   "dms.workflow.step_rejected.v1",
+	"delegate": "dms.workflow.step_delegated.v1",
+	"escalate": "dms.workflow.step_escalated.v1",
+	"recall":   "dms.workflow.step_recalled.v1",
+	"expire":   "dms.workflow.step_expired.v1",
+	"cancel":   "dms.workflow.step_cancelled.v1",
+}
+
+// auditAction is the action an event is recorded under: its own, except a
+// workflow step transition, which is recorded as the decision it carries.
+func auditAction(action string, data map[string]any) string {
+	if action == "dms.workflow.step_transition.v1" {
+		if named, ok := stepDecisionActions[strField(data, "outcome")]; ok {
+			return named
+		}
+	}
+	return action
+}
+
+// linkOnlyResource names the notify events whose payload resource is only the
+// notification's link: the record sits on the resource already, under the
+// domain event beside it. The notification consumer reads those same payload
+// keys, so the emitter cannot drop them. Such a row stays in the chain, on
+// its aggregate, and the resource's trail keeps one row per occurrence.
+var linkOnlyResource = map[string]bool{
+	"dms.notify.signature_completed.v1": true, // beside dms.signature.completed.v1
+}
+
+// eventResource is what an event is filed under. Resource type/id: prefer
+// explicit payload fields, else recover from the CloudEvents envelope's
+// `subject` attribute which the outbox publisher formats as
+// "<aggregateType>/<aggregateID>". That format covers every domain event the
+// outbox produces, so audit rows for document / version / workflow / etc.
+// events get resource fields populated without changes to those emitters.
+func eventResource(subject string, envelope, data map[string]any) (resourceType, resourceID string) {
+	if !linkOnlyResource[subject] {
+		resourceType = strField(data, "resource_type")
+		resourceID = strField(data, "resource_id")
+	}
+	if resourceType == "" || resourceID == "" {
+		if rt, rid, ok := splitEnvelopeSubject(strField(envelope, "subject")); ok {
+			if resourceType == "" {
+				resourceType = rt
+			}
+			if resourceID == "" {
+				resourceID = rid
+			}
+		}
+	}
+	return resourceType, resourceID
+}
+
 // IngestEvent derives an audit entry from a raw NATS CloudEvents envelope.
 func (s *Service) IngestEvent(ctx context.Context, subject string, raw []byte) error {
 	var envelope map[string]any
@@ -181,6 +239,7 @@ func (s *Service) IngestEvent(ctx context.Context, subject string, raw []byte) e
 	if action == "" {
 		action = subject
 	}
+	action = auditAction(action, data)
 
 	// Actor + IP: prefer the inner payload (an emitter that explicitly
 	// included them is the most authoritative source), then fall back
@@ -206,24 +265,7 @@ func (s *Service) IngestEvent(ctx context.Context, subject string, raw []byte) e
 		userAgent = strField(envelope, "vdmsuseragent")
 	}
 
-	// Resource type/id: prefer explicit payload fields, else recover
-	// from the CloudEvents envelope's `subject` attribute which the
-	// outbox publisher formats as "<aggregateType>/<aggregateID>".
-	// That format covers every domain event the outbox produces, so
-	// audit rows for document / version / workflow / etc. events get
-	// resource fields populated without changes to those emitters.
-	resourceType := strField(data, "resource_type")
-	resourceID := strField(data, "resource_id")
-	if resourceType == "" || resourceID == "" {
-		if rt, rid, ok := splitEnvelopeSubject(strField(envelope, "subject")); ok {
-			if resourceType == "" {
-				resourceType = rt
-			}
-			if resourceID == "" {
-				resourceID = rid
-			}
-		}
-	}
+	resourceType, resourceID := eventResource(subject, envelope, data)
 
 	event := &model.AuditEvent{
 		ID:            newID(),

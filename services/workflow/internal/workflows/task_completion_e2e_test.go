@@ -50,6 +50,12 @@ CREATE TABLE workflow_tasks (
 	created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
 	PRIMARY KEY (tenant_id, id)
 );
+CREATE TABLE workflow_instances (
+	tenant_id       UUID NOT NULL,
+	id              UUID NOT NULL DEFAULT gen_random_uuid(),
+	current_step_id TEXT,
+	PRIMARY KEY (tenant_id, id)
+);
 `
 
 // dbTaskActivities is the recording stub with CreateTask + CompleteTask

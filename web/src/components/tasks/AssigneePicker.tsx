@@ -8,6 +8,7 @@
 // which is admin-gated and 403s for members).
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 import { Search, X } from 'lucide-react'
 
 import { listUserDirectory, type DirectoryUser } from '@/api/auth'
@@ -20,7 +21,7 @@ export interface AssigneePickerProps {
   value: string[]
   onChange: (ids: string[]) => void
   disabled?: boolean
-  /** Rendered above the control; omit for a bare picker. */
+  /** Rendered above the control; '' for a bare picker. */
   label?: string
   /** Directory entries the caller already knows (avoids "Unknown user"
    *  chips for ids that a narrow search wouldn't return). */
@@ -31,9 +32,11 @@ export function AssigneePicker({
   value,
   onChange,
   disabled,
-  label = 'Assignees',
+  label,
   known = [],
 }: AssigneePickerProps) {
+  const { t } = useTranslation('common')
+  const heading = label ?? t('tasks.picker.assignees')
   const [query, setQuery] = useState('')
   const [debounced, setDebounced] = useState('')
 
@@ -66,13 +69,13 @@ export function AssigneePicker({
 
   return (
     <div className="space-y-2" data-testid="assignee-picker">
-      {label && <div className="text-sm font-medium">{label}</div>}
+      {heading && <div className="text-sm font-medium">{heading}</div>}
 
       {value.length > 0 && (
         <ul className="flex flex-wrap gap-1.5">
           {value.map((id) => {
             const u = byId.get(id)
-            const name = u?.display_name || u?.email || 'Unknown user'
+            const name = u?.display_name || u?.email || t('tasks.picker.unknown')
             return (
               <li key={id}>
                 <span
@@ -85,7 +88,7 @@ export function AssigneePicker({
                     <button
                       type="button"
                       onClick={() => remove(id)}
-                      aria-label={`Remove ${name}`}
+                      aria-label={t('tasks.picker.remove', { name })}
                       className="rounded-full p-0.5 hover:bg-muted"
                     >
                       <X className="h-3 w-3" />
@@ -104,8 +107,8 @@ export function AssigneePicker({
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search people…"
-            aria-label="Search people to assign"
+            placeholder={t('tasks.picker.search')}
+            aria-label={t('tasks.picker.search_label')}
             className="ps-7"
             data-testid="assignee-search"
           />
@@ -116,7 +119,7 @@ export function AssigneePicker({
             >
               {unselected.length === 0 ? (
                 <li className="px-2 py-1.5 text-xs text-muted-foreground">
-                  {isFetching ? 'Searching…' : 'No matches'}
+                  {isFetching ? t('tasks.picker.searching') : t('tasks.picker.no_matches')}
                 </li>
               ) : (
                 unselected.map((u) => (

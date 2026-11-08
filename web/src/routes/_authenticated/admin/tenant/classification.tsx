@@ -60,6 +60,7 @@ export function ClassificationPage() {
     // the start edge, so the tabs and their own panel did not line up.
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         noMargin
         title={t('protection.cls.title')}
         description={t('protection.cls.description')}

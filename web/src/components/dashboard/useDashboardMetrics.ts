@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 
 import { search } from '@/api/search'
 import { getMimeTypeLabel, lifecycleStateLabel } from '@/lib/formatters'
@@ -49,6 +50,13 @@ export interface DashboardMetrics {
 }
 
 export function useDashboardMetrics(): DashboardMetrics {
+  // The labels below (month names, lifecycle states, file types) are built
+  // through the i18n singleton, so the memo must follow the active language:
+  // `facets` keeps its reference when the language changes. Subscribing with
+  // useTranslation re-renders the hook's component on a language switch.
+  // resolvedLanguage is not always populated (see LanguageSelector).
+  const { i18n } = useTranslation('common')
+  const language = i18n.resolvedLanguage ?? i18n.language
   const query = useQuery({
     queryKey: dashboardMetricsKey,
     // Each facet widget shows its own failure and Retry, so the global
@@ -78,7 +86,9 @@ export function useDashboardMetrics(): DashboardMetrics {
       fileTypesTotal,
       contributors: toSlices(facets?.author, (v) => v, 5, denominator(facets?.author)),
     }
-  }, [facets])
+  // `language` is not read inside: it is the cache key for the labels above.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [facets, language])
 
   return {
     ...derived,

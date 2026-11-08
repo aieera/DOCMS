@@ -43,11 +43,13 @@ export function SignaturesPanel({ documentId }: Props) {
   const pending = (reqsQ.data ?? []).filter((r) =>
     r.status === 'pending' || r.status === 'in_progress',
   )
+  const finished = (reqsQ.data ?? []).some((r) => r.status === 'completed')
 
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)] p-4" data-testid="signatures-panel">
       <header className="mb-2 flex items-center justify-between">
-        <h3 className="text-sm font-semibold">Signatures</h3>
+        {/* An inspector section under the document title (h1): h2, like the other tabs (C-M-12). */}
+        <h2 className="text-sm font-semibold">Signatures</h2>
         <Link
           to="/signatures/send/$documentId"
           params={{ documentId }}
@@ -64,7 +66,7 @@ export function SignaturesPanel({ documentId }: Props) {
           "Unsigned" result and confuses users (per QA feedback). */}
       {(reqsQ.data ?? []).length > 0 && (
         <div className="mb-3">
-          <SignatureValidityBadge documentId={documentId} tier1={null} />
+          <SignatureValidityBadge documentId={documentId} tier1={null} autoValidate={finished} />
         </div>
       )}
 

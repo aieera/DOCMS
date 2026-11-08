@@ -81,15 +81,17 @@ export async function getOCR(documentId: string, versionId: string): Promise<OCR
  * defers to the per-tenant/doc-type config. */
 export type ForceEngine = 'surya' | 'printed' | 'handwriting' | 'auto'
 
+// `suppressErrorToast` (client-side only): for a caller that reports a failure itself, once.
 export async function rerunOCR(
   documentId: string,
   versionId: string,
-  opts: { forceEngine?: ForceEngine } = {},
+  opts: { forceEngine?: ForceEngine; suppressErrorToast?: boolean } = {},
 ): Promise<{ status: string; event_id: string }> {
   const url = `/documents/${documentId}/versions/${versionId}/ocr/rerun${
     opts.forceEngine ? `?force=${opts.forceEngine}` : ''
   }`
-  const { data } = await api.post<{ status: string; event_id: string }>(url)
+  const quiet = opts.suppressErrorToast ? ({ suppressErrorToast: true } as Parameters<typeof api.post>[2]) : undefined
+  const { data } = await api.post<{ status: string; event_id: string }>(url, undefined, quiet)
   return data
 }
 

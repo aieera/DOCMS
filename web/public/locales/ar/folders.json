@@ -1,35 +1,13 @@
 {
   "actions": {
-    "open": "فتح",
-    "rename": "إعادة تسمية",
-    "delete": "حذف",
     "cancel": "إلغاء",
-    "save": "حفظ",
     "create": "إنشاء مجلّد",
-    "new_folder": "مجلّد جديد",
-    "make_private": "اجعله خاصاً",
-    "make_shared": "اجعله مشتركاً",
-    "manage_access": "إدارة الوصول"
+    "new_folder": "مجلّد جديد"
   },
-  "actions_aria_label": "إجراءات المجلّد",
-  "breadcrumb_label": "مسار المجلّدات",
-  "card_aria_label": "افتح المجلّد {{name}}",
-  "delete_confirm": {
-    "title": "حذف المجلّد؟",
-    "description": "حذف \"{{name}}\"؟ يجب أن يكون فارغاً (لا مستندات ولا مجلّدات فرعية) قبل الحذف.",
-    "confirm": "حذف المجلّد"
-  },
-  "empty_folder": "مجلّد فارغ",
   "empty_state": {
     "title": "هذا المجلّد فارغ",
     "description": "أسقط ملفات للرفع هنا أو أنشئ مجلّداً فرعياً."
   },
-  "item_count_few": "{{count}} عناصر",
-  "item_count_many": "{{count}} عنصراً",
-  "item_count_one": "عنصر واحد",
-  "item_count_other": "{{count}} عنصر",
-  "item_count_two": "عنصران",
-  "item_count_zero": "لا عناصر",
   "manage_access_dialog": {
     "title": "إدارة الوصول للمجلّد",
     "description": "يمكن لهؤلاء المستخدمين والمجموعات رؤية المجلّد والعمل عليه. المالك له الوصول دائماً.",
@@ -50,23 +28,6 @@
     "name_label": "اسم المجلّد",
     "name_placeholder": "مثال: العقود",
     "visibility_label": "من يستطيع رؤية هذا المجلّد؟"
-  },
-  "private_label": "خاص",
-  "private_tooltip": "ظاهر لك فقط وللأشخاص الذين منحتهم الوصول",
-  "rename_dialog": {
-    "title": "إعادة تسمية المجلّد",
-    "name_label": "الاسم الجديد"
-  },
-  "shared_with_me": {
-    "title": "تمت مشاركته معي",
-    "description": "المجلّدات التي منحك آخرون الوصول إليها، عبر كل مساحات العمل.",
-    "empty_title": "لا توجد مشاركات بعد",
-    "empty_description": "ستظهر هنا المجلّدات التي تُشارَك معك، مباشرة أو عبر مجموعة.",
-    "error": "تعذّر تحميل المجلّدات المشاركة.",
-    "via_user": "مشاركة معك",
-    "via_group": "عبر مجموعة",
-    "via_group_tooltip": "تستطيع رؤية هذا المجلّد لأن مجموعة تنتمي إليها قد مُنحت الوصول.",
-    "open_aria": "افتح المجلّد المشارك {{name}}"
   },
   "toasts": {
     "created": "تم إنشاء المجلّد",

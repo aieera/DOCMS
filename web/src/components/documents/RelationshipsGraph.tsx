@@ -2,41 +2,49 @@
 //
 // Renders the (doc, depth=2) subgraph via cytoscape.js + dagre layout.
 // Click a node → navigate to that doc. Click an edge → open a metadata
-// side panel. Admin/owner gets an "Add edge" affordance for manual
-// linking until the Phase 2 extractor lands.
+// side panel. Admin/owner gets a "Link document" affordance for manual
+// linking until the Phase 2 extractor lands. Every word is in the `documents`
+// catalogue (`viewer.relationships.*`): end users never read "edge".
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { formatDateTime } from '@/lib/formatters'
+import { formatDateTime, formatNumber, formatPercent } from '@/lib/formatters'
 import cytoscape, { type Core, type ElementDefinition } from 'cytoscape'
 import dagre from 'cytoscape-dagre'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppMutation } from '@/hooks/useAppMutation'
 import { useNavigate } from '@tanstack/react-router'
-import { AlertTriangle, Network, Plus, RotateCcw, Search as SearchIcon, Trash2 } from 'lucide-react'
+import { AlertTriangle, Network, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import {
-  getContractGraph,
-  createContractEdge,
-  deleteContractEdge,
-  type EdgeType,
-  type GraphEdge,
-} from '@/api/contractGraph'
-import { api } from '@/api/client'
+import { getContractGraph, deleteContractEdge, type GraphEdge } from '@/api/contractGraph'
 import { Spinner } from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/shadcn/button'
-import { Input } from '@/components/ui/shadcn/input'
-import { Dialog } from '@/components/ui/Dialog'
+import { cn } from '@/lib/cn'
 import { useAuthStore } from '@/store/authStore'
+
+import { edgeTypeLabel } from './edgeTypes'
+import { LinkDocumentDialog } from './LinkDocumentDialog'
 
 // Register dagre layout once at module load.
 cytoscape.use(dagre)
 
+// The metadata keys the app writes, as words; any other key is the API's own and is shown as it is.
+const META_LABEL: Record<string, string> = {
+  note: 'viewer.relationships.meta.note',
+  source: 'viewer.relationships.meta.source',
+}
+// The most nodes the API returns; past it the graph says it was cut.
+const GRAPH_NODE_LIMIT = 500
+
 interface Props {
   documentId: string
   workspaceId: string
+  /** Classes merged over the graph box's (`h-[480px] w-full …`): the viewer sizes it to 420px. */
+  graphClassName?: string
 }
 
-export function RelationshipsGraph({ documentId, workspaceId }: Props) {
+export function RelationshipsGraph({ documentId, workspaceId, graphClassName }: Props) {
+  const { t } = useTranslation('documents')
   const navigate = useNavigate()
   const qc = useQueryClient()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -61,11 +69,11 @@ export function RelationshipsGraph({ documentId, workspaceId }: Props) {
   const deleteMut = useAppMutation({
     mutationFn: (edge: GraphEdge) => deleteContractEdge(edge.src, edge.id),
     onSuccess: () => {
-      toast.success('Edge removed')
+      toast.success(t('viewer.relationships.removed'))
       setSelectedEdge(null)
       invalidate()
     },
-    onError: (e: unknown) => toast.error(`Delete failed: ${(e as Error).message ?? String(e)}`),
+    onError: () => toast.error(t('viewer.relationships.remove_failed')),
   })
 
   const elements: ElementDefinition[] = useMemo(() => {
@@ -74,17 +82,18 @@ export function RelationshipsGraph({ documentId, workspaceId }: Props) {
     for (const n of data.nodes) {
       els.push({
         group: 'nodes',
-        data: { id: n.id, label: truncate(n.title), isRoot: n.is_root ? 1 : 0 },
+        data: { id: n.id, label: truncate(n.title, t('viewer.relationships.untitled')), isRoot: n.is_root ? 1 : 0 },
       })
     }
     for (const e of data.edges) {
       els.push({
         group: 'edges',
-        data: { id: e.id, source: e.src, target: e.dst, label: e.type, edge: e },
+        // `type` is the API's value (the line colours select on it); `label` is the word drawn.
+        data: { id: e.id, source: e.src, target: e.dst, type: e.type, label: t(edgeTypeLabel(e.type)), edge: e },
       })
     }
     return els
-  }, [data])
+  }, [data, t])
 
   useEffect(() => {
     if (!containerRef.current || elements.length === 0) return
@@ -134,11 +143,11 @@ export function RelationshipsGraph({ documentId, workspaceId }: Props) {
           },
         },
         {
-          selector: 'edge[label = "supersedes"]',
+          selector: 'edge[type = "supersedes"]',
           style: { 'line-color': '#dc2626', 'target-arrow-color': '#dc2626' },
         },
         {
-          selector: 'edge[label = "amends"]',
+          selector: 'edge[type = "amends"]',
           style: { 'line-color': '#2563eb', 'target-arrow-color': '#2563eb' },
         },
       ],
@@ -170,10 +179,10 @@ export function RelationshipsGraph({ documentId, workspaceId }: Props) {
         className="flex flex-col items-start gap-2 rounded-md border border-red-500/40 bg-red-50/60 p-4 text-sm dark:bg-red-950/20"
         data-testid="relationships-error"
       >
-        <span>Failed to load relationships: {(error as Error).message}</span>
+        <span>{t('viewer.relationships.load_failed')}</span>
         <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}>
-          <RotateCcw className="me-1 h-3 w-3" />
-          {isFetching ? 'Retrying…' : 'Retry'}
+          <RotateCcw aria-hidden="true" className="me-1 h-3 w-3" />
+          {isFetching ? t('viewer.relationships.retrying') : t('common:actions.retry')}
         </Button>
       </div>
     )
@@ -181,19 +190,17 @@ export function RelationshipsGraph({ documentId, workspaceId }: Props) {
   if (!data || data.edges.length === 0) {
     return (
       <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-        <Network className="h-8 w-8" />
-        <p>No relationships yet.</p>
-        <p className="text-xs">
-          Edges are added by the future contract-reference extractor or
-          manually by admins.
-        </p>
+        <Network aria-hidden="true" className="h-8 w-8" />
+        <p>{t('viewer.relationships.empty_title')}</p>
+        {/* What to link is said only to whoever has the button; a member reads what will appear. */}
+        <p className="text-xs">{t(isAdmin ? 'viewer.relationships.empty_hint' : 'viewer.relationships.empty_hint_member')}</p>
         {isAdmin && (
           <Button variant="outline" size="sm" onClick={() => setAddOpen(true)}>
-            <Plus className="me-1 h-3.5 w-3.5" /> Add edge
+            <Plus aria-hidden="true" className="me-1 h-3.5 w-3.5" /> {t('viewer.relationships.link')}
           </Button>
         )}
         {addOpen && (
-          <AddEdgeDialog
+          <LinkDocumentDialog
             documentId={documentId}
             onClose={() => setAddOpen(false)}
             onCreated={() => { setAddOpen(false); invalidate() }}
@@ -208,39 +215,38 @@ export function RelationshipsGraph({ documentId, workspaceId }: Props) {
       {isAdmin && (
         <div className="flex items-center justify-end">
           <Button variant="outline" size="sm" onClick={() => setAddOpen(true)}>
-            <Plus className="me-1 h-3.5 w-3.5" /> Add edge
+            <Plus aria-hidden="true" className="me-1 h-3.5 w-3.5" /> {t('viewer.relationships.link')}
           </Button>
         </div>
       )}
       {data.truncated && (
         <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-warning-strong">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5" />
-          <span>
-            Graph truncated to 500 nodes — increase depth carefully or filter by edge type.
-          </span>
+          <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5" />
+          <span>{t('viewer.relationships.truncated', { limit: formatNumber(GRAPH_NODE_LIMIT) })}</span>
         </div>
       )}
       <div
         ref={containerRef}
-        className="h-[480px] w-full rounded-md border border-border bg-card"
+        className={cn('h-[480px] w-full rounded-md border border-border bg-card', graphClassName)}
         data-testid="contract-graph"
       />
       {selectedEdge && (
         <aside className="rounded-md border border-border bg-card p-3 text-sm">
           <div className="flex items-center justify-between">
-            <strong className="capitalize">{selectedEdge.type}</strong>
+            <strong>{t(edgeTypeLabel(selectedEdge.type))}</strong>
             <button
+              type="button"
               className="text-xs text-muted-foreground hover:underline"
               onClick={() => setSelectedEdge(null)}
             >
-              close
+              {t('common:actions.close')}
             </button>
           </div>
           <dl className="mt-2 space-y-1 text-xs">
-            <Row label="Confidence" value={`${(selectedEdge.confidence * 100).toFixed(0)}%`} />
-            <Row label="Created" value={formatDateTime(selectedEdge.created_at)} />
+            <Row label={t('viewer.relationships.confidence')} value={formatPercent(selectedEdge.confidence)} />
+            <Row label={t('viewer.relationships.created')} value={formatDateTime(selectedEdge.created_at)} />
             {Object.entries(selectedEdge.metadata).map(([k, v]) => (
-              <Row key={k} label={k} value={String(v)} />
+              <Row key={k} label={META_LABEL[k] ? t(META_LABEL[k]) : k} value={String(v)} />
             ))}
           </dl>
           {/* Delete is only allowed for outbound edges (src === current
@@ -253,14 +259,14 @@ export function RelationshipsGraph({ documentId, workspaceId }: Props) {
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  if (confirm(`Remove this "${selectedEdge.type}" edge?`)) {
+                  if (confirm(t('viewer.relationships.remove_confirm', { type: t(edgeTypeLabel(selectedEdge.type)) }))) {
                     deleteMut.mutate(selectedEdge)
                   }
                 }}
                 disabled={deleteMut.isPending}
               >
-                <Trash2 className="me-1 h-3.5 w-3.5 text-destructive" />
-                Delete edge
+                <Trash2 aria-hidden="true" className="me-1 h-3.5 w-3.5 text-destructive" />
+                {t('viewer.relationships.remove')}
               </Button>
             </div>
           )}
@@ -268,166 +274,13 @@ export function RelationshipsGraph({ documentId, workspaceId }: Props) {
       )}
 
       {addOpen && (
-        <AddEdgeDialog
+        <LinkDocumentDialog
           documentId={documentId}
           onClose={() => setAddOpen(false)}
           onCreated={() => { setAddOpen(false); invalidate() }}
         />
       )}
     </div>
-  )
-}
-
-interface SearchHit {
-  document_id: string
-  title?: string
-  workspace_name?: string
-  mime_type?: string
-}
-
-// AddEdgeDialog — Phase-1 manual edge creation (ADR 0099). Picks a
-// target doc via /search and asks the user to label the relationship.
-// The backend UPSERTs on the (src, dst, edge_type) triplet so a
-// re-submit of the same edge is idempotent rather than failing.
-function AddEdgeDialog({
-  documentId,
-  onClose,
-  onCreated,
-}: {
-  documentId: string
-  onClose: () => void
-  onCreated: () => void
-}) {
-  const [pickerQ, setPickerQ] = useState('')
-  const [targetId, setTargetId] = useState<string | null>(null)
-  const [targetTitle, setTargetTitle] = useState('')
-  const [edgeType, setEdgeType] = useState<EdgeType>('references')
-  const [note, setNote] = useState('')
-
-  const search = useQuery({
-    queryKey: ['edge-picker', pickerQ],
-    queryFn: async () => {
-      if (pickerQ.trim().length < 2) return [] as SearchHit[]
-      const { data } = await api.get<{ results?: SearchHit[]; hits?: SearchHit[] } | SearchHit[]>(
-        `/search?q=${encodeURIComponent(pickerQ)}&limit=10`,
-      )
-      const list = Array.isArray(data) ? data : data?.results ?? data?.hits ?? []
-      return list.filter((h) => h.document_id && h.document_id !== documentId)
-    },
-    enabled: pickerQ.trim().length >= 2,
-  })
-
-  const mut = useAppMutation({
-    mutationFn: () => createContractEdge({
-      documentId,
-      targetDocumentId: targetId!,
-      edgeType,
-      metadata: note ? { note, source: 'manual' } : { source: 'manual' },
-    }),
-    onSuccess: () => {
-      toast.success('Edge added')
-      onCreated()
-    },
-    onError: (e: unknown) => toast.error(`Add failed: ${(e as Error).message ?? String(e)}`),
-  })
-
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => { if (!o) onClose() }}
-      title="Add relationship"
-      description="Manually link this document to another. Links you add here always take precedence over any automatically detected ones."
-      size="lg"
-    >
-      <div className="space-y-3">
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-muted-foreground">Target document</label>
-          <div className="flex items-center gap-2 rounded-md border border-border bg-card px-2">
-            <SearchIcon className="h-4 w-4 text-muted-foreground" />
-            <Input
-              value={pickerQ}
-              onChange={(e) => setPickerQ(e.target.value)}
-              placeholder="Search by title…"
-              className="border-0 bg-transparent focus-visible:ring-0"
-            />
-          </div>
-          {pickerQ.trim().length >= 2 && (
-            <div className="max-h-48 overflow-y-auto rounded-md border border-border bg-background">
-              {search.isLoading && (
-                <div className="p-2 text-xs text-muted-foreground">Searching…</div>
-              )}
-              {!search.isLoading && (search.data ?? []).length === 0 && (
-                <div className="p-2 text-xs text-muted-foreground">No matches.</div>
-              )}
-              {(search.data ?? []).map((h) => {
-                const active = targetId === h.document_id
-                return (
-                  <button
-                    key={h.document_id}
-                    type="button"
-                    onClick={() => {
-                      setTargetId(h.document_id)
-                      setTargetTitle(h.title ?? h.document_id)
-                    }}
-                    className={`flex w-full flex-col gap-0.5 border-b border-border px-2 py-1.5 text-start text-sm last:border-0 hover:bg-accent ${
-                      active ? 'bg-accent' : ''
-                    }`}
-                  >
-                    <span className="font-medium">{h.title || '(untitled)'}</span>
-                    <span className="text-[11px] text-muted-foreground">
-                      {h.workspace_name ?? '—'} · {h.mime_type ?? 'unknown'}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-          {targetId && (
-            <p className="text-xs text-muted-foreground">
-              Selected: <strong className="text-foreground">{targetTitle}</strong>
-            </p>
-          )}
-        </div>
-
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-muted-foreground">Relationship</label>
-          <div className="flex gap-2">
-            {(['references', 'amends', 'supersedes'] as EdgeType[]).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setEdgeType(t)}
-                className={`flex-1 rounded-md border px-2 py-1.5 text-sm capitalize transition-colors ${
-                  edgeType === t
-                    ? 'border-violet-500/50 bg-violet-50/40 dark:bg-violet-950/15'
-                    : 'border-border bg-card hover:bg-accent'
-                }`}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <Input
-          label="Note (optional)"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="e.g. Section 5.2 — indemnification override"
-        />
-
-        <div className="flex items-center justify-end gap-2 pt-2">
-          <Button variant="ghost" onClick={onClose} disabled={mut.isPending}>Cancel</Button>
-          <Button
-            onClick={() => mut.mutate()}
-            disabled={!targetId || mut.isPending}
-          >
-            {mut.isPending ? <Spinner className="me-1 h-4 w-4" /> : <Plus className="me-1 h-4 w-4" />}
-            Add edge
-          </Button>
-        </div>
-      </div>
-    </Dialog>
   )
 }
 
@@ -440,7 +293,7 @@ function Row({ label, value }: { label: string; value: string }) {
   )
 }
 
-function truncate(s: string, n = 32) {
-  if (!s) return '(untitled)'
+function truncate(s: string, untitled: string, n = 32) {
+  if (!s) return untitled
   return s.length > n ? s.slice(0, n - 1) + '…' : s
 }

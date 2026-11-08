@@ -651,7 +651,7 @@ async def _persist_redacted_version(
 async def _mark_job_failed(*, tenant_id: str, job_id: str, error: str) -> None:
     from app.persist import get_pool
     pool = await get_pool()
-    async with pool.acquire() as conn:
+    async with pool.acquire() as conn, conn.transaction():
         await conn.execute(
             "SELECT set_config('app.current_tenant', $1, true)", tenant_id,
         )
@@ -998,7 +998,7 @@ async def _persist_redacted_document_version(
 async def _mark_redaction_failed(*, tenant_id: str, redaction_id: str, error: str) -> None:
     from app.persist import get_pool
     pool = await get_pool()
-    async with pool.acquire() as conn:
+    async with pool.acquire() as conn, conn.transaction():
         await conn.execute(
             "SELECT set_config('app.current_tenant', $1, true)", tenant_id,
         )

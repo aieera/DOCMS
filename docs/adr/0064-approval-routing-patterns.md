@@ -40,6 +40,21 @@ semantics across the rest of the system:
    delegate, escalate, recall, expire) must record the actor, the
    delegate (if any), and the original-vs-effective identity pair.
 
+> **Amended 2026-11-07 (QA fix wave).** The shape below was not what the
+> service implemented, and the difference lost every approver the editor
+> saved: the backend decodes `assignee_id`, the editor sent `assignee: {type,
+> value}`, and the decoder drops an unknown field. The wire name is now
+> `assignee_id`, a user id, on both sides;
+> `docs/api/workflow-examples/editor-save-payload.json` pins it from the web
+> and Go tests. The service validates a definition at save and at start
+> (`model.ValidateSteps`) against what `ApprovalWorkflow` runs, so these parts
+> of the shape are refused until the engine runs them: group and dynamic
+> assignees, `parallel` and `notification` steps, and `on_true` / `on_false` as
+> step ids (the engine decodes nested steps). Who may recall, and what a run
+> records when it ends, stay as written here; a run's end is now written to
+> `workflow_instances` by the `FinishInstance` activity, or by the service's
+> `RunReconciler` for a run that ended without it.
+
 ## Decision
 
 ### Definition shape (canonical JSON Schema)

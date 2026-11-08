@@ -6,6 +6,9 @@
 
 import { test, expect } from '@playwright/test'
 
+import { mockViewerHotPath } from './support/viewerMocks'
+import { signInWithPassword } from './support/auth'
+
 const TENANT_ID    = '00000000-0000-0000-0000-000000000100'
 const USER_ID      = '00000000-0000-0000-0000-000000000001'
 const WORKSPACE_ID = '00000000-0000-0000-0000-000000000200'
@@ -15,6 +18,9 @@ const ENTITY_ID    = '00000000-0000-0000-0000-000000001111'
 
 test.describe('Journey 08 — NER entities tab', () => {
   test.beforeEach(async ({ page }) => {
+    // The viewer's hot path, first: the catch-all abort (later routes win), the watermark status and
+    // the signed URL of the file (404: no journey here needs a drawn page).
+    await mockViewerHotPath(page)
     // Auth — same pattern as 01-login.
     await page.route('**/api/v1/auth/login', async (route) => {
       await route.fulfill({
@@ -126,17 +132,14 @@ test.describe('Journey 08 — NER entities tab', () => {
 
     // Sign in to bypass the auth gate.
     await page.goto('/login')
-    await page.getByLabel(/email/i).fill('alice@example.com')
-    await page.getByLabel('Password', { exact: true }).fill('correct-horse-battery-staple')
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await signInWithPassword(page, { email: 'alice@example.com', password: 'correct-horse-battery-staple' })
   })
 
   test('opens Entities tab and shows grouped + highlighted entities', async ({ page }) => {
     await page.goto(`/workspaces/${WORKSPACE_ID}/documents/${DOCUMENT_ID}`)
 
-    // Switch to the Entities tab.
-    await page.getByTestId('tabgroup-analysis').click()
-    await page.getByTestId('tab-entities').click()
+    // The viewer's inspector: the Entities tab.
+    await page.getByRole('tab', { name: 'Entities' }).click()
 
     // Header summarizes total + group count.
     await expect(page.getByText('4 entities')).toBeVisible()
@@ -173,8 +176,7 @@ test.describe('Journey 08 — NER entities tab', () => {
     })
 
     await page.goto(`/workspaces/${WORKSPACE_ID}/documents/${DOCUMENT_ID}`)
-    await page.getByTestId('tabgroup-analysis').click()
-    await page.getByTestId('tab-entities').click()
+    await page.getByRole('tab', { name: 'Entities' }).click()
 
     // Click the per-row Relabel pencil for the "John Doe" row.
     const johnRow = page.getByRole('listitem').filter({ hasText: 'John Doe' }).first()

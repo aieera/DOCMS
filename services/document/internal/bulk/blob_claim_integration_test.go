@@ -112,3 +112,100 @@ func TestBulkImport_ForeignBlobRejected(t *testing.T) {
 	require.False(t, res.GetSuccess(), "a held document must not be re-versioned by import")
 	require.Zero(t, versionsOf(next))
 }
+
+// A re-import with different bytes is a new version like any other: an
+// approved document goes back to draft (QA finding 4).
+func TestBulkImport_NewBytesReopenAnApprovedDocument(t *testing.T) {
+	ctx, svc, pool, tenant := bulkFixture(t)
+	svc.SetIntegrityGuard(service.New(pool, repository.New(pool), allowAll{}, zerolog.Nop()))
+	caller, err := auth.GetUserID(ctx)
+	require.NoError(t, err)
+
+	importDoc := func(blob uuid.UUID) *sedocv1.BulkItemResult {
+		t.Helper()
+		resp, err := svc.ProcessBatch(ctx, tenant, &sedocv1.BulkImportRequest{RequestId: uuid.NewString(), Items: []*sedocv1.BulkItem{
+			{Resource: &sedocv1.BulkItem_Workspace{Workspace: &sedocv1.BulkWorkspace{ExternalId: "W-1", Name: "WS"}}},
+			{Resource: &sedocv1.BulkItem_Document{Document: &sedocv1.BulkDocument{
+				ExternalId: "IMP-9", Title: "IMP-9", WorkspaceExternalId: "W-1", ContentBlobId: blob.String(),
+			}}},
+		}})
+		require.NoError(t, err)
+		require.True(t, resp.GetResults()[1].GetSuccess(), resp.GetResults()[1].GetError())
+		return resp.GetResults()[1]
+	}
+
+	first := seedUploaded(ctx, t, pool, tenant, caller)
+	docID := uuid.MustParse(importDoc(first).GetInternalId())
+	_, err = pool.Exec(ctx, `UPDATE documents SET lifecycle_state = 'active' WHERE tenant_id = $1 AND id = $2`, tenant, docID)
+	require.NoError(t, err)
+	state := func() string {
+		var s string
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT lifecycle_state FROM documents WHERE tenant_id = $1 AND id = $2`, tenant, docID).Scan(&s))
+		return s
+	}
+
+	importDoc(first)
+	require.Equal(t, "active", state(), "re-importing the same blob changes nothing")
+
+	importDoc(seedUploaded(ctx, t, pool, tenant, caller))
+	require.Equal(t, "draft", state())
+}
+
+type declaredRecords map[uuid.UUID]bool
+
+func (d declaredRecords) IsDeclaredRecord(_ context.Context, _, documentID uuid.UUID) (bool, error) {
+	return d[documentID], nil
+}
+
+// A re-import is a new version like any other, so it stops where CreateVersion
+// stops: a WORM lock and a declared record both refuse different bytes. The
+// same blob again changes nothing, so neither has anything to refuse.
+func TestBulkImport_LockedDocumentsTakeNoNewVersion(t *testing.T) {
+	ctx, svc, pool, tenant := bulkFixture(t)
+	records := declaredRecords{}
+	guard := service.New(pool, repository.New(pool), allowAll{}, zerolog.Nop())
+	guard.SetRecordsChecker(records)
+	svc.SetIntegrityGuard(guard)
+	caller, err := auth.GetUserID(ctx)
+	require.NoError(t, err)
+
+	importDoc := func(extID string, blob uuid.UUID) *sedocv1.BulkItemResult {
+		t.Helper()
+		resp, err := svc.ProcessBatch(ctx, tenant, &sedocv1.BulkImportRequest{RequestId: uuid.NewString(), Items: []*sedocv1.BulkItem{
+			{Resource: &sedocv1.BulkItem_Workspace{Workspace: &sedocv1.BulkWorkspace{ExternalId: "W-1", Name: "WS"}}},
+			{Resource: &sedocv1.BulkItem_Document{Document: &sedocv1.BulkDocument{
+				ExternalId: extID, Title: extID, WorkspaceExternalId: "W-1", ContentBlobId: blob.String(),
+			}}},
+		}})
+		require.NoError(t, err)
+		return resp.GetResults()[1]
+	}
+	lock := map[string]func(doc uuid.UUID){
+		"WORM": func(doc uuid.UUID) {
+			_, err := pool.Exec(ctx, `UPDATE documents SET worm_retain_until = now() + interval '1 day'
+				WHERE tenant_id = $1 AND id = $2`, tenant, doc)
+			require.NoError(t, err)
+		},
+		"record": func(doc uuid.UUID) { records[doc] = true },
+	}
+	for name, apply := range lock {
+		t.Run(name, func(t *testing.T) {
+			first := seedUploaded(ctx, t, pool, tenant, caller)
+			res := importDoc(name, first)
+			require.True(t, res.GetSuccess(), res.GetError())
+			apply(uuid.MustParse(res.GetInternalId()))
+
+			res = importDoc(name, first)
+			require.True(t, res.GetSuccess(), "re-importing the head changes nothing: %s", res.GetError())
+
+			next := seedUploaded(ctx, t, pool, tenant, caller)
+			res = importDoc(name, next)
+			require.False(t, res.GetSuccess(), "a locked document must not be re-versioned by import")
+			var n int
+			require.NoError(t, pool.QueryRow(ctx,
+				`SELECT count(*) FROM document_versions WHERE tenant_id = $1 AND content_blob_id = $2`, tenant, next).Scan(&n))
+			require.Zero(t, n)
+		})
+	}
+}

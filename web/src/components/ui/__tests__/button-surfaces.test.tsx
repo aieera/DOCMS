@@ -48,7 +48,8 @@ describe('flat Button/Card/Badge surfaces', () => {
       'rounded-full',
       'bg-primary',
       'px-1',
-      'text-[11px]',
+      'text-[10px]',
+      'font-semibold',
       'text-primary-foreground',
     )
   })

@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import { invalidateTagSuggestions } from '@/hooks/queryInvalidation'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppMutation } from '@/hooks/useAppMutation'
-import { toast } from 'sonner'
 import { Check, ChevronRight, Sparkles, X } from 'lucide-react'
 
 import {
@@ -11,11 +12,26 @@ import {
   type ReviewAction,
   type TagSuggestion,
 } from '@/api/intelligence'
+import { BdiSentence } from '@/components/shared/BdiSentence'
 import { Badge } from '@/components/ui/shadcn/badge'
 import { Button } from '@/components/ui/shadcn/button'
+import { isolate } from '@/lib/bidi'
+import { formatNumber, formatPercent } from '@/lib/formatters'
+import { notify } from '@/lib/notify'
 
 interface Props {
   documentId: string
+  /**
+   * `panel` (default) is the full review list. `callout` is the details pane's one-suggestion card
+   * (the best pending tag with Accept and Dismiss); it renders only while something is pending, and
+   * a link opens the full panel under it for the rest.
+   */
+  variant?: 'panel' | 'callout'
+  /**
+   * A frozen document (legal hold): the suggestions are neither shown nor fetched, so there is no
+   * Accept to offer. The server's review has no hold check of its own, so the UI is the guard.
+   */
+  readOnly?: boolean
 }
 
 const HIGH_CONFIDENCE = 0.9
@@ -38,43 +54,64 @@ function bandColor(confidence: number): string {
   return 'bg-warning'
 }
 
-function sourceLabel(source: TagSuggestion['source']): string {
-  return ({ ner: 'NER', classification: 'Class', llm: 'LLM', pattern: 'Pat' } as const)[source]
+function sourceLabel(source: TagSuggestion['source'], t: TFunction): string {
+  switch (source) {
+    case 'ner':
+      return t('explorer.pane.source_ner')
+    case 'classification':
+      return t('explorer.pane.source_classification')
+    case 'llm':
+      return t('explorer.pane.source_llm')
+    case 'pattern':
+      return t('explorer.pane.source_pattern')
+  }
 }
 
-export function TagSuggestionsPanel({ documentId }: Props) {
+export function TagSuggestionsPanel({ documentId, variant = 'panel', readOnly = false }: Props) {
+  const { t } = useTranslation('common')
+  const titleId = useId()
   const qc = useQueryClient()
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set())
   const [openGroups, setOpenGroups] = useState<Set<string>>(new Set())
+  const [expanded, setExpanded] = useState(false)
+  const callout = variant === 'callout'
 
   const { data, isLoading } = useQuery({
     queryKey: ['tag-suggestions', documentId],
-    queryFn: () => listTagSuggestions(documentId),
+    // The callout shows nothing for a list it cannot fetch (a nudge, with no error state), so no toast
+    // either; the full panel has no such silence and keeps the client's own.
+    queryFn: () => listTagSuggestions(documentId, callout ? { suppressErrorToast: true } : undefined),
     // Poll only while suggestions are still being generated — once the
     // pipeline has produced any rows, stop polling. The mutation that
     // accepts/rejects already invalidates on success, so the panel
     // refreshes on user action without needing the background tick.
+    // The callout sits in a pane that is open all day: it never polls.
     refetchInterval: (q) => {
+      if (callout) return false
       const arr = q.state.data as unknown[] | undefined
       return arr === undefined || arr.length === 0 ? 15_000 : false
     },
     staleTime: 60_000,
     refetchOnWindowFocus: false,
+    enabled: !readOnly,
   })
 
   const review = useAppMutation({
-    mutationFn: (actions: ReviewAction[]) => reviewTagSuggestions(documentId, actions),
+    // The panel reports a failed review itself (onError below), so the client's generic toast stays off.
+    mutationFn: (actions: ReviewAction[]) => reviewTagSuggestions(documentId, actions, { suppressErrorToast: true }),
     onSuccess: (res) => {
       void invalidateTagSuggestions(qc)
       qc.invalidateQueries({ queryKey: ['document', documentId] })
-      const acc = res.accepted_count
-      const rej = res.rejected_count
-      toast.success(
-        `${acc ? `Accepted ${acc} ` : ''}${acc && rej ? '· ' : ''}${rej ? `Rejected ${rej}` : ''}`.trim() ||
-          'Reviewed',
-      )
+      // Counts arrive as numbers today, but the gateway sends int64 fields as strings.
+      const acc = Number(res.accepted_count) || 0
+      const rej = Number(res.rejected_count) || 0
+      const parts = [
+        acc > 0 ? t('explorer.pane.review_accepted', { count: acc }) : '',
+        rej > 0 ? t('explorer.pane.review_rejected', { count: rej }) : '',
+      ].filter(Boolean)
+      notify.success(parts.length > 0 ? parts.join(' · ') : t('explorer.pane.review_done'))
     },
-    onError: () => toast.error('Review failed'),
+    onError: () => notify.error(t('explorer.pane.review_failed')),
     onSettled: () => setBusyIds(new Set()),
   })
 
@@ -99,10 +136,16 @@ export function TagSuggestionsPanel({ documentId }: Props) {
     [data],
   )
 
+  // A held document gets no review controls at all (and the query above never ran).
+  if (readOnly) return null
+
+  // The callout is a nudge, not a status: nothing to show while loading or with nothing pending.
+  if (callout && (isLoading || pending.length === 0)) return null
+
   if (isLoading) {
     return (
       <div className="rounded-lg bg-card p-4 text-sm text-muted-foreground shadow-xs">
-        Loading tag suggestions…
+        {t('explorer.pane.panel_loading')}
       </div>
     )
   }
@@ -126,26 +169,30 @@ export function TagSuggestionsPanel({ documentId }: Props) {
     submit(pending.map((s) => ({ suggestion_id: s.id, action: 'reject' })))
   }
 
-  return (
+  const panel = (
     <div className="rounded-lg bg-card shadow-sm">
       <div className="flex items-center gap-2 border-b border-border px-4 py-2 text-sm font-medium">
         <Sparkles className="h-4 w-4 text-violet-500" />
-        Suggested tags
+        {t('explorer.pane.panel_title')}
         {pending.length > 0 && (
-          <span className="ms-1 text-xs text-muted-foreground">({pending.length} pending)</span>
+          <span className="ms-1 text-xs text-muted-foreground">
+            {t('explorer.pane.panel_pending', { count: pending.length })}
+          </span>
         )}
       </div>
 
       {autoApplied.length > 0 && (
         <div className="border-b border-border px-4 py-3">
-          <div className="mb-2 text-xs uppercase tracking-wide text-muted-foreground">Auto-applied</div>
+          <div className="mb-2 text-xs uppercase tracking-wide text-muted-foreground">
+            {t('explorer.pane.auto_applied')}
+          </div>
           <div className="flex flex-wrap gap-2">
             {autoApplied.map((s) => (
               <Badge key={s.id} variant="default" className="gap-1">
                 <Check className="h-3 w-3" />
-                {s.tag_name}
+                <bdi>{s.tag_name}</bdi>
                 <span className="ms-1 text-[10px] opacity-70">
-                  {Math.round(s.confidence * 100)}% · {sourceLabel(s.source)}
+                  {formatPercent(s.confidence)} · {sourceLabel(s.source, t)}
                 </span>
               </Badge>
             ))}
@@ -168,11 +215,11 @@ export function TagSuggestionsPanel({ documentId }: Props) {
               onClick={acceptHighConfidence}
               title={
                 pending.every((s) => s.confidence < HIGH_CONFIDENCE)
-                  ? `No suggestion is at or above ${Math.round(HIGH_CONFIDENCE * 100)}% confidence yet — review them individually.`
-                  : `Accept every suggestion at or above ${Math.round(HIGH_CONFIDENCE * 100)}% confidence`
+                  ? t('explorer.pane.accept_high_none', { pct: formatPercent(HIGH_CONFIDENCE) })
+                  : t('explorer.pane.accept_high_some', { pct: formatPercent(HIGH_CONFIDENCE) })
               }
             >
-              Accept all high-confidence
+              {t('explorer.pane.accept_high')}
             </Button>
             <Button
               size="sm"
@@ -180,7 +227,7 @@ export function TagSuggestionsPanel({ documentId }: Props) {
               disabled={review.isPending}
               onClick={dismissAll}
             >
-              Dismiss all
+              {t('explorer.pane.dismiss_all')}
             </Button>
           </div>
 
@@ -202,22 +249,22 @@ export function TagSuggestionsPanel({ documentId }: Props) {
                           })
                         }
                         aria-expanded={open}
-                        aria-label={`${cat} (${items.length})`}
+                        aria-label={`${isolate(cat)} (${formatNumber(items.length)})`}
                         className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1.5 text-start text-sm hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <ChevronRight
                           className={`h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-90' : ''}`}
                         />
-                        <span className="truncate font-medium">{cat}</span>
-                        <span className="text-xs text-muted-foreground">({items.length})</span>
+                        <span dir="auto" className="truncate font-medium">{cat}</span>
+                        <span className="text-xs text-muted-foreground">({formatNumber(items.length)})</span>
                       </button>
                       <Button
                         size="sm"
                         variant="ghost"
                         disabled={review.isPending}
                         onClick={() => submit(items.map((s) => ({ suggestion_id: s.id, action: 'accept' as const })))}
-                        aria-label={`Accept all ${cat} suggestions`}
-                        title={`Accept all ${cat}`}
+                        aria-label={t('explorer.pane.group_accept_aria', { cat: isolate(cat) })}
+                        title={t('explorer.pane.group_accept_title', { cat: isolate(cat) })}
                       >
                         <Check className="h-4 w-4 text-success" />
                       </Button>
@@ -226,8 +273,8 @@ export function TagSuggestionsPanel({ documentId }: Props) {
                         variant="ghost"
                         disabled={review.isPending}
                         onClick={() => submit(items.map((s) => ({ suggestion_id: s.id, action: 'reject' as const })))}
-                        aria-label={`Dismiss all ${cat} suggestions`}
-                        title={`Dismiss all ${cat}`}
+                        aria-label={t('explorer.pane.group_dismiss_aria', { cat: isolate(cat) })}
+                        title={t('explorer.pane.group_dismiss_title', { cat: isolate(cat) })}
                       >
                         <X className="h-4 w-4 text-muted-foreground" />
                       </Button>
@@ -266,6 +313,62 @@ export function TagSuggestionsPanel({ documentId }: Props) {
       )}
     </div>
   )
+
+  if (!callout) return panel
+
+  // The best pending suggestion by confidence; the rest wait behind the "more" link.
+  const top = pending.reduce((best, s) => (s.confidence > best.confidence ? s : best))
+  const more = pending.length - 1
+  const busy = busyIds.has(top.id)
+  return (
+    <div className="flex flex-col gap-2.5">
+      <div
+        data-testid="tag-suggestion-callout"
+        className="flex gap-2.5 rounded-[10px] border border-border bg-muted/55 p-3"
+      >
+        <Sparkles aria-hidden className="mt-0.5 size-4 shrink-0 text-primary" />
+        <div className="min-w-0 flex-1">
+          <p id={titleId} className="text-sm leading-5 font-medium [overflow-wrap:anywhere]">
+            <BdiSentence i18nKey="explorer.pane.suggested" name="tag" value={top.tag_name} />
+          </p>
+          <p className="mt-0.5 mb-2.5 text-xs leading-4 text-muted-foreground">{t('explorer.pane.suggested_basis')}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              className="h-7 rounded-md px-2.5 text-xs [&_svg]:size-3.5"
+              disabled={busy}
+              aria-describedby={titleId}
+              onClick={() => submit([{ suggestion_id: top.id, action: 'accept' }])}
+            >
+              <Check aria-hidden />
+              {t('explorer.pane.accept')}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 rounded-md px-2.5 text-xs"
+              disabled={busy}
+              aria-describedby={titleId}
+              onClick={() => submit([{ suggestion_id: top.id, action: 'reject' }])}
+            >
+              {t('explorer.pane.dismiss')}
+            </Button>
+            {more > 0 && (
+              <Button
+                variant="link"
+                className="h-7 px-1 text-xs"
+                aria-expanded={expanded}
+                onClick={() => setExpanded((open) => !open)}
+              >
+                {t('explorer.pane.more_suggestions', { count: more })}
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+      {expanded && panel}
+    </div>
+  )
 }
 
 function SuggestionRow({
@@ -279,25 +382,38 @@ function SuggestionRow({
   onAccept: () => void
   onReject: () => void
 }) {
-  const pct = Math.round(s.confidence * 100)
+  const { t } = useTranslation('common')
+  const pct = formatPercent(s.confidence)
   return (
     <li className="flex items-center gap-3 px-4 py-2">
       <div
         aria-hidden
         className={`h-2 w-2 shrink-0 rounded-full ${bandColor(s.confidence)}`}
-        title={`Confidence ${pct}%`}
+        title={t('explorer.pane.row_confidence', { pct })}
       />
-      <span className="min-w-0 flex-1 truncate text-sm" title={s.tag_name}>
+      <span dir="auto" className="min-w-0 flex-1 truncate text-sm" title={isolate(s.tag_name)}>
         {s.tag_name}
       </span>
-      <span className="w-10 shrink-0 text-end text-xs tabular-nums text-muted-foreground">{pct}%</span>
+      <span className="w-10 shrink-0 text-end text-xs tabular-nums text-muted-foreground">{pct}</span>
       <Badge variant="outline" className="shrink-0 text-[10px]">
-        {sourceLabel(s.source)}
+        {sourceLabel(s.source, t)}
       </Badge>
-      <Button size="sm" variant="ghost" disabled={busy} onClick={onAccept} aria-label={`Accept ${s.tag_name}`}>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={busy}
+        onClick={onAccept}
+        aria-label={t('explorer.pane.row_accept', { tag: isolate(s.tag_name) })}
+      >
         <Check className="h-4 w-4 text-success" />
       </Button>
-      <Button size="sm" variant="ghost" disabled={busy} onClick={onReject} aria-label={`Reject ${s.tag_name}`}>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={busy}
+        onClick={onReject}
+        aria-label={t('explorer.pane.row_reject', { tag: isolate(s.tag_name) })}
+      >
         <X className="h-4 w-4 text-muted-foreground" />
       </Button>
     </li>

@@ -79,6 +79,7 @@ export function WatermarkPage() {
     // 896px of content in a 1596px panel and double-padded it.
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         noMargin
         title={t('protection.wm.title')}
         description={t('protection.wm.description')}

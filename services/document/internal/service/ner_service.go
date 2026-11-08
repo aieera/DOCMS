@@ -26,8 +26,10 @@ var allowedEntityTypes = map[string]bool{
 	// PII
 	"name": true, "email": true, "phone": true, "national_id": true,
 	"address": true, "dob": true, "patient_id": true, "credit_card": true,
+	"emirates_id": true,
 	// Financial
 	"amount": true, "currency": true, "account_number": true, "tax_id": true,
+	"iban": true, "trn": true,
 	// Legal
 	"party_name": true, "effective_date": true, "jurisdiction": true,
 	"governing_law": true,
@@ -36,6 +38,9 @@ var allowedEntityTypes = map[string]bool{
 	// Misc passthrough — dropped from new writes but tolerated on reads.
 	"percent": true,
 }
+
+// manualEntityConfidence: a person said so.
+var manualEntityConfidence float32 = 1.0
 
 var allowedCorrectionActions = map[string]bool{
 	"relabel": true, "add": true, "delete": true, "confirm": true,
@@ -160,7 +165,7 @@ func (s *DocumentService) CorrectEntity(
 				EntityValue: in.EntityValue,
 				StartOffset: in.StartOffset,
 				EndOffset:   in.EndOffset,
-				Confidence:  1.0,
+				Confidence:  &manualEntityConfidence,
 				IsPII:       isPIIType(in.CorrectedType),
 				Source:      "manual",
 			}); iErr != nil {
@@ -244,7 +249,8 @@ func validateCorrectEntity(in CorrectEntityInput) error {
 func isPIIType(t string) bool {
 	switch t {
 	case "name", "email", "phone", "national_id", "address", "dob",
-		"patient_id", "credit_card", "account_number", "tax_id":
+		"patient_id", "credit_card", "account_number", "tax_id",
+		"iban", "trn", "emirates_id":
 		return true
 	default:
 		return false

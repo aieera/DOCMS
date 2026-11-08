@@ -70,7 +70,6 @@ export interface IrmContainerLicense {
   license_id: string
   recipient_type: RecipientType
   recipient_ref: string
-  expires_at: string
   open_count: number
   last_opened_at: string | null
   revoked_at: string | null

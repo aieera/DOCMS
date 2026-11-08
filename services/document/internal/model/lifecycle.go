@@ -35,6 +35,13 @@ var lifecycleTransitions = map[transitionKey]LifecycleState{
 
 	// release_hold: sentinel — service resolves previous_lifecycle_state.
 	{StateLegalHold, ActionReleaseHold}: StateDraft,
+
+	// New content on an approved document: the approval covered what it
+	// replaced, so the document goes back through approval. Not to
+	// superseded, which has no way back to active and would call the newest
+	// content replaced. Applied by the service, never asked for
+	// (DocumentService.reopenApprovedTx).
+	{StateActive, ActionRevise}: StateDraft,
 }
 
 // ValidateTransition returns the target state for a (current, action) pair
@@ -52,7 +59,10 @@ func ValidateTransition(current LifecycleState, action LifecycleAction) (Lifecyc
 // unknown operations (conservative default).
 //
 // Under hold:
-//   - blocked: delete, hard_delete, create_version, move, update_retention
+//   - blocked: delete, hard_delete, create_version, move, update_retention,
+//     correct_ocr (an OCR page correction), reprocess (re-OCR / pipeline
+//     replay, which replaces reviewed corrections), and any other operation
+//     not listed below
 //   - allowed: view, download, comment, annotate, update_title, update_metadata
 func IsLegalHoldBlocked(state LifecycleState, operation string) bool {
 	if state != StateLegalHold {

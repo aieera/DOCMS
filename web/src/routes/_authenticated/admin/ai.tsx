@@ -6,6 +6,7 @@ import { NERConfigPage } from './intelligence/ner-config'
 import { ModelsPage } from './intelligence/models'
 import { LLMUsagePage } from './intelligence/usage'
 import { PageHeader } from '@/components/shared/PageHeader'
+import { routeLabelKey } from '@/lib/routeMeta'
 
 // Merge #2 — AI provider + NER tier + Model registry + LLM usage.
 // Per the consolidation plan: the duplicate usage tally that used to
@@ -23,7 +24,7 @@ function AIPage() {
   const active: Tab = tab ?? 'provider'
   return (
     <div className="space-y-4">
-      <PageHeader title={t('adm.aim.title')} description={t('adm.aim.description')} />
+      <PageHeader title={t(routeLabelKey('/admin/ai'))} description={t('adm.aim.description')} />
       <Tabs
       value={active}
       onValueChange={(v) => navigate({ to: '/admin/ai', search: { tab: v as Tab } })}

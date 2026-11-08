@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/shadcn/badge'
 import { cn } from '@/lib/cn'
+import { formatNumber } from '@/lib/formatters'
+import { workspaceSharedCount } from '@/lib/workspaceAccess'
 
 // Private vs shared, at a glance.
 //
@@ -31,21 +33,15 @@ export function WorkspaceAccessBadge({
 }) {
   const { t } = useTranslation('common')
   // protobuf int64 marshals to a JSON *string*, so these arrive as "3", not
-  // 3. Coerce rather than compare loosely — the identical assumption in the
-  // meta row (`member_count === 1 ? 'member' : 'members'`) is why every card
-  // used to read "1 members".
-  const toCount = (v: number | string | undefined) => {
-    const n = Number(v)
-    return Number.isFinite(n) ? n : undefined
-  }
-  const explicit = toCount(sharedWithCount)
-  const shared = explicit ?? Math.max(0, (toCount(memberCount) ?? 1) - 1)
+  // 3; workspaceSharedCount coerces them (and applies the member_count
+  // fallback) so the badge and the lists never disagree.
+  const shared = workspaceSharedCount({ shared_with_count: sharedWithCount, member_count: memberCount })
 
   if (shared <= 0) {
     return (
       <Badge
         variant="outline"
-        className={cn('gap-1 font-normal text-muted-foreground', className)}
+        className={cn('gap-1 font-medium text-muted-foreground', className)}
         title={t('browse.private_title')}
       >
         <Lock className="h-3 w-3" aria-hidden />
@@ -57,13 +53,13 @@ export function WorkspaceAccessBadge({
   return (
     <Badge
       variant="secondary"
-      className={cn('gap-1 font-normal', className)}
+      className={cn('gap-1 font-medium', className)}
       title={t('workspaces.shared_title', { count: shared })}
     >
       <Users className="h-3 w-3" aria-hidden />
       {/* The number is the useful part — "Shared" alone doesn't tell you
           whether that means one colleague or the whole company. */}
-      {t('workspaces.shared_badge')} · <span className="tabular-nums">{shared}</span>
+      {t('workspaces.shared_badge')} · <span className="tabular-nums">{formatNumber(shared)}</span>
     </Badge>
   )
 }

@@ -15,14 +15,14 @@ import (
 func TestValidate_RejectsNonPDF(t *testing.T) {
 	v := NewVerifier(VerifierOptions{SkipNetworkLookups: true})
 	rep, err := v.Validate(context.Background(), []byte("not a pdf"))
-	if err == nil {
-		t.Fatal("expected parse error")
+	if !errors.Is(err, ErrParse) {
+		t.Fatalf("expected a parse error, got %v", err)
 	}
 	if rep == nil {
 		t.Fatal("rep should be non-nil even on parse error")
 	}
-	if !contains(rep.Errors, "parse_error") {
-		t.Fatalf("expected parse_error code, got %v", rep.Errors)
+	if !contains(rep.Errors, "not_a_pdf") {
+		t.Fatalf("expected not_a_pdf code, got %v", rep.Errors)
 	}
 }
 

@@ -18,13 +18,17 @@
 // would send that request from the reader's browser as soon as the answer
 // renders. An image is shown as its alt text plus a plain link to the URL,
 // which only a deliberate click follows.
-import { createContext, useContext, type ReactNode } from 'react'
+import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 
+import { findMarkers } from '@/components/ask/citations'
+
 const CITATION_RE = /\[([0-9a-f-]{8,}(?::page_\d+)?)\]/gi
 const CITATION_PROTO = 'citation:'
+// A numbered source marker ("[2]"), rewritten into a pseudo-link the same way.
+const MARKER_PROTO = 'cite-n:'
 
 // True inside a rendered link, where an image's own link would nest an <a>
 // in an <a>; there the image is its alt text only.
@@ -63,7 +67,61 @@ export interface AnswerMarkdownProps {
   // text and are excluded from adjacent-duplicate collapsing, matching
   // the pre-Markdown renderer. Defaults to "all tokens are known".
   isCitation?: (docId: string) => boolean
+  // Returns the element for a numbered source marker ("[2]"; "[2, 3]" is
+  // two markers). Return null/undefined to keep the raw "[n]" text. Without
+  // it, markers stay plain text.
+  renderMarker?: (n: number) => ReactNode
+  // Wraps a rendered table, for a surface that gives it a scroll box of its
+  // own. Without it, a table renders as it is. Pass a stable function (a
+  // module constant): a new one remounts every table on the render.
+  renderTable?: (table: ReactNode) => ReactNode
 }
+
+// The few mdast fields the marker plugin reads and writes.
+interface MdNode {
+  type: string
+  value?: string
+  url?: string
+  children?: MdNode[]
+}
+
+// Nodes whose text is never searched for markers: a marker inside a link would be a control
+// inside a link (code is its own node type, never `text`, so it is skipped by construction).
+const NO_MARKERS = new Set(['link', 'linkReference'])
+
+// A text node with its numbered markers turned into `cite-n:n` links, one per number, so a comma
+// list ("[2, 3]") becomes two markers. Unchanged (the same node) when it has none.
+function splitMarkers(node: MdNode): MdNode[] {
+  const text = node.value ?? ''
+  const found = findMarkers(text)
+  if (found.length === 0) return [node]
+  const out: MdNode[] = []
+  let pos = 0
+  for (const m of found) {
+    if (m.start > pos) out.push({ type: 'text', value: text.slice(pos, m.start) })
+    for (const n of m.numbers) {
+      out.push({ type: 'link', url: `${MARKER_PROTO}${n}`, children: [{ type: 'text', value: String(n) }] })
+    }
+    pos = m.end
+  }
+  if (pos < text.length) out.push({ type: 'text', value: text.slice(pos) })
+  return out
+}
+
+function linkMarkers(node: MdNode) {
+  if (!node.children || NO_MARKERS.has(node.type)) return
+  node.children = node.children.flatMap((child) => {
+    if (child.type === 'text') return splitMarkers(child)
+    linkMarkers(child)
+    return [child]
+  })
+}
+
+// Remark plugin: numbered source markers ("[2]") in the answer's text, after the Markdown parse
+// (review M1). Rewriting the raw text instead turned code such as `arr[1]` into `arr[1](cite-n:1)`.
+// Which brackets are markers is the service's rule (`findMarkers`), so the buttons are the markers
+// the service renumbered.
+const remarkCiteMarkers = () => (tree: MdNode) => linkMarkers(tree)
 
 // Rewrites citation tokens into `[token](citation:token)` Markdown links
 // so they survive the Markdown parse as elements we can intercept.
@@ -109,17 +167,34 @@ function linkifyCitations(text: string, isCitation: (docId: string) => boolean):
   return out + tail
 }
 
-export function AnswerMarkdown({ text, className, renderCitation, isCitation }: AnswerMarkdownProps) {
+export function AnswerMarkdown({
+  text, className, renderCitation, isCitation, renderMarker, renderTable,
+}: AnswerMarkdownProps) {
   const source = renderCitation ? linkifyCitations(text, isCitation ?? (() => true)) : text
+  // One component for as long as `renderTable` is the same: a new type on each
+  // render would remount the table, and everything above this re-renders it
+  // (a keystroke in a composer, a chunk of a stream). The reader's scroll
+  // offset, focus and selection would go with it.
+  const table = useMemo(
+    () => (renderTable
+      ? ({ children }: { children?: ReactNode }) => <>{renderTable(<table>{children}</table>)}</>
+      : undefined),
+    [renderTable],
+  )
   return (
     <div className={className}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkBreaks]}
+        remarkPlugins={renderMarker ? [remarkGfm, remarkBreaks, remarkCiteMarkers] : [remarkGfm, remarkBreaks]}
         // The default transform strips unknown protocols; let our
-        // citation pseudo-links through, sanitize everything else.
-        urlTransform={(url) => (url.startsWith(CITATION_PROTO) ? url : defaultUrlTransform(url))}
+        // citation and marker pseudo-links through, sanitize everything else.
+        urlTransform={(url) =>
+          (url.startsWith(CITATION_PROTO) || url.startsWith(MARKER_PROTO) ? url : defaultUrlTransform(url))}
         components={{
           a: ({ href, children }) => {
+            if (href?.startsWith(MARKER_PROTO) && renderMarker) {
+              const el = renderMarker(Number(href.slice(MARKER_PROTO.length)))
+              return el != null ? <>{el}</> : <>[{children}]</>
+            }
             if (href?.startsWith(CITATION_PROTO) && renderCitation) {
               const chip = renderCitation(href.slice(CITATION_PROTO.length))
               if (chip != null) return <>{chip}</>
@@ -132,6 +207,7 @@ export function AnswerMarkdown({ text, className, renderCitation, isCitation }: 
             )
           },
           img: ({ src, alt }) => <AnswerImage src={typeof src === 'string' ? src : undefined} alt={alt} />,
+          ...(table && { table }),
         }}
       >
         {source}

@@ -280,6 +280,10 @@ func (s *DocumentService) CanViewUnredacted(
 // served it to any 'view' holder, defeating redaction entirely. The download
 // handlers must call THIS instead of EnsureCanViewDocument.
 //
+// The version must belong to the document. That is checked before the
+// redaction-source question, so a version of another document is ErrNotFound
+// (404), never the 403 that view_unredacted would give.
+//
 // NOTE (follow-up, finding #11): these same plain paths also serve sensitive
 // (confidential/restricted/PHI) documents WITHOUT the mandatory per-viewer
 // watermark that the /wm endpoint fails closed to enforce. Closing that needs
@@ -297,6 +301,18 @@ func (s *DocumentService) EnsureCanDownloadVersion(ctx context.Context, docID, v
 	}
 	var isRedactionSource bool
 	if err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		// Bind the version to the document FIRST. The redaction-source
+		// question below is about the version id alone, so asking it before
+		// the binding let a caller with view on A tell, by 403 versus 404,
+		// whether another document's version is a redaction source. A
+		// version of another document is 404 here whatever it is.
+		bound, err := versionBelongsToDocument(ctx, tx, tenantID, docID, versionID)
+		if err != nil {
+			return err
+		}
+		if !bound {
+			return vdmserr.ErrNotFound
+		}
 		return tx.QueryRow(ctx,
 			`SELECT EXISTS (
 			     SELECT 1 FROM redaction_jobs
@@ -312,6 +328,85 @@ func (s *DocumentService) EnsureCanDownloadVersion(ctx context.Context, docID, v
 		return s.CanViewUnredacted(ctx, docID)
 	}
 	return nil
+}
+
+// Legal-hold operation names for the routes that rewrite a version's OCR
+// text. A legal hold freezes the document, including its reviewed OCR
+// corrections, so neither name is on model.IsLegalHoldBlocked's allow-list.
+// All three routes go through the same rule (assertNotHeld: the in-band
+// legal_hold state or an active legal_hold_documents binding) and answer
+// ErrLegalHold (423, "document is under legal hold"):
+//   - HoldOpCorrectOCR: PATCH …/ocr/{page}, a reviewer's page correction.
+//   - HoldOpReprocess: POST …/ocr/rerun and POST /documents/{id}/reprocess.
+//     A re-OCR replaces the version's ocr_results rows, corrections
+//     included.
+const (
+	HoldOpCorrectOCR = "correct_ocr"
+	HoldOpReprocess  = "reprocess"
+)
+
+// AuthorizeOCRRerun gates POST /documents/{id}/versions/{vid}/ocr/rerun.
+//   - The caller holds edit on the live document. This is the action
+//     ReprocessDocument (POST /documents/{id}/reprocess) checks, evaluated
+//     through requireDocPermission, which also passes the lifecycle /
+//     region / classification context.
+//   - The version belongs to the document.
+//   - The document is not under legal hold (HoldOpReprocess, the same rule
+//     as reprocess and the correction route). A re-OCR replaces the
+//     version's ocr_results rows, corrections included.
+func (s *DocumentService) AuthorizeOCRRerun(ctx context.Context, docID, versionID uuid.UUID) error {
+	return s.authorizeOCRWrite(ctx, docID, versionID, HoldOpReprocess)
+}
+
+// AuthorizeOCRCorrection gates PATCH
+// /documents/{id}/versions/{vid}/ocr/{page}: edit on the live document, the
+// version belongs to it, and the document is not under legal hold
+// (assertNotHeld with HoldOpCorrectOCR, the gate every content mutation
+// uses).
+func (s *DocumentService) AuthorizeOCRCorrection(ctx context.Context, docID, versionID uuid.UUID) error {
+	return s.authorizeOCRWrite(ctx, docID, versionID, HoldOpCorrectOCR)
+}
+
+// versionBelongsToDocument reports whether versionID is a version of docID,
+// in the caller's tenant. It is the binding every per-document version route
+// applies before it says anything else about a version id.
+func versionBelongsToDocument(ctx context.Context, tx pgx.Tx, tenantID, docID, versionID uuid.UUID) (bool, error) {
+	var bound bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+		    SELECT 1 FROM document_versions
+		     WHERE tenant_id = $1 AND document_id = $2 AND id = $3
+		)`, tenantID, docID, versionID).Scan(&bound)
+	return bound, err
+}
+
+// authorizeOCRWrite returns, in order:
+//   - ErrNotFound for a missing or soft-deleted document;
+//   - ErrForbidden without edit, including when policy is unavailable
+//     (fail closed; the write paths' convention, as in reprocess);
+//   - ErrNotFound when the version is not the document's;
+//   - ErrLegalHold under hold for holdOp.
+func (s *DocumentService) authorizeOCRWrite(ctx context.Context, docID, versionID uuid.UUID, holdOp string) error {
+	tenantID, userID, err := mustCaller(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := s.requireDocPermission(ctx, tenantID, userID, docID, "edit"); err != nil {
+		return err
+	}
+	return s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		bound, err := versionBelongsToDocument(ctx, tx, tenantID, docID, versionID)
+		if err != nil {
+			return err
+		}
+		if !bound {
+			return vdmserr.ErrNotFound
+		}
+		if holdOp != "" {
+			return s.assertNotHeld(ctx, tx, tenantID, docID, holdOp)
+		}
+		return nil
+	})
 }
 
 // LookupSourceVersionFromRedacted maps a redacted version id to its

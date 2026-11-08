@@ -92,3 +92,35 @@ func TestStripGRPCMetadata(t *testing.T) {
 		t.Error("other headers must be preserved")
 	}
 }
+
+// The signed-copy exemption keeps a document Approved across a new version, so
+// a browser must never be able to claim it. grpc-gateway turns
+// Grpc-Metadata-X-Version-Origin into the x-version-origin metadata the
+// document handler reads; both gateway wrappers have to drop it. The same goes
+// for x-upload-origin, which lifts the tenant's file size limit in storage.
+func TestGatewayWrappers_DropClientVersionOrigin(t *testing.T) {
+	inner := func(got *http.Header) http.Handler {
+		return http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { *got = r.Header.Clone() })
+	}
+	for name, wrap := range map[string]func(http.Handler) http.Handler{
+		"GatewayIdentityMetadata": GatewayIdentityMetadata(),
+		"StripGRPCMetadata":       StripGRPCMetadata,
+	} {
+		for key, value := range map[string]string{
+			VersionOriginMetadataKey:     VersionOriginSignature,
+			UploadOriginMetadataKey:      UploadOriginSignature,
+			VersionSignedFromMetadataKey: "11111111-1111-1111-1111-111111111111",
+		} {
+			t.Run(name+"/"+key, func(t *testing.T) {
+				forged := "Grpc-Metadata-" + key
+				r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/documents/x/versions", nil)
+				r.Header.Set(forged, value)
+				var fwd http.Header
+				wrap(inner(&fwd)).ServeHTTP(httptest.NewRecorder(), r)
+				if v := fwd.Get(forged); v != "" {
+					t.Fatalf("client origin marker reached the gateway: %q", v)
+				}
+			})
+		}
+	}
+}

@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useAppMutation } from '@/hooks/useAppMutation'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { AlertCircle, CheckCircle2, Download, Loader2, RotateCw } from 'lucide-react'
 
@@ -11,13 +11,17 @@ import {
   requestTranslation,
   type Translation,
 } from '@/api/translation'
+import { readErrorMessage } from '@/api/client'
+import { PropertyList, type PropertyItem } from '@/components/ui/PropertyList'
 import { Badge } from '@/components/ui/shadcn/badge'
 import { Button } from '@/components/ui/shadcn/button'
-import { LabeledSelect } from '@/components/ui/shadcn/select'
-import { formatRelativeTime } from '@/lib/formatters'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/shadcn/select'
+import { useAppMutation } from '@/hooks/useAppMutation'
 import { downloadTranslationText, translationFilename } from '@/lib/download'
+import { formatPercent, formatRelativeTime } from '@/lib/formatters'
+import { languageName } from './languageName'
 import { TranslationViewer } from './TranslationViewer'
-import { languageLabel } from './LanguageBadge'
 
 interface Props {
   documentId: string
@@ -32,20 +36,28 @@ interface Props {
 
 const FALLBACK_LANGS = ['en', 'ar', 'fr', 'es', 'de', 'zh', 'ja', 'ko', 'hi', 'pt']
 
+// The panel reports its failures itself, once (PF-14): the client's own toast is switched off.
+const QUIET = { suppressErrorToast: true }
+
+// Every status word is spelled out, so a reader can grep for it.
+const STATUS_LABEL: Record<Translation['status'], string> = {
+  completed: 'viewer.translation.status.completed',
+  failed: 'viewer.translation.status.failed',
+  processing: 'viewer.translation.status.processing',
+  pending: 'viewer.translation.status.pending',
+}
+
 /**
- * Rail widget for language detection + translations. Renders as bare content:
- * the doc detail route wraps it in a `RailSection`, so the card, heading and
- * collapse behaviour come from the rail like every sibling panel.
+ * The language and translations of a version. Renders as bare content under a heading of the
+ * caller's (the inspector's Analysis tab, or the old detail route's rail section): a property list
+ * (the detected language, the translations as "{language} · {status}" rows) and the "Translate to"
+ * picker.
  */
-export function TranslationPanel({
-  documentId,
-  versionId,
-  mimeType,
-  title,
-  availableLanguages,
-}: Props) {
+export function TranslationPanel({ documentId, versionId, mimeType, title, availableLanguages }: Props) {
+  const { t } = useTranslation('documents')
   const qc = useQueryClient()
   const langs = availableLanguages ?? FALLBACK_LANGS
+  const selectId = useId()
   const [picked, setPicked] = useState<string | null>(null)
   const [target, setTarget] = useState<string | undefined>(undefined)
 
@@ -59,95 +71,101 @@ export function TranslationPanel({
     queryFn: () => listTranslations(documentId),
     refetchInterval: (q) => {
       const list = (q.state.data as Translation[] | undefined) ?? []
-      return list.some((t) => t.status === 'pending' || t.status === 'processing')
-        ? 5_000
-        : false
+      return list.some((t) => t.status === 'pending' || t.status === 'processing') ? 5_000 : false
     },
   })
 
   const ask = useAppMutation({
     mutationFn: (targetLanguage: string) =>
-      requestTranslation({
-        document_id: documentId,
-        version_id: versionId,
-        target_language: targetLanguage,
-      }),
+      requestTranslation({ document_id: documentId, version_id: versionId, target_language: targetLanguage }, QUIET),
     onSuccess: (resp) => {
       qc.invalidateQueries({ queryKey: ['translations', documentId] })
       setTarget(undefined)
-      toast.success(
-        resp.deduplicated
-          ? `Translation already exists (${languageLabel(resp.target_language)})`
-          : `Translation queued (${languageLabel(resp.target_language)})`,
-      )
+      const language = languageName(resp.target_language)
+      toast.success(resp.deduplicated ? t('viewer.translation.exists', { language }) : t('viewer.translation.queued', { language }))
     },
-    onError: () => toast.error('Translation request failed'),
+    // The server's reason when it gave one (the hook toasts it, or this fallback, once).
+    defaultErrorMessage: t('viewer.translation.request_failed'),
   })
 
-  const existing = (translations ?? []).reduce<Record<string, Translation>>((acc, t) => {
-    if (t.version_id === versionId) acc[t.target_language] = t
+  const existing = (translations ?? []).reduce<Record<string, Translation>>((acc, tr) => {
+    if (tr.version_id === versionId) acc[tr.target_language] = tr
     return acc
   }, {})
 
   const remaining = langs.filter((l) => !(l in existing) && l !== lang?.detected_language)
   const rows = Object.values(existing)
 
-  return (
-    <div className="space-y-3" data-testid="translation-panel">
-      <div className="text-sm">
-        {lang?.detected_language ? (
-          <span className="flex items-center gap-2">
-            <span className="text-muted-foreground">Detected</span>
-            <Badge variant="secondary">{languageLabel(lang.detected_language)}</Badge>
-            {lang.confidence !== undefined && (
-              <span className="text-xs text-muted-foreground">
-                {/* QA SD-18: name a coin-flip for what it is. */}
-                {lang.confidence < 0.75
-                  ? `uncertain — ${Math.round(lang.confidence * 100)}% confidence`
-                  : `${Math.round(lang.confidence * 100)}% confident`}
-              </span>
-            )}
-          </span>
-        ) : (
-          <span className="text-xs text-muted-foreground">Language detection pending…</span>
-        )}
-      </div>
-
-      {rows.length > 0 ? (
-        <ul className="divide-y divide-border rounded-md border border-border">
-          {rows.map((t) => (
-            <TranslationRow
-              key={t.id}
-              t={t}
-              docTitle={title}
-              onView={() => setPicked(t.id)}
-              onRetry={() => ask.mutate(t.target_language)}
-              retrying={ask.isPending}
-            />
-          ))}
-        </ul>
+  const items: PropertyItem[] = [
+    {
+      id: 'language',
+      label: t('viewer.translation.language'),
+      value: lang?.detected_language ? (
+        <span className="flex flex-wrap items-baseline gap-x-2">
+          <span className="font-medium">{languageName(lang.detected_language)}</span>
+          {lang.confidence != null && (
+            <span className="text-xs text-muted-foreground">
+              {/* QA SD-18: name a coin-flip for what it is. */}
+              {lang.confidence < 0.75
+                ? t('viewer.translation.uncertain', { percent: formatPercent(lang.confidence) })
+                : t('viewer.translation.confident', { percent: formatPercent(lang.confidence) })}
+            </span>
+          )}
+        </span>
       ) : (
-        <p className="text-xs text-muted-foreground">No translations yet.</p>
-      )}
+        <Badge variant="secondary" className="font-normal text-muted-foreground">
+          {t('viewer.translation.pending')}
+        </Badge>
+      ),
+    },
+    {
+      id: 'translations',
+      label: t('viewer.translation.translations'),
+      value:
+        rows.length > 0 ? (
+          <ul className="flex flex-col divide-y divide-border">
+            {rows.map((tr) => (
+              <TranslationRow
+                key={tr.id}
+                tr={tr}
+                docTitle={title}
+                onOpen={() => setPicked(tr.id)}
+                onRetry={() => ask.mutate(tr.target_language)}
+                retrying={ask.isPending}
+              />
+            ))}
+          </ul>
+        ) : (
+          <span className="text-muted-foreground">{t('viewer.translation.none')}</span>
+        ),
+    },
+  ]
 
-      <div className="flex items-end gap-2">
-        <LabeledSelect
-          className="min-w-0 flex-1"
-          label={<span className="text-xs text-muted-foreground">Translate to</span>}
-          placeholder={remaining.length === 0 ? 'All languages translated' : 'Choose language…'}
-          value={target}
-          onValueChange={setTarget}
-          options={remaining.map((l) => ({ value: l, label: languageLabel(l) }))}
-          disabled={ask.isPending || remaining.length === 0}
-        />
-        <Button
-          size="sm"
-          onClick={() => target && ask.mutate(target)}
-          disabled={!target || ask.isPending}
-        >
-          {ask.isPending && <Loader2 className="me-1 h-3.5 w-3.5 animate-spin" />}
-          Translate
-        </Button>
+  return (
+    <div className="flex flex-col gap-3" data-testid="translation-panel">
+      <PropertyList labelWidth={96} items={items} data-testid="translation-list" />
+
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={selectId} className="text-xs text-muted-foreground">
+          {t('viewer.translation.translate_to')}
+        </Label>
+        <div className="flex items-center gap-2">
+          <Select value={target ?? ''} onValueChange={setTarget} disabled={ask.isPending || remaining.length === 0}>
+            <SelectTrigger id={selectId} className="min-w-0 flex-1">
+              <SelectValue placeholder={remaining.length === 0 ? t('viewer.translation.all_done') : t('viewer.translation.choose')} />
+            </SelectTrigger>
+            <SelectContent>
+              {remaining.map((l) => (
+                <SelectItem key={l} value={l}>
+                  {languageName(l)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button onClick={() => target && ask.mutate(target)} disabled={!target} loading={ask.isPending}>
+            {t('viewer.translation.translate')}
+          </Button>
+        </div>
       </div>
 
       {picked && (
@@ -165,115 +183,85 @@ export function TranslationPanel({
 }
 
 function TranslationRow({
-  t,
+  tr,
   docTitle,
-  onView,
+  onOpen,
   onRetry,
   retrying,
 }: {
-  t: Translation
+  tr: Translation
   docTitle?: string
-  onView: () => void
+  onOpen: () => void
   onRetry: () => void
   retrying: boolean
 }) {
+  const { t } = useTranslation('documents')
   const [downloading, setDownloading] = useState(false)
+  const language = languageName(tr.target_language)
 
   // The list endpoint carries metadata only, so the text is fetched on demand
   // rather than eagerly for every row.
   const download = async () => {
     setDownloading(true)
     try {
-      const full = await getTranslationText(t.id)
-      downloadTranslationText(
-        full.translated_text,
-        translationFilename(docTitle, t.target_language),
-      )
-    } catch {
-      toast.error('Could not download the translation')
+      const full = await getTranslationText(tr.id, QUIET)
+      downloadTranslationText(full.translated_text, translationFilename(docTitle, tr.target_language))
+    } catch (e) {
+      toast.error(readErrorMessage(e) ?? t('viewer.translation.download_failed'))
     } finally {
       setDownloading(false)
     }
   }
 
   return (
-    <li className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-2 text-sm">
-      <span className="min-w-0 flex-1 truncate font-medium">
-        {languageLabel(t.target_language)}
-      </span>
-      <StatusPill status={t.status} />
-
-      <div className="flex w-full items-center gap-2 text-xs text-muted-foreground">
-        {t.status === 'completed' && <span>{t.word_count} words</span>}
-        {t.status === 'failed' && t.error_message && (
-          <span className="min-w-0 truncate text-destructive" title={t.error_message}>
-            {t.error_message}
+    <li className="flex flex-col gap-0.5 py-1.5 first:pt-0 last:pb-0">
+      <div className="flex items-center gap-2">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <StatusIcon status={tr.status} />
+          <span className="truncate">
+            <span className="font-medium">{language}</span>
+            <span aria-hidden> · </span>
+            <span className="text-muted-foreground">{t(STATUS_LABEL[tr.status])}</span>
           </span>
-        )}
-        <span className="whitespace-nowrap">
-          {formatRelativeTime(t.completed_at ?? t.created_at)}
         </span>
-
-        <span className="flex-1" />
-
-        {t.status === 'completed' && (
+        {tr.status === 'completed' && (
           <>
             <Button
-              size="sm"
+              size="icon-sm"
               variant="ghost"
-              className="h-7 px-2"
               onClick={download}
               disabled={downloading}
-              aria-label={`Download ${languageLabel(t.target_language)} translation`}
+              aria-label={t('viewer.translation.download', { language })}
             >
-              {downloading ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Download className="h-3.5 w-3.5" />
-              )}
+              {downloading ? <Loader2 className="animate-spin" /> : <Download />}
             </Button>
-            <Button size="sm" variant="outline" className="h-7 px-2" onClick={onView}>
-              View
+            <Button size="sm" variant="outline" onClick={onOpen}>
+              {t('viewer.translation.open')}
             </Button>
           </>
         )}
-
-        {t.status === 'failed' && (
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-7 px-2"
-            onClick={onRetry}
-            disabled={retrying}
-          >
-            <RotateCw className="me-1 h-3.5 w-3.5" />
-            Retry
+        {tr.status === 'failed' && (
+          <Button size="sm" variant="outline" onClick={onRetry} disabled={retrying}>
+            <RotateCw aria-hidden /> {t('common:actions.retry')}
           </Button>
         )}
+      </div>
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        {tr.status === 'completed' && <span>{t('viewer.translation.words', { count: Number(tr.word_count) })}</span>}
+        {tr.status === 'failed' && tr.error_message && (
+          <span className="min-w-0 truncate" title={tr.error_message}>
+            {tr.error_message}
+          </span>
+        )}
+        <span className="whitespace-nowrap">{formatRelativeTime(tr.completed_at ?? tr.created_at)}</span>
       </div>
     </li>
   )
 }
 
-function StatusPill({ status }: { status: Translation['status'] }) {
-  if (status === 'completed') {
-    return (
-      <span className="inline-flex shrink-0 items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
-        <CheckCircle2 className="h-3 w-3" /> Completed
-      </span>
-    )
-  }
-  if (status === 'failed') {
-    return (
-      <span className="inline-flex shrink-0 items-center gap-1 text-xs text-destructive">
-        <AlertCircle className="h-3 w-3" /> Failed
-      </span>
-    )
-  }
-  return (
-    <span className="inline-flex shrink-0 items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-      <Loader2 className="h-3 w-3 animate-spin" />
-      {status === 'processing' ? 'Processing…' : 'Pending'}
-    </span>
-  )
+// The colour is decoration: the status word beside it carries the meaning.
+function StatusIcon({ status }: { status: Translation['status'] }) {
+  if (status === 'completed') return <CheckCircle2 aria-hidden className="h-3.5 w-3.5 shrink-0 text-success" />
+  if (status === 'failed') return <AlertCircle aria-hidden className="h-3.5 w-3.5 shrink-0 text-destructive" />
+  return <Loader2 aria-hidden className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
 }

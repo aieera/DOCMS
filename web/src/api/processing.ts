@@ -28,8 +28,8 @@ export async function getProcessingStatus(documentId: string): Promise<Processin
   return { status: data.status ?? 'pending', stages: data.stages ?? [] }
 }
 
-export async function reprocessDocument(documentId: string): Promise<void> {
-  await api.post(`/documents/${documentId}/reprocess`)
+export async function reprocessDocument(documentId: string, opts?: { suppressErrorToast?: boolean }): Promise<void> {
+  await api.post(`/documents/${documentId}/reprocess`, undefined, opts as Parameters<typeof api.post>[2])
 }
 
 // Maps the ADR 0115 failure-reason taxonomy to user-facing copy.

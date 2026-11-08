@@ -51,20 +51,3 @@ type Signer struct {
 	// Evidence-only — not a security boundary.
 	DeviceKind string `json:"device_kind,omitempty"`
 }
-
-// VerificationResult is returned by the verify endpoint.
-type VerificationResult struct {
-	DocumentID    string       `json:"document_id"`
-	Signed        bool         `json:"signed"`
-	SignatureCount int         `json:"signature_count"`
-	Signatures    []SigInfo    `json:"signatures"`
-	TamperEvident bool         `json:"tamper_evident"`
-}
-
-// SigInfo describes one embedded signature.
-type SigInfo struct {
-	SignerName string    `json:"signer_name"`
-	SignedAt   time.Time `json:"signed_at"`
-	Issuer     string    `json:"issuer,omitempty"`
-	Valid      bool      `json:"valid"`
-}

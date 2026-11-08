@@ -29,7 +29,7 @@
           "type": "string",
           "enum": ["approval", "parallel", "conditional", "notification", "signature"]
         },
-        "assignee":     { "$ref": "#/$defs/Assignee" },
+        "assignee_id":  { "type": "string", "format": "uuid", "description": "The approver: a user id. Required on approval and signature steps." },
         "approvers":    {
           "description": "parallel-only: explicit list of approver user ids.",
           "type": "array",
@@ -71,7 +71,7 @@
       "allOf": [
         {
           "if":   { "properties": { "type": { "const": "approval" } } },
-          "then": { "required": ["assignee"] }
+          "then": { "required": ["assignee_id"] }
         },
         {
           "if":   { "properties": { "type": { "const": "parallel" } } },
@@ -82,18 +82,6 @@
           "then": { "required": ["condition_rego"] }
         }
       ]
-    },
-    "Assignee": {
-      "type": "object",
-      "required": ["type", "value"],
-      "additionalProperties": false,
-      "properties": {
-        "type":  { "type": "string", "enum": ["user", "group", "dynamic"] },
-        "value": {
-          "type": "string",
-          "description": "user|group: a UUID. dynamic: an expression like 'document.created_by' resolved at runtime."
-        }
-      }
     },
     "Escalation": {
       "description": "How to escalate when on_expire=escalate.",

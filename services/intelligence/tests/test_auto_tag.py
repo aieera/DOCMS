@@ -235,3 +235,25 @@ def test_default_auto_apply_threshold_is_085():
     from app.tasks.auto_tag import DEFAULT_CONFIG
 
     assert DEFAULT_CONFIG["auto_apply_threshold"] == 0.85
+
+
+# ---- QA2: an entity with no confidence ----------------------------------
+
+def test_unscored_entity_still_suggests_a_tag_and_reports_no_raw_score():
+    """spaCy has no per-entity score. Its entities must keep producing tag
+    suggestions at the weight they always had, and the suggestion must not
+    claim a raw score the producer never gave."""
+    out = _tag_from_entity(
+        {"entity_type": "PARTY_NAME", "entity_value": "Acme", "confidence": None},
+        {"ner": 1.0},
+    )
+    assert out["tag_name"] == "party_name:acme"
+    assert out["confidence"] == pytest.approx(0.9)
+    assert out["source_detail"]["raw_confidence"] is None
+
+
+def test_scored_entity_below_the_floor_is_still_refused():
+    assert _tag_from_entity(
+        {"entity_type": "PARTY_NAME", "entity_value": "Acme", "confidence": 0.5},
+        {"ner": 1.0},
+    ) is None

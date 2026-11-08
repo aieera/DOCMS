@@ -12,14 +12,16 @@
 // tooltip — they require a different renderer (Phase 2 in ADR 0101).
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 import { useAppMutation } from '@/hooks/useAppMutation'
 import { ArrowLeftRight, Loader2, Search as SearchIcon } from 'lucide-react'
 
-import { compareDocuments, type CompareResponse, type DiffOperation } from '@/api/compare'
-import { api } from '@/api/client'
+import { compareDocuments, type CompareRefusal, type CompareResponse, type DiffOperation } from '@/api/compare'
+import { api, httpStatus, readErrorMessage } from '@/api/client'
 import { Dialog } from '@/components/ui/Dialog'
 import { Button } from '@/components/ui/shadcn/button'
 import { Input } from '@/components/ui/shadcn/input'
+import { isolate } from '@/lib/bidi'
 
 interface SearchHit {
   document_id: string
@@ -37,6 +39,7 @@ interface Props {
 }
 
 export function CompareDialog({ open, onOpenChange, baseDocumentId, baseDocumentTitle }: Props) {
+  const { t } = useTranslation('documents')
   const [otherId, setOtherId] = useState<string | null>(null)
   const [otherTitle, setOtherTitle] = useState<string>('')
   const [pickerQ, setPickerQ] = useState('')
@@ -67,13 +70,30 @@ export function CompareDialog({ open, onOpenChange, baseDocumentId, baseDocument
   const compare = useAppMutation({
     mutationFn: () => {
       if (!otherId) throw new Error('pick a second document')
-      return compareDocuments({
-        doc_a_id: baseDocumentId,
-        doc_b_id: otherId,
-        granularity: 'paragraph',
-      })
+      return compareDocuments(
+        {
+          doc_a_id: baseDocumentId,
+          doc_b_id: otherId,
+          granularity: 'paragraph',
+        },
+        { suppressErrorToast: true },
+      )
     },
+    // Said in place, under the button (`refusal` below): one failure, one message.
+    onError: () => {},
   })
+
+  // What the server refused. Compare diffs extracted text, so the only 422 is a side with none: a
+  // file that is still being processed, or one with no text in it such as a photo. Its body names
+  // the side, not a sentence. A 5xx body is a code word for the logs, not a reason.
+  const refusal = (e: unknown): string => {
+    const body = (e as { response?: { data?: CompareRefusal } } | null)?.response?.data
+    if (body?.reason === 'no_canonical_text') {
+      return t('viewer.compare.no_text', { title: isolate(body.side === 'b' ? otherTitle : baseDocumentTitle) })
+    }
+    const status = httpStatus(e)
+    return (status !== undefined && status < 500 ? readErrorMessage(e) : null) ?? t('viewer.compare.failed')
+  }
 
   const reset = () => {
     setOtherId(null)
@@ -133,7 +153,7 @@ export function CompareDialog({ open, onOpenChange, baseDocumentId, baseDocument
               {compare.isPending ? 'Comparing…' : `Compare with ${otherTitle || 'document'}`}
             </Button>
             {compare.isError && (
-              <p className="text-sm text-destructive">{(compare.error as Error).message}</p>
+              <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{refusal(compare.error)}</p>
             )}
           </>
         )}

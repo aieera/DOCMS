@@ -52,6 +52,26 @@ const (
 	// service when it issues outbound gRPC calls on behalf of an
 	// authenticated session.
 	UserNameMetadataKey = "x-user-name"
+	// VersionOriginMetadataKey says what produced a new version, on the
+	// internal gRPC call that creates it. The gateway never forwards a
+	// client's copy: gRPC-gateway passes only Grpc-Metadata-* headers, and
+	// GatewayIdentityMetadata strips those.
+	VersionOriginMetadataKey = "x-version-origin"
+	// VersionOriginSignature marks a signed copy of the content: the signing
+	// pipeline's sealed PDF.
+	VersionOriginSignature = "signature"
+	// UploadOriginMetadataKey says what produced an upload, on the internal
+	// gRPC calls to the storage service. Same protection as
+	// VersionOriginMetadataKey, and the document service's storage proxy
+	// builds its outbound metadata from scratch, so no client value reaches it.
+	UploadOriginMetadataKey = "x-upload-origin"
+	// UploadOriginSignature marks the signing pipeline's output: a signed copy
+	// of a file the tenant already holds, which a seal makes slightly bigger.
+	// The tenant's per-file size limit does not apply to it.
+	UploadOriginSignature = "signature"
+	// VersionSignedFromMetadataKey names the version a signed copy was sealed
+	// from, on the same internal call and stripped the same way.
+	VersionSignedFromMetadataKey = "x-version-signed-from"
 )
 
 // UserIdentityInterceptor reads x-user-id + x-user-role from the

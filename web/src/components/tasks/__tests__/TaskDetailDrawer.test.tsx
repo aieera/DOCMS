@@ -86,8 +86,32 @@ describe('TaskDetailDrawer', () => {
     expect(await screen.findByText('Review supplier agreement')).toBeInTheDocument()
     expect(screen.getByText('Check the indemnity clause')).toBeInTheDocument()
     expect(screen.getByText('open')).toBeInTheDocument()
-    expect(screen.getByText('high')).toBeInTheDocument()
+    expect(screen.getByText('High')).toBeInTheDocument()
+    expect(screen.queryByText('high')).toBeNull()
     expect(await screen.findByTestId('task-doc-link-d1')).toBeInTheDocument()
+  })
+
+  it("a normal-priority task's badge reads \"Medium\", never the raw \"normal\"", async () => {
+    mockTaskRoutes({ priority: 'normal' })
+    renderDrawer()
+
+    const badge = (await screen.findByText('Medium')).closest('[data-testid="status-badge"]') as HTMLElement
+    expect(badge).not.toBeNull()
+    expect(screen.queryByText('normal')).toBeNull()
+    // The priority badge is the shared StatusBadge in the priority's tone (PRIORITY_TONE.normal).
+    expect((badge.querySelector('span[aria-hidden="true"]') as HTMLElement).style.backgroundColor).toBe('var(--chart-5)')
+  })
+
+  it.each([
+    ['urgent', 'Urgent', 'var(--destructive)'],
+    ['high', 'High', 'var(--chart-1)'],
+    ['low', 'Low', 'var(--muted-foreground)'],
+  ])('priority %s reads "%s" in its tone', async (priority, label, dot) => {
+    mockTaskRoutes({ priority })
+    renderDrawer()
+
+    const badge = (await screen.findByText(label)).closest('[data-testid="status-badge"]') as HTMLElement
+    expect((badge.querySelector('span[aria-hidden="true"]') as HTMLElement).style.backgroundColor).toBe(dot)
   })
 
   it('an assignee can complete the task — the "anyone completes" rule', async () => {

@@ -1,10 +1,12 @@
 import { useTranslation } from 'react-i18next'
 import { CheckCircle2, AlertCircle, Loader2, XCircle, Clock } from 'lucide-react'
 import { cn } from '@/lib/cn'
-import type { InstanceStatus } from '@/api/workflows'
+import type { InstanceOutcome, InstanceStatus } from '@/api/workflows'
 
 interface Props {
   status: InstanceStatus | undefined
+  // How an ended run ended: a rejection is a completed run, and must not read as a success.
+  outcome?: InstanceOutcome
   size?: 'sm' | 'md'
   className?: string
 }
@@ -18,10 +20,11 @@ interface Props {
 // destructive for failed, warning for cancelled, primary (mustard)
 // for running, muted for pending. Dark mode handled via the same
 // /15 alpha pattern used elsewhere in the app.
-export function WorkflowStatusBadge({ status, size = 'md', className }: Props) {
+export function WorkflowStatusBadge({ status, outcome, size = 'md', className }: Props) {
   const { t } = useTranslation('workflows')
   if (!status) return null
-  const spec = SPEC[status]
+  const shown = outcome === 'rejected' ? 'rejected' : status
+  const spec = SPEC[shown]
   const Icon = spec.icon
   const iconSize = size === 'sm' ? 'h-3 w-3' : 'h-3.5 w-3.5'
   return (
@@ -35,12 +38,12 @@ export function WorkflowStatusBadge({ status, size = 'md', className }: Props) {
       data-testid="workflow-status-badge"
     >
       <Icon className={cn(iconSize, spec.iconAnim)} />
-      {t(`status.${status}`)}
+      {t(`status.${shown}`)}
     </span>
   )
 }
 
-const SPEC: Record<InstanceStatus, { icon: typeof Clock; cls: string; iconAnim?: string }> = {
+const SPEC: Record<InstanceStatus | 'rejected', { icon: typeof Clock; cls: string; iconAnim?: string }> = {
   pending: {
     icon: Clock,
     cls: 'bg-muted text-muted-foreground',
@@ -55,6 +58,10 @@ const SPEC: Record<InstanceStatus, { icon: typeof Clock; cls: string; iconAnim?:
     cls: 'bg-success/15 text-foreground',
   },
   failed: {
+    icon: XCircle,
+    cls: 'bg-destructive/15 text-foreground',
+  },
+  rejected: {
     icon: XCircle,
     cls: 'bg-destructive/15 text-foreground',
   },

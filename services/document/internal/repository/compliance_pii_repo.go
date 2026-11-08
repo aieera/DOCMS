@@ -26,8 +26,8 @@ type ComplianceFinding struct {
 	EntityCategory    string // 'pii'|'phi'
 	OccurrenceCount   int32
 	PageNumbers       []int32
-	Confidence        float32
-	RiskLevel         string // 'critical'|'high'|'medium'|'low'
+	Confidence        *float32 // nil: nothing behind the finding has a score
+	RiskLevel         string   // 'critical'|'high'|'medium'|'low'
 	SampleContext     string
 	DetectionSource   string // 'ner'|'pattern'|'custom'
 	RemediationStatus string // 'open'|'acknowledged'|'remediated'|'false_positive'
@@ -55,14 +55,14 @@ type ComplianceSummary struct {
 }
 
 type ComplianceConfig struct {
-	TenantID                 uuid.UUID
-	Enabled                  bool
-	AutoHoldOnCritical       bool
-	NotifyOnHigh             bool
-	NotifyRoles              []string
-	PIIEntityRiskOverrides   json.RawMessage
-	PHIEnabled               bool
-	CustomPatterns           json.RawMessage
+	TenantID               uuid.UUID
+	Enabled                bool
+	AutoHoldOnCritical     bool
+	NotifyOnHigh           bool
+	NotifyRoles            []string
+	PIIEntityRiskOverrides json.RawMessage
+	PHIEnabled             bool
+	CustomPatterns         json.RawMessage
 }
 
 type ComplianceConfigPatch struct {
@@ -84,12 +84,12 @@ type ListFindingsOpts struct {
 }
 
 type ComplianceDashboard struct {
-	TotalDocumentsScanned  int64
-	DocumentsWithFindings  int64
-	OpenFindings           int64
-	AutoHeldDocuments      int64
-	RiskDistribution       map[string]int64
-	TopEntityTypes         []EntityTypeFrequency
+	TotalDocumentsScanned int64
+	DocumentsWithFindings int64
+	OpenFindings          int64
+	AutoHeldDocuments     int64
+	RiskDistribution      map[string]int64
+	TopEntityTypes        []EntityTypeFrequency
 }
 
 type EntityTypeFrequency struct {
@@ -217,7 +217,7 @@ func (r *complianceRepo) ListPendingFindings(ctx context.Context, tx pgx.Tx, ten
 	if status == "" {
 		status = "open"
 	}
-	risk := opts.RiskLevel  // empty = no filter
+	risk := opts.RiskLevel // empty = no filter
 	etype := opts.EntityType
 
 	var total int64

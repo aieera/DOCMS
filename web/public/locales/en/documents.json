@@ -1,1 +1,734 @@
-{}
+{
+  "viewer": {
+    "mode": {
+      "preview": "Preview",
+      "text": "Text",
+      "redact": "Redaction"
+    },
+    "canvas": {
+      "region": "Document content",
+      "unsupported": "Preview isn't available for this file type",
+      "audio_unavailable": "The audio couldn't be loaded",
+      "video_unavailable": "The video couldn't be loaded",
+      "empty": {
+        "title": "No file uploaded yet",
+        "text": "Upload a file to enable preview, OCR and search.",
+        "cta": "Go to workspace to upload"
+      }
+    },
+    "coauthor": {
+      "edit": "Edit in browser",
+      "open": "Open in editor",
+      "disabled": "Co-authoring is disabled by your administrator.",
+      "start_failed": "Couldn't start the editor session",
+      "unreachable": "The browser editor isn't reachable from your network.",
+      "desktop": "Open in desktop app",
+      "dismiss": "Dismiss",
+      "via": "via {{provider}}",
+      "via_read_only": "via {{provider}} (read-only)",
+      "close": "Close editor",
+      "frame_title": "Editing {{name}}"
+    },
+    "records": {
+      "declare": {
+        "title": "Declare as record",
+        "description": "A declared record cannot change until it is disposed of.",
+        "loading": "Loading record series…",
+        "series": "Record series",
+        "pick": "Pick a series…",
+        "empty_title": "No record series configured",
+        "empty_body": "Set up a file plan (retention schedules and a series) in <1>Admin → Records</1> before declaring records.",
+        "confirm": "Declare",
+        "load_error": "Could not load the record series."
+      },
+      "none": "Not declared as a record.",
+      "load_error": "Could not load the record status.",
+      "label": "Record",
+      "state": {
+        "declared": "Declared",
+        "cutoff_pending": "Cutoff pending",
+        "disposed": "Disposed",
+        "transferred": "Transferred"
+      },
+      "vital": "Vital",
+      "frozen": "Frozen",
+      "cutoff": "cutoff {{date}}",
+      "toggle": {
+        "mark_vital": "Mark vital",
+        "clear_vital": "Clear vital",
+        "freeze": "Freeze",
+        "unfreeze": "Unfreeze"
+      },
+      "verified": "Verified",
+      "tampered": "Tampered",
+      "not_verified": "Not verified",
+      "root": "root {{hash}}",
+      "proof_title": "Root {{root}}\nBroken at {{broken}}",
+      "events_one": "{{count, number}} event",
+      "events_other": "{{count, number}} events",
+      "worm_until": "WORM until {{date}}",
+      "worm": {
+        "title": "WORM lock",
+        "description": "Locks the stored file against changes and deletion until the date you choose. The lock can't be removed or shortened afterwards, by anyone.",
+        "until": "Retain until",
+        "apply": "Lock"
+      },
+      "toasts": {
+        "declared": "Declared as a record. The document cannot change until disposition.",
+        "vital_set": "Marked vital",
+        "vital_cleared": "Vital flag cleared",
+        "frozen": "Frozen — disposition halted",
+        "unfrozen": "Unfrozen",
+        "verified": "Audit trail verified — the proof is intact",
+        "tampered": "Tampering detected in the audit trail",
+        "locked": "WORM lock applied"
+      },
+      "errors": {
+        "declare": "Could not declare the record",
+        "vital": "Could not update the vital flag",
+        "freeze": "Could not change the freeze state",
+        "verify": "Could not verify integrity",
+        "lock": "Could not apply the WORM lock"
+      },
+      "worm_tip": "Locked until {{date}}: new versions, restores and deletion are refused."
+    },
+    "analysis": {
+      "language_title": "Language & translation",
+      "no_file": "Upload a file to detect its language and translate it."
+    },
+    "translation": {
+      "language": "Language",
+      "pending": "Detection pending",
+      "confident": "{{percent}} confident",
+      "uncertain": "uncertain — {{percent}} confidence",
+      "translations": "Translations",
+      "none": "No translations yet.",
+      "translate_to": "Translate to",
+      "choose": "Choose language…",
+      "all_done": "All languages translated",
+      "translate": "Translate",
+      "open": "Open",
+      "download": "Download {{language}} translation",
+      "download_failed": "Could not download the translation",
+      "words_one": "{{count, number}} word",
+      "words_other": "{{count, number}} words",
+      "status": {
+        "completed": "Completed",
+        "failed": "Failed",
+        "processing": "Processing…",
+        "pending": "Pending"
+      },
+      "queued": "Translation queued ({{language}})",
+      "exists": "Translation already exists ({{language}})",
+      "request_failed": "Translation request failed"
+    },
+    "qa": {
+      "title": "Ask about this document",
+      "history": "History",
+      "new": "New",
+      "previous": "Previous conversations",
+      "no_history": "No history yet.",
+      "empty": "Ask a question to start. Answers cite the document.",
+      "input_label": "Your question",
+      "placeholder": "e.g. Summarize the first chapter",
+      "ask": "Ask",
+      "stop": "Stop",
+      "cut_off": "The answer was cut off ({{message}}). Try asking again.",
+      "error": "Error: {{message}}",
+      "failed": "Request failed",
+      "usage_title": "{{input}} input + {{output}} output",
+      "usage_tokens": "{{input}} → {{output}} tok",
+      "usage_seconds": "{{value}}s",
+      "not_searched": "This document wasn't searched: it has no searchable text yet."
+    },
+    "retention": {
+      "title": "Retention exemption",
+      "not_set": "Not set",
+      "exempt": "Exempt",
+      "text_exempt": "This document is excluded from the retention sweep until exemption is cleared. Lifecycle, edits, sharing, and legal-hold rules continue to apply normally.",
+      "text_none": "A business waiver that keeps this document out of the retention sweep. Distinct from legal hold — does not freeze lifecycle changes.",
+      "reason": "Reason:",
+      "set": "Set exemption…",
+      "clear": "Clear exemption",
+      "dialog_title": "Set retention exemption",
+      "business_reason": "Business reason",
+      "placeholder": "Why is this document being kept beyond default retention? (e.g. 'Anchor document for the Acme litigation, per Legal 2026-05-22.')",
+      "hint": "Recorded with the audit event so future compliance reviews can reconstruct the justification.",
+      "submit": "Set exemption",
+      "confirm_title": "Clear retention exemption?",
+      "confirm_text": "The document re-enters the retention sweep at the next run. Existing lifecycle state is preserved.",
+      "set_done": "Retention exemption set",
+      "cleared": "Retention exemption cleared",
+      "reason_required": "A reason is required",
+      "update_failed": "Could not update exemption"
+    },
+    "findings": {
+      "loading": "Loading compliance scan…",
+      "none_scanned": "No compliance scan yet for this document.",
+      "run_scan": "Run scan",
+      "rescan": "Rescan",
+      "scanned": "Scanned {{when}}",
+      "risk": {
+        "critical": "Critical risk",
+        "high": "High risk",
+        "medium": "Medium risk",
+        "low": "Low risk",
+        "none": "No risk"
+      },
+      "stats": {
+        "pii": "PII",
+        "phi": "PHI",
+        "critical": "Open critical",
+        "high": "Open high"
+      },
+      "no_findings": "No findings.",
+      "pages": "pp. {{pages}}",
+      "source": {
+        "ner": "NER",
+        "pattern": "Pattern",
+        "custom": "Custom"
+      },
+      "sample": "Sample (value redacted)",
+      "acknowledge": "Acknowledge",
+      "remediate": "Mark remediated",
+      "false_positive": "False positive",
+      "reopen": "Reopen",
+      "expand": "Expand",
+      "collapse": "Collapse",
+      "status": {
+        "open": "Open",
+        "acknowledged": "Acknowledged",
+        "remediated": "Remediated",
+        "false_positive": "False positive"
+      },
+      "review_failed": "Review failed",
+      "scan_queued": "Scan queued",
+      "scan_failed": "Scan failed"
+    },
+    "compliance": {
+      "records_title": "Records & integrity",
+      "version_value": "v{{n}} · {{what}}",
+      "original_upload": "original upload",
+      "checksum": "Checksum",
+      "copy_checksum": "Copy checksum",
+      "checksum_copied": "Checksum copied",
+      "checksum_copy_failed": "Could not copy the checksum",
+      "copies": "Copies",
+      "copies_both": "Original and watermarked",
+      "copies_processing": "Watermarked copy rendering",
+      "copies_original": "Original only",
+      "integrity": "WORM and audit trail",
+      "redaction_title": "Redaction",
+      "redaction_text": "Review the suggested redactions, then apply them. The redacted copy is saved as a new version.",
+      "redaction_open": "Open redaction",
+      "findings_title": "Findings",
+      "badge_contains": "Contains: {{types}}"
+    },
+    "pane": {
+      "image_failed": "The image couldn't be loaded."
+    },
+    "tab": {
+      "overview": "Overview",
+      "analysis": "Analysis",
+      "compliance": "Compliance",
+      "activity": "Activity",
+      "entities": "Entities",
+      "relationships": "Relationships",
+      "workflow": "Workflow",
+      "signatures": "Signatures"
+    },
+    "uploader": {
+      "deleted": "Deleted user",
+      "unknown": "Unknown user",
+      "deleted_tooltip": "Uploaded by a user whose account has been removed from this tenant.",
+      "unknown_tooltip": "Uploader metadata missing — predates user tracking."
+    },
+    "copy": {
+      "page_alt": "Page {{page}} of {{count, number}}, watermarked copy",
+      "original": "Original",
+      "watermarked": "Watermarked",
+      "unavailable": "No watermarked copy for this version",
+      "redact_original": "Redaction works on the original"
+    },
+    "page": {
+      "of": "Page {{page}} of {{count, number}}",
+      "previous": "Previous page",
+      "next": "Next page",
+      "thumbnail": "Page {{page}}"
+    },
+    "preview": {
+      "preparing": "Preparing preview…",
+      "wm_processing": "Applying watermark…",
+      "wm_processing_hint": "The watermarked pages are still rendering. This view refreshes automatically.",
+      "show_original": "Show original",
+      "unavailable": "This PDF couldn't be displayed",
+      "unavailable_hint": "You can still open the file in a new tab or download it.",
+      "open_new_tab": "Open in new tab",
+      "download": "Download",
+      "page_error": "Page {{page}} couldn't be loaded"
+    },
+    "panel": {
+      "region": "Document information",
+      "thumbs": "Page thumbnails",
+      "info": "Document information panel"
+    },
+    "overview": {
+      "description_placeholder": "Say what this document is and why it's here, so others can find it"
+    },
+    "details": {
+      "title": "Details",
+      "workspace": "Workspace",
+      "class": "Class",
+      "unclassified": "Unclassified"
+    },
+    "classification": {
+      "correct": "Correct classification",
+      "corrected": "Classification corrected",
+      "failed": "The classification couldn't be corrected",
+      "required": "Enter a category",
+      "value": "Corrected category",
+      "save": "Save correction"
+    },
+    "versions": {
+      "count_one": "{{count, number}} version",
+      "count_other": "{{count, number}} versions",
+      "history": "History",
+      "title": "Version history"
+    },
+    "tags": {
+      "empty": "No tags yet. Tags make this document easier to find and filter."
+    },
+    "tasks": {
+      "add": "Add task",
+      "empty": "No open tasks for this document."
+    },
+    "custom": {
+      "title": "Custom fields",
+      "edit": "Edit custom fields",
+      "required": "required",
+      "show_empty_one": "Show {{count, number}} empty optional field",
+      "show_empty_other": "Show {{count, number}} empty optional fields",
+      "hide_empty_one": "Hide {{count, number}} empty optional field",
+      "hide_empty_other": "Hide {{count, number}} empty optional fields",
+      "none": "— None —",
+      "select": "Select…",
+      "array_label": "{{label}} (comma-separated)",
+      "array_placeholder": "a, b, c",
+      "array_separator": ", ",
+      "no_schema": "No custom fields defined in the tenant metadata schema.",
+      "saved": "Custom fields saved",
+      "save_failed": "Couldn't save custom fields",
+      "required_field": "{{label}} is required",
+      "missing_one": "{{count, number}} required field missing",
+      "missing_other": "{{count, number}} required fields missing"
+    },
+    "toolbar": {
+      "modes": "View mode",
+      "copies": "Copy shown",
+      "page_only": "Applies to the page view"
+    },
+    "pages": "Pages",
+    "zoom": {
+      "in": "Zoom in",
+      "out": "Zoom out",
+      "reset": "Reset zoom, {{percent}}",
+      "reset_title": "Reset zoom"
+    },
+    "find": {
+      "label": "Find in document",
+      "previous": "Previous match",
+      "next": "Next match",
+      "close": "Close find",
+      "position": "{{current}} of {{total}}",
+      "count_one": "{{count, number}} match",
+      "count_other": "{{count, number}} matches",
+      "indexing": "Searching…",
+      "nav_only": "Highlights show in the original copy and in Text mode",
+      "unavailable": "The document's text couldn't be loaded for search",
+      "layout_note": "Matches aren't marked in the layout view. Turn off “Layout boxes” to see them.",
+      "mark": "Mark {{total}}"
+    },
+    "redaction": {
+      "title": "Redaction mode.",
+      "hint": "Draw a box over text or images to hide them, then review and apply.",
+      "drawn_off": "Draw area and Find & redact are turned off until the original version can be protected as well. Review the detected items in the Compliance tab.",
+      "draw": "Draw area",
+      "find": "Find & redact",
+      "rotated": "Redaction isn't available on rotated or cropped pages",
+      "pending": "Pending",
+      "remove": "Remove pending redaction {{n}}",
+      "reason": "Reason",
+      "queued": "Redaction queued. The redacted copy becomes a new version.",
+      "ready": "Redacted version ready",
+      "blocked": "Another redaction is being applied",
+      "record": "This document is a declared record, so it can't be redacted until its disposition.",
+      "worm": "The stored file is WORM-locked, so this document can't be redacted.",
+      "lock_unchecked": "Couldn't check whether this document is held, a declared record or WORM-locked, so redaction is unavailable. Reload to try again.",
+      "approved_first": "Apply or reject the approved items in the review queue first: they aren't part of this redaction.",
+      "failed": "Couldn't queue the redaction",
+      "unmeasured": "Some pages couldn't be checked, so nothing was sent. Try again.",
+      "size_mismatch": "The text positions found on page {{page}} don't match the page itself, so nothing was sent.",
+      "apply_one": "Apply {{count, number}} redaction",
+      "apply_other": "Apply {{count, number}} redactions",
+      "discard_one": "Discard {{count, number}} pending redaction?",
+      "discard_other": "Discard {{count, number}} pending redactions?",
+      "discard_hint": "The areas you marked haven't been applied. Discarding them can't be undone.",
+      "discard_action": "Discard",
+      "skipped_one": "{{count, number}} match wasn't marked: its page is rotated or cropped, or its place on the page isn't known.",
+      "skipped_other": "{{count, number}} matches weren't marked: their pages are rotated or cropped, or their place on the page isn't known.",
+      "capped": "The first {{cap}} matches were marked. If there are more, narrow the search to mark the rest.",
+      "queue": {
+        "needs_version": "Redaction review needs a current version. Wait for the upload to finish.",
+        "total_one": "{{count, number}} candidate",
+        "total_other": "{{count, number}} candidates",
+        "summary": "{{pending}} pending · {{approved}} approved · {{rejected}} rejected · {{applied}} applied",
+        "status_filter": "Status",
+        "type_filter": "Type",
+        "filter": {
+          "all": "All statuses",
+          "pending": "Pending review",
+          "approved": "Approved",
+          "rejected": "Rejected",
+          "applied": "Applied"
+        },
+        "all_types": "All types",
+        "state": {
+          "pending": "Pending",
+          "approved": "Approved",
+          "rejected": "Rejected",
+          "applied": "Applied"
+        },
+        "apply_one": "Apply {{figure}} approved",
+        "apply_other": "Apply {{figure}} approved",
+        "queuing": "Queuing…",
+        "loading": "Loading candidates…",
+        "load_failed": "Couldn't load redaction candidates.",
+        "empty_none": "No personal data found to redact yet. We scan each document after upload.",
+        "empty_pending": "Nothing is waiting for review.",
+        "empty": "No candidates with this status.",
+        "page": "p. {{page}}",
+        "page_title": "Page where this candidate was found",
+        "approve": "Approve",
+        "reject": "Reject",
+        "unreject": "Back to pending",
+        "queued_one": "Burn-in queued for {{count, number}} candidate",
+        "queued_other": "Burn-in queued for {{count, number}} candidates",
+        "review_failed": "Couldn't save the review",
+        "review_locked": "Reviews wait while the approved items are applied.",
+        "apply_failed": "Couldn't apply the redactions",
+        "bulk_admin_only": "Applying more than {{limit}} candidates at once needs an administrator.",
+        "bulk_warning_one": "{{count, number}} approved is over the bulk limit of {{limit}}",
+        "bulk_warning_other": "{{count, number}} approved is over the bulk limit of {{limit}}",
+        "bulk_capped": "More than {{cap}} candidates are in the queue, so they can't all be counted here: applying needs an administrator's confirmation.",
+        "confirm_title": "Confirm bulk redaction",
+        "confirm_text_one": "You're about to burn {{count, number}} span into a new version of this document. The redacted copy becomes the current version.",
+        "confirm_text_other": "You're about to burn {{count, number}} spans into a new version of this document. The redacted copy becomes the current version.",
+        "confirm_text_capped": "You're about to burn every approved span (at least {{n}}) into a new version of this document. The redacted copy becomes the current version."
+      },
+      "dropped_one": "The document moved to a new version, so {{count, number}} pending redaction was discarded. Mark it again on this version.",
+      "dropped_other": "The document moved to a new version, so {{count, number}} pending redactions were discarded. Mark them again on this version.",
+      "stalled": "The redacted version hasn't appeared yet. The redaction may still be running, or it may have failed: check the document's activity before applying again.",
+      "unlock": "Unlock and try again",
+      "other_version": "A new version became current, but it isn't the redacted copy. Check the document's activity before applying again.",
+      "unchecked": "A new version is current, but it couldn't be checked to be the redacted copy. Check the document's activity before applying again.",
+      "conflict": "This document or its version changed. Reload it, then try again.",
+      "scaled": "Redaction isn't available on scaled pages",
+      "reason_hint": "A reason is required. It is kept with the redaction in the audit trail.",
+      "mark_stale": "The document moved to a new version while marking, so nothing was marked. Search again.",
+      "mark_not_ready": "The pages are still loading, so nothing was marked. Try again in a moment.",
+      "version_moved": "The document moved to a new version, so nothing was sent."
+    },
+    "text": {
+      "title": "Extracted text",
+      "info": "The page's extracted text shows here, ready to search, copy or translate.",
+      "copy": "Copy text",
+      "copied": "Text copied",
+      "copy_failed": "Could not copy the text",
+      "highlight": "Highlight entities",
+      "layout": "Layout boxes"
+    },
+    "ocr": {
+      "status": {
+        "pending": "OCR pending",
+        "running": "OCR running",
+        "completed": "OCR completed",
+        "failed": "OCR failed",
+        "unknown": "OCR status unknown"
+      },
+      "pages_one": "{{count, number}} page",
+      "pages_other": "{{count, number}} pages",
+      "avg_conf": "avg {{percent}} char confidence",
+      "avg_conf_hint": "OCR engine character-recognition confidence. The OCR-quality table below shows a composite quality score (char + layout/skew/language), so the two figures differ by design.",
+      "layout_hint": "Overlay layout bounding boxes on the page image",
+      "layout_hint_none": "No layout boxes available — run full layout analysis to generate them",
+      "layout_hint_none_readonly": "No layout boxes are available for this document.",
+      "layout_skipped": "Layout analysis was skipped — this PDF already had a clean text layer, so we used the fast path instead. Click <1>Run full layout analysis</1> to detect headers, tables, and bounding boxes (~1 min).",
+      "layout_skipped_readonly": "Layout analysis was skipped: this PDF already had a clean text layer, so we used the fast path instead.",
+      "run_layout": "Run full layout analysis",
+      "run_layout_hint": "Detect headers, tables, and bounding boxes for this PDF.",
+      "layout_queued": "Running full layout analysis — boxes will appear when complete",
+      "layout_failed": "Layout analysis rerun failed",
+      "layout_url_error": "Could not load document URL — switch back to text or retry.",
+      "stuck_title": "OCR appears to be stuck",
+      "stuck_body": "OCR started {{when}} and hasn't reported back. Use <1>{{action}}</1> above to requeue.",
+      "stuck_body_readonly": "OCR started {{when}} and hasn't reported back.",
+      "queued": "Re-queued. Worker is processing — text will appear here when complete.",
+      "pending": "OCR has not started yet.",
+      "running": "OCR is running — text will appear here when complete.",
+      "started": "Started {{when}}",
+      "failed": "OCR failed. Try re-running it.",
+      "failed_readonly": "OCR failed. No text was extracted.",
+      "empty": "No text extracted yet. Re-run text recognition (choose Handwriting for handwritten pages).",
+      "unknown": "No text extracted yet. Re-run text recognition (choose Handwriting for handwritten pages).",
+      "empty_readonly": "No text was found in this document yet.",
+      "load_failed": "Could not load the OCR result.",
+      "page_empty": "No text on this page",
+      "no_version": "No version available — upload a file to enable OCR.",
+      "loading": "Loading extracted text…",
+      "rerun": "Re-run text recognition",
+      "rerun_short": "Re-run",
+      "rerun_done": "OCR re-queued",
+      "rerun_failed": "Re-run failed",
+      "engine": {
+        "choose": "Choose OCR engine",
+        "auto": "Auto (default)",
+        "auto_desc": "Reuses the text already inside a PDF when there is one; scans the pages otherwise.",
+        "printed": "Printed (force)",
+        "printed_desc": "Always scan the pages, even when the PDF already contains text.",
+        "handwriting": "Handwriting (ICR)",
+        "handwriting_desc": "Recognises handwritten ink and merges it with the printed text. Best for forms & notes.",
+        "queued_with": "{{message}} (engine: {{engine}})",
+        "name_surya": "full page scan",
+        "name_printed": "printed text",
+        "name_handwriting": "handwriting (ICR)"
+      },
+      "review": "Recognition heat-map & correction",
+      "review_empty": "No text extracted yet.",
+      "toast_pending": "OCR queued — waiting for the worker",
+      "toast_running": "OCR processing — first run downloads models (~5 min)",
+      "toast_completed": "OCR completed",
+      "toast_completed_pages": "OCR completed — {{pages}} extracted",
+      "toast_failed": "OCR failed — try re-running it",
+      "toast_failed_readonly": "OCR failed — no text was extracted"
+    },
+    "stored": {
+      "loading": "Loading preview…",
+      "unavailable": "The text preview couldn’t be displayed in the browser.",
+      "truncated": "Preview truncated at {{size}}.",
+      "download_full": "Download the full file"
+    },
+    "layout": {
+      "unavailable": "PDF unavailable — cannot render layout.",
+      "unavailable_hint": "The document bytes couldn't be fetched from storage. Check that the storage service is healthy and the version exists.",
+      "lines_one": "{{count, number}} line detected",
+      "lines_other": "{{count, number}} lines detected",
+      "no_boxes": "No layout boxes on this page (text-PDF fast path or empty page)",
+      "show_lines": "Lines",
+      "show_entities": "Entities",
+      "entities_on_page": "{{n}} on this page",
+      "box_title": "{{text}}\n{{percent}} confidence"
+    },
+    "back": "Back to {{workspace}}",
+    "back_workspace": "Back to workspace",
+    "close": "Close document",
+    "open_full": "Open as full page",
+    "section": "Document viewer",
+    "state": {
+      "loading": "Loading document…",
+      "not_found": "Document not found",
+      "not_found_hint": "It may have been deleted or moved to another workspace.",
+      "forbidden": "You don't have access to this document",
+      "forbidden_hint": "Ask the document's owner or a workspace admin to share it with you.",
+      "failed": "The document couldn't be loaded."
+    },
+    "modal": {
+      "description": "The document's preview, details and actions."
+    },
+    "meta": {
+      "uploaded": "Uploaded by {{name}} on {{date}}",
+      "workflow_link": "View the workflow",
+      "compliance_link": "View compliance findings"
+    },
+    "presence": {
+      "alone": "Only you are viewing",
+      "others_one": "{{count, number}} other viewing",
+      "others_other": "{{count, number}} others viewing",
+      "unavailable": "Live presence unavailable"
+    },
+    "actions": {
+      "submit": "Submit for approval",
+      "submitted": "Submitted for approval"
+    },
+    "submit": {
+      "title": "Submit for approval?",
+      "description": "Reviewers will see it as In review.",
+      "workflow": "Approval workflow",
+      "choose": "Choose a workflow",
+      "no_workflows": "No approval workflow can take this yet.",
+      "set_up_workflows": "Set up workflows",
+      "definitions_failed": "Couldn't load the approval workflows.",
+      "failed": "Could not submit for approval",
+      "attach_failed": "Submitted, but the workflow didn't start",
+      "open_workflow": "Open Workflow"
+    },
+    "more": {
+      "label": "More actions",
+      "open_original": "Open original in new tab",
+      "print_watermarked": "Print watermarked copy",
+      "declare_record": "Declare as record…",
+      "verify_audit": "Verify audit trail",
+      "worm_lock": "WORM lock…",
+      "open_failed": "Couldn't open the original"
+    },
+    "banner": {
+      "hold_title": "Legal hold active",
+      "hold_body": "This document is under legal hold. Delete and move operations are blocked until the hold is released by a compliance officer. Editing the title, adding comments, and downloading remain available.",
+      "ocr_title": "OCR failed",
+      "ocr_body": "Text extraction did not complete. Re-run to try again — use Auto for the default engine, or pick a specific engine if Auto skipped layout analysis.",
+      "ocr_body_readonly": "Text extraction did not complete.",
+      "no_content_title": "No file uploaded",
+      "no_content_body": "This document record has no content yet. Upload a file to enable preview, OCR, and search.",
+      "no_run_title": "Nobody has been asked to approve this",
+      "no_run_body": "It is In review, but no workflow is running. Start one, or withdraw it back to Draft.",
+      "no_run_start": "Start a workflow",
+      "no_run_withdraw": "Withdraw",
+      "withdraw_failed": "Could not withdraw the document",
+      "worm_title": "WORM-locked until {{date}}",
+      "worm_body": "New versions, restoring an older version and deletion are refused until that date, for everyone. Renaming, comments and downloads stay available."
+    },
+    "activity": {
+      "history": "History",
+      "insights": "Insights",
+      "insights_title": "Activity insights",
+      "empty": "No activity yet.",
+      "loading": "Loading activity",
+      "error_title": "Could not load activity"
+    },
+    "comments": {
+      "title": "Comments",
+      "show_resolved": "Show resolved",
+      "empty": "No comments yet. Start the discussion about this document.",
+      "placeholder": "Comment, or @mention someone…",
+      "reply_placeholder": "Reply…",
+      "submit": "Comment",
+      "send_reply": "Send reply",
+      "reply": "Reply",
+      "mark_resolved": "Mark resolved",
+      "resolved_reopen": "Resolved — click to reopen",
+      "delete": "Delete your comment",
+      "add_reaction": "Add reaction",
+      "action_failed": "Comment action failed"
+    },
+    "processing": {
+      "failed_title": "Processing failed",
+      "partial_title": "Some processing steps failed",
+      "incomplete": "The processing pipeline did not complete.",
+      "retrying": "Retrying…",
+      "retry_started": "Reprocessing started",
+      "retry_failed": "Could not start reprocessing",
+      "stage": {
+        "upload": "Upload",
+        "virus_scan": "Virus scan",
+        "ocr": "Text recognition (OCR)",
+        "ocr_quality": "OCR quality check",
+        "classify": "Classification",
+        "ner": "Entity extraction",
+        "embed": "Semantic indexing",
+        "lang_detect": "Language detection",
+        "route_suggest": "Location suggestion",
+        "extract": "Field extraction"
+      },
+      "reason": {
+        "unsupported_mime": "This file type can't be processed.",
+        "file_corrupted": "The file couldn't be read. It may be corrupted or truncated.",
+        "dependency_unavailable": "A processing service was temporarily unavailable.",
+        "dependency_quota": "A processing quota or rate limit was reached.",
+        "timeout": "Processing took too long and timed out.",
+        "decrypt_failed": "The stored file couldn't be decrypted for processing.",
+        "event_publish_failed": "Processing finished but couldn't notify the next step.",
+        "worker_crash": "A processing worker stopped unexpectedly.",
+        "policy_denied": "This processing step is turned off by your organization’s policy.",
+        "unknown": "Processing failed for an unknown reason."
+      }
+    },
+    "route": {
+      "suggested": "Suggested location:",
+      "via": "via {{source}}",
+      "source": {
+        "rule": "rule",
+        "history": "pattern",
+        "similarity": "similar documents"
+      },
+      "move_here": "Move here",
+      "more_one": "See {{count, number}} more suggestion",
+      "more_other": "See {{count, number}} more suggestions",
+      "dismiss": "Dismiss suggestion",
+      "dismiss_path": "Dismiss {{path}}",
+      "moved": "Document moved",
+      "move_failed": "Couldn't move the document",
+      "dismiss_failed": "Couldn't dismiss the suggestion"
+    },
+    "relationships": {
+      "empty_title": "No linked documents yet.",
+      "empty_hint": "Link related contracts, amendments or invoices.",
+      "empty_hint_member": "Linked contracts, amendments and invoices will appear here.",
+      "link": "Link document",
+      "load_failed": "Couldn't load the linked documents.",
+      "retrying": "Retrying…",
+      "truncated": "Only the first {{limit}} linked documents are shown.",
+      "untitled": "(untitled)",
+      "type": {
+        "references": "References",
+        "amends": "Amends",
+        "supersedes": "Supersedes"
+      },
+      "unknown_type": "Linked",
+      "confidence": "Confidence",
+      "created": "Created",
+      "meta": {
+        "note": "Note",
+        "source": "Source"
+      },
+      "remove": "Remove link",
+      "remove_confirm": "Remove this “{{type}}” link?",
+      "removed": "Link removed",
+      "remove_failed": "Couldn't remove the link",
+      "dialog_description": "Link this document to another one. Links you add yourself take precedence over automatically detected ones.",
+      "target": "Document to link",
+      "search_placeholder": "Search by title…",
+      "searching": "Searching…",
+      "no_matches": "No matches.",
+      "selected": "Selected: <1>{{title}}</1>",
+      "kind": "Relationship",
+      "note_label": "Note (optional)",
+      "note_placeholder": "e.g. Section 5.2 — indemnification override",
+      "added": "Link added",
+      "add_failed": "Couldn't link the document"
+    },
+    "entities": {
+      "empty": "Names, dates and amounts will appear here once processing finishes."
+    },
+    "signature_validity": {
+      "not_validated": "Not validated yet",
+      "validating": "Validating…",
+      "unsigned": "Unsigned",
+      "not_pdf": "No seal: only a PDF can carry a PAdES signature",
+      "unreadable": "Could not validate this file",
+      "tampered": "Tampered after signing",
+      "valid_one": "{{count, number}} valid signature",
+      "valid_other": "{{count, number}} valid signatures",
+      "indeterminate_one": "{{count, number}} signature (cert expired since signing)",
+      "indeterminate_other": "{{count, number}} signatures (cert expired since signing)",
+      "revoked_one": "{{count, number}} signature revoked",
+      "revoked_other": "{{count, number}} signatures revoked",
+      "intact_one": "{{count, number}} signature intact, signer not verified",
+      "intact_other": "{{count, number}} signatures intact, signer not verified",
+      "revalidate": "Re-validate",
+      "revalidated": "Signature re-validated"
+    },
+    "compare": {
+      "no_text": "“{{title}}” has no text to compare yet. Text is extracted after upload, so try again shortly. A file with no text in it, such as a photo, can't be compared.",
+      "failed": "Couldn't compare these documents. Try again."
+    }
+  }
+}

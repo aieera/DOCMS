@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Dialog } from '@/components/ui/Dialog'
 import { Button } from '@/components/ui/shadcn/button'
 import { Input } from '@/components/ui/shadcn/input'
@@ -18,6 +19,7 @@ interface Props {
 // empty title with a bottom-right toast — far from the field the user
 // was looking at, and gone before they could act on it.
 export function RenameDocumentDialog({ open, onOpenChange, documentId, initialTitle }: Props) {
+  const { t } = useTranslation()
   const [title, setTitle] = useState(initialTitle)
   // Errors surface only after the user has interacted, so opening the
   // dialog doesn't greet them with a red "unchanged" complaint.
@@ -37,9 +39,9 @@ export function RenameDocumentDialog({ open, onOpenChange, documentId, initialTi
   const MAX_TITLE = 255
   const trimmed = title.trim()
   const error = !trimmed
-    ? 'Enter a title.'
+    ? t('documents.rename.required')
     : trimmed === initialTitle
-      ? 'Enter a different title to rename this document.'
+      ? t('documents.rename.unchanged')
       : null
   const canSubmit = !error && !update.isPending
   const nearLimit = title.length >= MAX_TITLE - 25
@@ -54,13 +56,13 @@ export function RenameDocumentDialog({ open, onOpenChange, documentId, initialTi
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="Rename document">
+    <Dialog open={open} onOpenChange={onOpenChange} title={t('documents.rename.title')}>
       <form
         onSubmit={(e) => { e.preventDefault(); submit() }}
         className="space-y-4"
       >
         <Input
-          label="Title"
+          label={t('documents.rename.label')}
           value={title}
           onChange={(e) => { setTitle(e.target.value); setTouched(true) }}
           error={touched && error ? error : undefined}
@@ -80,7 +82,7 @@ export function RenameDocumentDialog({ open, onOpenChange, documentId, initialTi
             onClick={() => onOpenChange(false)}
             disabled={update.isPending}
           >
-            Cancel
+            {t('actions.cancel')}
           </Button>
           <Button
             type="submit"
@@ -88,7 +90,7 @@ export function RenameDocumentDialog({ open, onOpenChange, documentId, initialTi
             loading={update.isPending}
             data-testid="rename-document-submit"
           >
-            Save
+            {t('actions.save')}
           </Button>
         </div>
       </form>

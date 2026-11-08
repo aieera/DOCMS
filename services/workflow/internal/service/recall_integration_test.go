@@ -86,3 +86,55 @@ func TestRecall_UnknownInstanceNotFound(t *testing.T) {
 	err := s.RecallInstance(as(tenant, initiator, "member"), tenant.String(), initiator.String(), uuid.NewString())
 	require.Truef(t, errors.Is(err, ErrNotFound), "err = %v, want ErrNotFound", err)
 }
+
+// seedRun inserts a run of document in the given state.
+func seedRun(t *testing.T, tenant, document uuid.UUID, startedAt time.Time, status, outcome string) string {
+	t.Helper()
+	inst := uuid.Must(uuid.NewV7())
+	var result any
+	if outcome != "" {
+		result = `{"outcome":"` + outcome + `"}`
+	}
+	_, err := testPool.Exec(t.Context(), `
+		INSERT INTO workflow_instances (tenant_id, id, definition_id, document_id, status, started_at, result)
+		VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+		tenant, inst, uuid.Must(uuid.NewV7()), document, status, startedAt, result)
+	require.NoError(t, err)
+	return inst.String()
+}
+
+// The Workflow tab reads this. It filtered out every ended run, so the moment
+// a run finished the tab fell back to "No active workflow" and the outcome of
+// the approval was nowhere on the document.
+func TestLatestInstanceByDocument_KeepsARunThatEnded(t *testing.T) {
+	s, _ := newTestService(t)
+	tenant, user, document := newIDs()
+	now := time.Now().UTC()
+	seedRun(t, tenant, document, now.Add(-time.Hour), "running", "")
+	last := seedRun(t, tenant, document, now, "completed", "rejected")
+
+	inst, tasks, err := s.GetLatestInstanceByDocument(as(tenant, user, "member"), tenant.String(), document.String())
+	require.NoError(t, err)
+	require.NotNil(t, inst)
+	require.Equal(t, last, inst.ID)
+	require.Equal(t, "completed", inst.Status)
+	require.Equal(t, "rejected", inst.Outcome)
+	require.Nil(t, tasks)
+}
+
+func TestLatestInstanceByDocument_NoRunYet(t *testing.T) {
+	s, _ := newTestService(t)
+	tenant, user, document := newIDs()
+	inst, _, err := s.GetLatestInstanceByDocument(as(tenant, user, "member"), tenant.String(), document.String())
+	require.NoError(t, err)
+	require.Nil(t, inst)
+}
+
+func TestGetInstance_SaysHowARunEnded(t *testing.T) {
+	s, _ := newTestService(t)
+	tenant, user, document := newIDs()
+	id := seedRun(t, tenant, document, time.Now().UTC(), "cancelled", "recalled")
+	inst, err := s.GetInstance(as(tenant, user, "member"), tenant.String(), id)
+	require.NoError(t, err)
+	require.Equal(t, "recalled", inst.Outcome)
+}

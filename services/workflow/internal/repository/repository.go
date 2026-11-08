@@ -94,7 +94,7 @@ func (r *Repository) CreateDefinition(ctx context.Context, d *model.WorkflowDefi
 	})
 }
 
-// ListDefinitions returns all definitions for a tenant.
+// ListDefinitions returns the tenant's live definitions (not soft-deleted).
 func (r *Repository) ListDefinitions(ctx context.Context, tenantID string) ([]*model.WorkflowDefinition, error) {
 	var out []*model.WorkflowDefinition
 	err := r.runTenant(ctx, tenantID, func(tx pgx.Tx) error {
@@ -102,7 +102,7 @@ func (r *Repository) ListDefinitions(ctx context.Context, tenantID string) ([]*m
 			SELECT id, tenant_id, name, COALESCE(description,''), definition, COALESCE(created_by::text,''),
 			       COALESCE(visibility,'shared'), COALESCE(owner_id::text,''),
 			       created_at, updated_at
-			FROM workflow_definitions WHERE tenant_id = $1 ORDER BY created_at DESC`, tenantID)
+			FROM workflow_definitions WHERE tenant_id = $1 AND is_active ORDER BY created_at DESC`, tenantID)
 		if err != nil {
 			return err
 		}
@@ -122,7 +122,7 @@ func (r *Repository) ListDefinitions(ctx context.Context, tenantID string) ([]*m
 	return out, err
 }
 
-// GetDefinition returns one definition.
+// GetDefinition returns one live definition.
 func (r *Repository) GetDefinition(ctx context.Context, tenantID, id string) (*model.WorkflowDefinition, error) {
 	d := &model.WorkflowDefinition{}
 	var defJSON []byte
@@ -132,7 +132,7 @@ func (r *Repository) GetDefinition(ctx context.Context, tenantID, id string) (*m
 			SELECT id, tenant_id, name, COALESCE(description,''), definition, COALESCE(created_by::text,''),
 			       COALESCE(visibility,'shared'), COALESCE(owner_id::text,''),
 			       created_at, updated_at
-			FROM workflow_definitions WHERE tenant_id = $1 AND id = $2`, tenantID, id).
+			FROM workflow_definitions WHERE tenant_id = $1 AND id = $2 AND is_active`, tenantID, id).
 			Scan(&d.ID, &d.TenantID, &d.Name, &d.Description, &defJSON, &d.CreatedBy,
 				&d.Visibility, &d.OwnerID, &d.CreatedAt, &d.UpdatedAt)
 		if err == pgx.ErrNoRows {
@@ -193,10 +193,11 @@ func (r *Repository) GetInstance(ctx context.Context, tenantID, id string) (*mod
 		var currentStepID, temporal *string
 		var startedBy *string
 		err := tx.QueryRow(ctx, `
-			SELECT id, tenant_id, definition_id, COALESCE(document_id::text,''), started_by::text, status, current_step_id, temporal_workflow_id, started_at, completed_at
+			SELECT id, tenant_id, definition_id, COALESCE(document_id::text,''), started_by::text, status,
+			       COALESCE(result->>'outcome',''), current_step_id, temporal_workflow_id, started_at, completed_at
 			FROM workflow_instances WHERE tenant_id = $1 AND id = $2`, tenantID, id).
 			Scan(&inst.ID, &inst.TenantID, &inst.DefinitionID, &inst.DocumentID, &startedBy,
-				&inst.Status, &currentStepID, &temporal, &inst.CreatedAt, &inst.CompletedAt)
+				&inst.Status, &inst.Outcome, &currentStepID, &temporal, &inst.CreatedAt, &inst.CompletedAt)
 		if err == pgx.ErrNoRows {
 			return nil
 		}
@@ -223,13 +224,11 @@ func (r *Repository) GetInstance(ctx context.Context, tenantID, id string) (*mod
 	return inst, nil
 }
 
-// GetActiveInstanceByDocument returns the single non-terminal instance
-// for a document, if any. "Active" means status NOT IN ('completed',
-// 'failed', 'cancelled'). The unique-active-per-doc invariant isn't
-// enforced at the schema level, so we ORDER BY started_at DESC and
-// take one; the document service must avoid starting a second
-// instance when one is already active.
-func (r *Repository) GetActiveInstanceByDocument(ctx context.Context, tenantID, documentID string) (*model.WorkflowInstance, error) {
+// GetLatestInstanceByDocument returns the document's most recent run,
+// running or ended, if it has had one: an ended run is the record of how
+// the approval went. The unique-active-per-doc invariant isn't enforced at
+// the schema level, so we ORDER BY started_at DESC and take one.
+func (r *Repository) GetLatestInstanceByDocument(ctx context.Context, tenantID, documentID string) (*model.WorkflowInstance, error) {
 	inst := &model.WorkflowInstance{}
 	var found bool
 	err := r.runTenant(ctx, tenantID, func(tx pgx.Tx) error {
@@ -237,14 +236,13 @@ func (r *Repository) GetActiveInstanceByDocument(ctx context.Context, tenantID, 
 		var startedBy *string
 		err := tx.QueryRow(ctx, `
 			SELECT id, tenant_id, definition_id, COALESCE(document_id::text,''), started_by::text, status,
-			       current_step_id, temporal_workflow_id, started_at, completed_at
+			       COALESCE(result->>'outcome',''), current_step_id, temporal_workflow_id, started_at, completed_at
 			FROM workflow_instances
 			WHERE tenant_id = $1 AND document_id = $2
-			  AND status NOT IN ('completed','failed','cancelled')
 			ORDER BY started_at DESC
 			LIMIT 1`, tenantID, documentID).
 			Scan(&inst.ID, &inst.TenantID, &inst.DefinitionID, &inst.DocumentID, &startedBy,
-				&inst.Status, &currentStepID, &temporal, &inst.CreatedAt, &inst.CompletedAt)
+				&inst.Status, &inst.Outcome, &currentStepID, &temporal, &inst.CreatedAt, &inst.CompletedAt)
 		if err == pgx.ErrNoRows {
 			return nil
 		}
@@ -318,15 +316,17 @@ func (r *Repository) DeleteDefinition(ctx context.Context, tenantID, id string) 
 // completed_at. Used by the immediate-DB-write path of
 // service.CancelInstance so the UI reflects the new state without
 // waiting for the Temporal callback (which may never arrive if
-// Temporal is degraded).
-func (r *Repository) MarkInstanceCancelled(ctx context.Context, tenantID, id string) error {
+// Temporal is degraded). It writes the outcome too: FinishInstance leaves
+// a closed row alone. cancelled_by is where the audit row gets its actor.
+func (r *Repository) MarkInstanceCancelled(ctx context.Context, tenantID, id, actorID string) error {
 	return r.runTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		ct, err := tx.Exec(ctx, `
 			UPDATE workflow_instances
-			   SET status = 'cancelled', completed_at = now()
+			   SET status = 'cancelled', completed_at = now(),
+			       result = jsonb_build_object('outcome', 'cancelled', 'cancelled_by', $3::text)
 			 WHERE tenant_id = $1 AND id = $2
 			   AND status NOT IN ('completed','failed','cancelled')`,
-			tenantID, id)
+			tenantID, id, actorID)
 		if err != nil {
 			return err
 		}

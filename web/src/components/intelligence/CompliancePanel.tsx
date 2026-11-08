@@ -1,40 +1,78 @@
 import { useState } from 'react'
-import { TimeAgo } from '@/components/shared/TimeAgo'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useAppMutation } from '@/hooks/useAppMutation'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { ChevronDown, ChevronUp, RefreshCw, ShieldAlert } from 'lucide-react'
+import { ChevronDown, ChevronUp, RefreshCw } from 'lucide-react'
 
 import {
   getDocumentCompliance,
   rescanDocument,
   reviewComplianceFinding,
   type ComplianceFinding,
+  type DetectionSource,
   type RemediationStatus,
   type RiskLevel,
 } from '@/api/compliance-pii'
+import { StatusBadge } from '@/components/ui/StatusBadge'
 import { Badge } from '@/components/ui/shadcn/badge'
 import { Button } from '@/components/ui/shadcn/button'
+import { useAppMutation } from '@/hooks/useAppMutation'
+import { formatDateTime, formatNumber, formatRelativeTime } from '@/lib/formatters'
+import { refusalMessage } from '@/lib/refusals'
+import type { DotTone } from '@/lib/tones'
 
 interface Props {
   documentId: string
+  /** Who may start a scan: the endpoint refuses everyone but the managers (owner, admin, compliance officer). */
+  canRescan: boolean
 }
 
-const RISK_DOT: Record<string, string> = {
+// The panel reports its failures itself, once (PF-14): the client's own toast is switched off.
+const QUIET = { suppressErrorToast: true }
+
+// The dot beside a finding, and the badge of the scan as a whole.
+const RISK_TONE: Record<RiskLevel, DotTone> = {
+  critical: 'destructive',
+  high: 'chart-5',
+  medium: 'chart-4',
+  low: 'chart-2',
+  none: 'muted',
+}
+const RISK_DOT: Record<RiskLevel, string> = {
   critical: 'bg-destructive',
-  high:     'bg-warning',
-  medium:   'bg-warning/60',
-  low:      'bg-success',
+  high: 'bg-warning',
+  medium: 'bg-warning/60',
+  low: 'bg-success',
+  none: 'bg-muted-foreground',
 }
 
+// Every word is spelled out, so a reader can grep for its key.
+const RISK_LABEL: Record<RiskLevel, string> = {
+  critical: 'viewer.findings.risk.critical',
+  high: 'viewer.findings.risk.high',
+  medium: 'viewer.findings.risk.medium',
+  low: 'viewer.findings.risk.low',
+  none: 'viewer.findings.risk.none',
+}
 const STATUS_LABEL: Record<RemediationStatus, string> = {
-  open:           'Open',
-  acknowledged:   'Acknowledged',
-  remediated:     'Remediated',
-  false_positive: 'False positive',
+  open: 'viewer.findings.status.open',
+  acknowledged: 'viewer.findings.status.acknowledged',
+  remediated: 'viewer.findings.status.remediated',
+  false_positive: 'viewer.findings.status.false_positive',
+}
+const SOURCE_LABEL: Record<DetectionSource, string> = {
+  ner: 'viewer.findings.source.ner',
+  pattern: 'viewer.findings.source.pattern',
+  custom: 'viewer.findings.source.custom',
 }
 
-export function CompliancePanel({ documentId }: Props) {
+/**
+ * What the compliance scan found in a document (PII and PHI), and the review of each finding.
+ * Drawn for the inspector's column: the summary on top, then one compact row per finding that
+ * opens to its sample and the review actions.
+ */
+export function CompliancePanel({ documentId, canRescan }: Props) {
+  const { t } = useTranslation('documents')
   const qc = useQueryClient()
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
 
@@ -46,35 +84,36 @@ export function CompliancePanel({ documentId }: Props) {
 
   const review = useAppMutation({
     mutationFn: ({ id, status, note }: { id: string; status: RemediationStatus; note?: string }) =>
-      reviewComplianceFinding(documentId, id, status, note),
+      reviewComplianceFinding(documentId, id, status, note, QUIET),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['compliance', documentId] }),
-    onError: () => toast.error('Review failed'),
+    // A held refusal in the user's language (lib/refusals), else the server's reason, else this.
+    onError: (e) => toast.error(refusalMessage(e, t('viewer.findings.review_failed'))),
   })
 
   const rescan = useAppMutation({
-    mutationFn: () => rescanDocument(documentId),
+    mutationFn: () => rescanDocument(documentId, QUIET),
     // "Scan" rather than "Rescan": this fires on the first run too, where
     // "Rescan" is misleading.
-    onSuccess: () => toast.success('Scan queued'),
-    onError: () => toast.error('Scan failed'),
+    onSuccess: () => toast.success(t('viewer.findings.scan_queued')),
+    onError: (e) => toast.error(refusalMessage(e, t('viewer.findings.scan_failed'))),
   })
 
-  if (isLoading) return <div className="p-4 text-sm text-muted-foreground">Loading compliance scan…</div>
+  if (isLoading) {
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        {t('viewer.findings.loading')}
+      </p>
+    )
+  }
   if (!data?.summary) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-card p-4 text-sm shadow-xs">
-        <p className="text-muted-foreground">
-          No compliance scan yet for this document.
-        </p>
-        <Button
-          size="sm"
-          variant="default"
-          onClick={() => rescan.mutate()}
-          loading={rescan.isPending}
-          data-testid="compliance-run-scan"
-        >
-          Run scan
-        </Button>
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+        <p className="text-muted-foreground">{t('viewer.findings.none_scanned')}</p>
+        {canRescan && (
+          <Button size="sm" onClick={() => rescan.mutate()} loading={rescan.isPending} data-testid="compliance-run-scan">
+            {t('viewer.findings.run_scan')}
+          </Button>
+        )}
       </div>
     )
   }
@@ -93,32 +132,33 @@ export function CompliancePanel({ documentId }: Props) {
   }
 
   return (
-    <div className="rounded-lg bg-card shadow-sm">
-      <div className="flex items-center justify-between border-b border-border px-4 py-3">
-        <div className="flex items-center gap-2 text-sm font-medium">
-          <ShieldAlert className="h-4 w-4 text-violet-500" />
-          Compliance scan
-          <span aria-hidden className={`ms-2 inline-block h-2 w-2 rounded-full ${RISK_DOT[risk] ?? 'bg-muted-foreground'}`} />
-          <span className="uppercase tracking-wide">{risk}</span>
-        </div>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span>scanned <TimeAgo date={s.scanned_at} /></span>
-          <Button size="sm" variant="ghost" disabled={rescan.isPending} onClick={() => rescan.mutate()}>
-            <RefreshCw className="me-1 h-3 w-3" />
-            Rescan
-          </Button>
+    <div className="flex flex-col gap-3" data-testid="compliance-panel">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <StatusBadge tone={RISK_TONE[risk]} data-testid="compliance-risk">
+          {t(RISK_LABEL[risk])}
+        </StatusBadge>
+        <div className="flex items-center gap-1 text-xs text-muted-foreground">
+          <time dateTime={s.scanned_at} title={formatDateTime(s.scanned_at)}>
+            {t('viewer.findings.scanned', { when: formatRelativeTime(s.scanned_at) })}
+          </time>
+          {canRescan && (
+            <Button size="sm" variant="ghost" disabled={rescan.isPending} onClick={() => rescan.mutate()}>
+              <RefreshCw aria-hidden />
+              {t('viewer.findings.rescan')}
+            </Button>
+          )}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 px-4 py-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label="PII" value={s.pii_count} />
-        <Stat label="PHI" value={s.phi_count} />
-        <Stat label="Open critical" value={s.critical_count} />
-        <Stat label="Open high" value={s.high_count} />
+      <div className="grid grid-cols-2 gap-2 text-xs">
+        <Stat label={t('viewer.findings.stats.pii')} value={s.pii_count} />
+        <Stat label={t('viewer.findings.stats.phi')} value={s.phi_count} />
+        <Stat label={t('viewer.findings.stats.critical')} value={s.critical_count} />
+        <Stat label={t('viewer.findings.stats.high')} value={s.high_count} />
       </div>
 
       {findings.length === 0 ? (
-        <div className="px-4 pb-4 text-sm text-muted-foreground">No findings.</div>
+        <p className="text-sm text-muted-foreground">{t('viewer.findings.no_findings')}</p>
       ) : (
         <ul className="divide-y divide-border">
           {findings.map((f) => (
@@ -150,48 +190,57 @@ function FindingRow({
   onToggle: () => void
   onReview: (status: RemediationStatus, note?: string) => void
 }) {
+  const { t } = useTranslation('documents')
   const f = finding
   return (
-    <li className="px-4 py-2 text-sm">
-      <div className="flex items-center gap-3">
-        <span aria-hidden className={`h-2 w-2 rounded-full ${RISK_DOT[f.risk_level]}`} />
-        <span className="w-32 truncate font-mono">{f.entity_type}</span>
-        <span className="w-12 text-end tabular-nums text-muted-foreground">{f.occurrence_count}</span>
-        <span className="w-24 truncate text-muted-foreground">
-          {f.page_numbers.length > 0 ? `pp. ${f.page_numbers.join(', ')}` : '—'}
+    <li className="py-2 text-sm first:pt-0 last:pb-0">
+      <div className="flex items-center gap-2">
+        <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${RISK_DOT[f.risk_level]}`} />
+        <span dir="ltr" title={f.entity_type} className="min-w-0 flex-1 truncate text-start font-mono text-xs">
+          {f.entity_type}
         </span>
-        <Badge variant="outline" className="text-[10px] uppercase">
-          {f.detection_source}
-        </Badge>
-        <span className="flex-1" />
-        <Badge variant={f.remediation_status === 'open' ? 'in_review' : 'archived'}>
-          {STATUS_LABEL[f.remediation_status]}
-        </Badge>
-        <Button size="sm" variant="ghost" onClick={onToggle} aria-label={expanded ? 'Collapse' : 'Expand'}>
-          {expanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+        <span className="tabular-nums text-muted-foreground">{formatNumber(f.occurrence_count)}</span>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-label={expanded ? t('viewer.findings.collapse') : t('viewer.findings.expand')}
+        >
+          {expanded ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
         </Button>
       </div>
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 ps-4 text-xs text-muted-foreground">
+        <StatusBadge tone={f.remediation_status === 'open' ? 'chart-5' : 'muted'} size="sm">
+          {t(STATUS_LABEL[f.remediation_status])}
+        </StatusBadge>
+        <Badge variant="outline" size="sm" className="uppercase">
+          {t(SOURCE_LABEL[f.detection_source])}
+        </Badge>
+        {f.page_numbers.length > 0 && (
+          <span>{t('viewer.findings.pages', { pages: f.page_numbers.map((n) => formatNumber(n)).join(', ') })}</span>
+        )}
+      </div>
       {expanded && (
-        <div className="mt-2 rounded-xl bg-muted px-3 py-2 text-xs">
-          <div className="mb-2 font-medium text-muted-foreground">Sample (value redacted)</div>
-          <div className="font-mono text-foreground">{f.sample_context || '—'}</div>
-          {f.remediation_status === 'open' && (
+        <div className="mt-2 rounded-lg bg-muted px-3 py-2 text-xs">
+          <div className="mb-2 font-medium text-muted-foreground">{t('viewer.findings.sample')}</div>
+          <div dir="auto" className="font-mono break-words text-foreground">{f.sample_context || '—'}</div>
+          {f.remediation_status === 'open' ? (
             <div className="mt-3 flex flex-wrap gap-2">
               <Button size="sm" variant="outline" disabled={busy} onClick={() => onReview('acknowledged')}>
-                Acknowledge
+                {t('viewer.findings.acknowledge')}
               </Button>
               <Button size="sm" variant="outline" disabled={busy} onClick={() => onReview('remediated')}>
-                Mark remediated
+                {t('viewer.findings.remediate')}
               </Button>
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => onReview('false_positive')}>
-                False positive
+                {t('viewer.findings.false_positive')}
               </Button>
             </div>
-          )}
-          {f.remediation_status !== 'open' && (
+          ) : (
             <div className="mt-2 flex justify-end">
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => onReview('open')}>
-                Reopen
+                {t('viewer.findings.reopen')}
               </Button>
             </div>
           )}
@@ -203,9 +252,9 @@ function FindingRow({
 
 function Stat({ label, value }: { label: string; value: number }) {
   return (
-    <div className="rounded bg-muted px-3 py-2">
+    <div className="rounded-lg bg-muted px-3 py-2">
       <div className="text-muted-foreground">{label}</div>
-      <div className="mt-1 text-lg font-semibold tabular-nums">{value}</div>
+      <div className="mt-1 text-lg font-semibold tabular-nums">{formatNumber(value)}</div>
     </div>
   )
 }

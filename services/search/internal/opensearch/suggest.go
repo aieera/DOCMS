@@ -59,6 +59,12 @@ func BuildSuggestQuery(req *model.SearchRequest, q string, limit int) map[string
 							"title": map[string]any{"query": q, "boost": 3.0},
 						},
 					},
+					// Reaches into a file name: "pric" for erp_pricing.xlsx.
+					map[string]any{
+						"match_phrase_prefix": map[string]any{
+							titlePartsField: map[string]any{"query": q, "boost": 2.0},
+						},
+					},
 					map[string]any{
 						"prefix": map[string]any{
 							"tags": map[string]any{"value": q, "boost": 1.0},

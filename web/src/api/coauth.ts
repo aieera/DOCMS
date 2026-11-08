@@ -24,10 +24,17 @@ export interface CoauthSession {
   mode: 'edit' | 'view'
 }
 
-export async function startCoauthSession(documentId: string, versionId: string, mode: 'edit' | 'view'): Promise<CoauthSession> {
+// `suppressErrorToast` (client-side only): the editor button reports a failure itself, once.
+export async function startCoauthSession(
+  documentId: string,
+  versionId: string,
+  mode: 'edit' | 'view',
+  opts?: { suppressErrorToast?: boolean },
+): Promise<CoauthSession> {
   const { data } = await api.post<CoauthSession>(
     `/documents/${documentId}/versions/${versionId}/coauth/start`,
     { mode },
+    opts as Parameters<typeof api.post>[2],
   )
   return data
 }

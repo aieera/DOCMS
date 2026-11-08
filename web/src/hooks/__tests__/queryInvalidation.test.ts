@@ -68,8 +68,8 @@ describe('invalidateNotifications', () => {
 })
 
 describe('invalidateTrash', () => {
-  const MINE = ['my-trash']                 // components/trash/MyTrashSection
-  const ADMIN = ['admin-trash']             // routes/_authenticated/trash
+  const MINE = ['my-trash']                 // hooks/useTrash (useMyTrash)
+  const ADMIN = ['admin-trash']             // components/trash/AdminTrash
   const ADMIN_FOLDERS = ['admin-trash-folders']
 
   it('reaches both tiers of the trash', async () => {
@@ -85,8 +85,8 @@ describe('invalidateTrash', () => {
   it('pins the dead key: ["trash"] matched nothing at all', async () => {
     ;[MINE, ADMIN, ADMIN_FOLDERS].forEach(seed)
 
-    // MyTrashSection used to invalidate this root. No query in the app
-    // has ever used it, so restoring from "My trash" left the admin
+    // The old per-user trash list used to invalidate this root. No query in
+    // the app has ever used it, so restoring from "My trash" left the admin
     // table on the SAME page showing the row it had just moved.
     await qc.invalidateQueries({ queryKey: ['trash'] })
 
@@ -128,6 +128,21 @@ describe('invalidateDocuments', () => {
     expect(invalidated(FOLDERS)).toBe(true)
     expect(invalidated(WORKSPACE)).toBe(true)
     expect(invalidated(FOLDER)).toBe(true)
+  })
+
+  it('refreshes every folder detail, scoped or not, but not the explorer ancestors chain', async () => {
+    // A delete or a move has no folder id to scope by, and the open folder's document_count
+    // (the explorer's total) lives on ['folder', id]. A document write does not change a
+    // folder's parents, so the chain (['folder-ancestors', id, parentId], outside the ['folder'] prefix)
+    // is left alone.
+    const DETAIL = ['folder', 'fld-9']
+    const CHAIN = ['folder-ancestors', 'fld-9', 'parent-1']
+    ;[DETAIL, CHAIN].forEach(seed)
+
+    await invalidateDocuments(qc)
+
+    expect(invalidated(DETAIL)).toBe(true)
+    expect(invalidated(CHAIN)).toBe(false)
   })
 
   it('leaves another workspace alone', async () => {

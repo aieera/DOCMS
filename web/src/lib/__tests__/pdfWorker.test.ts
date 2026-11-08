@@ -33,6 +33,7 @@ describe('bundled pdf.js worker (W-1)', () => {
     const files = [
       'src/components/viewer/PDFViewer.tsx',
       'src/components/viewer/PDFLayoutViewer.tsx',
+      'src/components/viewer/document/PdfSource.tsx',
       'src/routes/zt.$token.tsx',
     ]
     for (const f of files) {

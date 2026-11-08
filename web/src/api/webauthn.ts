@@ -6,6 +6,7 @@
 // ArrayBuffer fields don't JSON-serialize, so we convert
 // arrayBuffer ↔ base64url at the boundary.
 
+import { SILENT, type CallOptions } from './callOptions'
 import { api } from './client'
 import { stripSessionToken } from '@/lib/stripSessionToken'
 
@@ -121,32 +122,57 @@ function encodeAssertion(cred: PublicKeyCredential): unknown {
 
 // ---- High-level flows --------------------------------------------------
 
+// suppressErrorToast (client-side only): a caller that reports the failure itself passes it, so one
+// failure is one message (PF-18).
+
+// A failure of the finish call: the browser had already made the credential, and the server didn't
+// keep it, so it may sit on the device, signing in nowhere (the server excludes only what it stores).
+const finishFailures = new WeakSet<object>()
+export const failedAfterCeremony = (err: unknown) => typeof err === 'object' && err !== null && finishFailures.has(err)
+
 // registerPasskey runs the full begin→navigator.create→finish dance.
 // `friendlyName` is the user-supplied label ("Work laptop").
-export async function registerPasskey(friendlyName: string): Promise<PasskeyView> {
+// A null credential throws what the browser throws for a refused prompt, so it reads as a cancel.
+export async function registerPasskey(friendlyName: string, opts?: CallOptions): Promise<PasskeyView> {
+  const config = opts as Parameters<typeof api.post>[2]
   const begin = await api.post<{ options: Record<string, unknown>; session_token: string }>(
     '/auth/webauthn/registration/begin',
+    undefined,
+    config,
   )
   const cred = (await navigator.credentials.create(decodeCreationOptions(begin.data.options))) as PublicKeyCredential | null
-  if (!cred) throw new Error('Passkey creation cancelled')
+  if (!cred) throw new DOMException('Passkey creation cancelled', 'NotAllowedError')
 
-  const finish = await api.post<PasskeyView>('/auth/webauthn/registration/finish', {
-    session_token: begin.data.session_token,
-    friendly_name: friendlyName,
-    attestation_response: encodeAttestation(cred),
-  })
+  const finish = await api
+    .post<PasskeyView>(
+      '/auth/webauthn/registration/finish',
+      {
+        session_token: begin.data.session_token,
+        friendly_name: friendlyName,
+        attestation_response: encodeAttestation(cred),
+      },
+      config,
+    )
+    .catch((err: unknown) => {
+      if (typeof err === 'object' && err !== null) finishFailures.add(err)
+      throw err
+    })
   return finish.data
 }
 
 // loginWithPasskey runs the assertion flow. Sets the session cookie
 // server-side (via Set-Cookie); caller should redirect to the app.
+// Both posts are silent: every caller reports a failure itself (the sign-in
+// page inline, StepUpDialog in its own toast), and a null credential throws
+// what the browser throws for a refused prompt, so it reads as a cancel.
 export async function loginWithPasskey(input: { tenant_slug: string; email: string }) {
   const begin = await api.post<{ options: Record<string, unknown>; session_token: string }>(
     '/auth/webauthn/login/begin',
     input,
+    SILENT,
   )
   const cred = (await navigator.credentials.get(decodeRequestOptions(begin.data.options))) as PublicKeyCredential | null
-  if (!cred) throw new Error('Passkey selection cancelled')
+  if (!cred) throw new DOMException('Passkey selection cancelled', 'NotAllowedError')
 
   const finish = await api.post<{ user: unknown; expires_at?: string }>(
     '/auth/webauthn/login/finish',
@@ -154,19 +180,24 @@ export async function loginWithPasskey(input: { tenant_slug: string; email: stri
       session_token: begin.data.session_token,
       assertion_response: encodeAssertion(cred),
     },
+    SILENT,
   )
   // The session is the HttpOnly cookie; never hand session_token on.
   return stripSessionToken(finish.data)
 }
 
-// listPasskeys for the security-settings page.
-export async function listPasskeys() {
-  const { data } = await api.get<PasskeyView[]>('/auth/webauthn/credentials')
+// listPasskeys for the Passkeys card of My settings. A bare array, `[]` for none (handler/webauthn.go:199).
+export async function listPasskeys(opts?: CallOptions) {
+  const { data } = await api.get<PasskeyView[]>('/auth/webauthn/credentials', opts as Parameters<typeof api.get>[1])
   return data
 }
 
-export async function deletePasskey(credentialID: string) {
-  await api.delete(`/auth/webauthn/credentials/${encodeURIComponent(credentialID)}`)
+// 404 for an id the account doesn't have (repository/webauthn_repo.go:119-121).
+export async function deletePasskey(credentialID: string, opts?: CallOptions) {
+  await api.delete(
+    `/auth/webauthn/credentials/${encodeURIComponent(credentialID)}`,
+    opts as Parameters<typeof api.delete>[1],
+  )
 }
 
 // ---- Step-up auth helpers --------------------------------------------

@@ -1,4 +1,5 @@
 import { createWorkspace, getFolders, createFolder } from '@/api/workspaces'
+import { findRootFolder } from '@/lib/rootFolder'
 import type { Destination } from './types'
 
 /** Resolve the destination workspace id, creating a new workspace when asked. */
@@ -26,7 +27,7 @@ export async function resolveRootFolder(
 ): Promise<string | undefined> {
   if (targetFolderId) return targetFolderId
   const folders = await getFolders(workspaceId)
-  const root = folders.find((f) => !f.parent_folder_id && !f.parent_id)
+  const root = findRootFolder(folders)
   if (root) return root.id
   if (folders.length === 0) {
     try {

@@ -1,4 +1,5 @@
 // Clause library — ADR 0104 §18 F11.
+import type { CallOptions } from './callOptions'
 import { api } from './client'
 
 export interface Clause {
@@ -14,7 +15,19 @@ export interface Clause {
   created_at: string
   updated_at: string
   search_rank?: number | null
+  // Not served yet; each is read only behind its capability key (clauses.category, .fallback,
+  // .guidance, .usageCount, .updatedBy: BB-502 to BB-505), so an older service leaves them absent.
+  category?: string
+  fallback_position?: string
+  guidance?: string
+  used_in_count?: number
+  updated_by_name?: string
+  approved_by_name?: string
 }
+
+// `suppressErrorToast` (client-side only; the request is unchanged) on every call below: the
+// Clauses page reports a failed read or change itself, once, so the client's generic toast would be
+// a second message for the same failure. A call that passes no option sends what it always did.
 
 export interface ListClausesParams {
   q?: string
@@ -23,7 +36,7 @@ export interface ListClausesParams {
   limit?: number
 }
 
-export async function listClauses(params: ListClausesParams = {}) {
+export async function listClauses(params: ListClausesParams = {}, opts?: CallOptions) {
   const qs = new URLSearchParams()
   if (params.q)            qs.set('q', params.q)
   if (params.jurisdiction) qs.set('jurisdiction', params.jurisdiction)
@@ -32,12 +45,13 @@ export async function listClauses(params: ListClausesParams = {}) {
   const query = qs.toString()
   const { data } = await api.get<{ clauses: Clause[]; total: number }>(
     `/clauses${query ? `?${query}` : ''}`,
+    opts as Parameters<typeof api.get>[1],
   )
   return data
 }
 
-export async function getClause(id: string) {
-  const { data } = await api.get<Clause>(`/clauses/${id}`)
+export async function getClause(id: string, opts?: CallOptions) {
+  const { data } = await api.get<Clause>(`/clauses/${id}`, opts as Parameters<typeof api.get>[1])
   return data
 }
 
@@ -48,8 +62,8 @@ export interface CreateClauseInput {
   tags?: string[]
 }
 
-export async function createClause(input: CreateClauseInput) {
-  const { data } = await api.post<{ id: string }>('/clauses', input)
+export async function createClause(input: CreateClauseInput, opts?: CallOptions) {
+  const { data } = await api.post<{ id: string }>('/clauses', input, opts as Parameters<typeof api.post>[2])
   return data
 }
 
@@ -63,13 +77,13 @@ export interface PatchClauseInput {
   tags?: string[]
 }
 
-export async function patchClause(id: string, input: PatchClauseInput) {
-  const { data } = await api.patch<Clause>(`/clauses/${id}`, input)
+export async function patchClause(id: string, input: PatchClauseInput, opts?: CallOptions) {
+  const { data } = await api.patch<Clause>(`/clauses/${id}`, input, opts as Parameters<typeof api.patch>[2])
   return data
 }
 
-export async function deleteClause(id: string) {
-  await api.delete(`/clauses/${id}`)
+export async function deleteClause(id: string, opts?: CallOptions) {
+  await api.delete(`/clauses/${id}`, opts as Parameters<typeof api.delete>[1])
 }
 
 // ── ADR 0104 Phases 2/4 + approval ──────────────────────────────────
@@ -108,22 +122,23 @@ export interface ClauseVariations {
   documents?: ClauseMatchedDocument[]
 }
 
-export async function getDocumentClauseMatches(documentId: string): Promise<ClauseMatch[]> {
+export async function getDocumentClauseMatches(documentId: string, opts?: CallOptions): Promise<ClauseMatch[]> {
   const { data } = await api.get<{ matches: ClauseMatch[] }>(
     `/documents/${documentId}/clause-matches`,
+    opts as Parameters<typeof api.get>[1],
   )
   return data?.matches ?? []
 }
 
-export async function getClauseVariations(clauseId: string): Promise<ClauseVariations> {
-  const { data } = await api.get<ClauseVariations>(`/clauses/${clauseId}/variations`)
+export async function getClauseVariations(clauseId: string, opts?: CallOptions): Promise<ClauseVariations> {
+  const { data } = await api.get<ClauseVariations>(`/clauses/${clauseId}/variations`, opts as Parameters<typeof api.get>[1])
   return data
 }
 
-export async function approveClause(clauseId: string): Promise<void> {
-  await api.post(`/clauses/${clauseId}/approve`)
+export async function approveClause(clauseId: string, opts?: CallOptions): Promise<void> {
+  await api.post(`/clauses/${clauseId}/approve`, undefined, opts as Parameters<typeof api.post>[2])
 }
 
-export async function revokeClauseApproval(clauseId: string): Promise<void> {
-  await api.delete(`/clauses/${clauseId}/approve`)
+export async function revokeClauseApproval(clauseId: string, opts?: CallOptions): Promise<void> {
+  await api.delete(`/clauses/${clauseId}/approve`, opts as Parameters<typeof api.delete>[1])
 }

@@ -160,15 +160,37 @@ describe('type scale', () => {
     expect(css).not.toMatch(/(?:^|[\s,}])h1\s*\{/)
   })
 
-  it('.page-title is not letter-spaced in Arabic / RTL (tracking breaks joined script)', () => {
-    // After the base .page-title rule, so the later, more specific rule wins.
-    const base = css.search(/(?:^|[\s,}])\.page-title\s*\{/m)
-    const rtl = css.search(
-      /:lang\(ar\)\s+\.page-title,\s*\[dir=['"]?rtl['"]?\]\s+\.page-title\s*\{[^}]*letter-spacing:\s*0\s*;/,
-    )
-    expect(base).toBeGreaterThan(-1)
-    expect(rtl).toBeGreaterThan(base)
+  it('.auth-title is 26/32, 600, tight tracking (the sign-in step heading)', () => {
+    const body = rule('.auth-title')
+    expect(body).toMatch(/font-size:\s*26px/)
+    expect(body).toMatch(/line-height:\s*32px/)
+    expect(body).toMatch(/font-weight:\s*600/)
+    expect(body).toMatch(/letter-spacing:\s*-0\.025em/)
   })
+
+  it('.auth-display is 36/42, 600, tighter tracking (the sign-in panel headline)', () => {
+    const body = rule('.auth-display')
+    expect(body).toMatch(/font-size:\s*36px/)
+    expect(body).toMatch(/line-height:\s*42px/)
+    expect(body).toMatch(/font-weight:\s*600/)
+    expect(body).toMatch(/letter-spacing:\s*-0\.03em/)
+  })
+
+  it.each(['.page-title', '.auth-title', '.auth-display'])(
+    '%s is not letter-spaced in Arabic / RTL (tracking breaks joined script)',
+    (selector) => {
+      // One rule whose body is only the reset, its selector list naming each heading class under
+      // :lang(ar) and under [dir=rtl]; it comes after the base rule, so the reset wins.
+      const reset = css.match(/(:lang\(ar\)[^{}]*)\{\s*letter-spacing:\s*0\s*;\s*\}/)
+      expect(reset, 'the Arabic / RTL letter-spacing reset').toBeTruthy()
+      const list = (reset?.[1] ?? '').split(',').map((part) => part.trim().replace(/"/g, "'"))
+      expect(list).toContain(`:lang(ar) ${selector}`)
+      expect(list).toContain(`[dir='rtl'] ${selector}`)
+      const base = css.search(new RegExp(`(?:^|[\\s,}])${selector.replace('.', '\\.')}\\s*\\{`, 'm')) // nosemgrep: detect-non-literal-regexp
+      expect(base).toBeGreaterThan(-1)
+      expect(reset?.index ?? -1).toBeGreaterThan(base)
+    },
+  )
 
   it('.text-metric is 28/32, 600, tabular numerals', () => {
     const body = rule('.text-metric')

@@ -5,7 +5,7 @@
  * clients — see addins/word/src/api.ts and addins/outlook/src/api.ts):
  *
  *   GET  /api/v1/workspaces                         — location picker
- *   GET  /api/v1/workspaces/{id}/folders            — location picker
+ *   GET  /api/v1/workspaces/{id}/folders            — location picker (with ?parent_folder_id= for the root folder's children)
  *   GET  /api/v1/search?q=                          — find documents
  *   GET  /api/v1/documents/{id}/versions            — newest first
  *   GET  /api/v1/storage/downloads/{doc}/{ver}      — presigned download URL
@@ -63,10 +63,33 @@ function listWorkspaces_() {
   return body.workspaces || body.items || [];
 }
 
-function listFolders_(workspaceID) {
-  var body = sedocFetch_('get', '/api/v1/workspaces/' + encodeURIComponent(workspaceID) + '/folders');
+function listFolderLevel_(workspaceID, parentID) {
+  var path = '/api/v1/workspaces/' + encodeURIComponent(workspaceID) + '/folders';
+  if (parentID) path += '?parent_folder_id=' + encodeURIComponent(parentID);
+  var body = sedocFetch_('get', path);
   if (Array.isArray(body)) return body;
   return body.folders || body.items || [];
+}
+
+// pickRootFolder_ mirrors web/src/lib/rootFolder.ts: the auto-created "Root",
+// then the seeded "Shared Documents", then the oldest parentless folder.
+function pickRootFolder_(folders) {
+  var top = folders.filter(function (f) { return !f.parent_folder_id && !f.parent_id; });
+  var named = function (name) { return top.filter(function (f) { return f.name === name; })[0]; };
+  return named('Root') || named('Shared Documents') || top.slice().sort(function (a, b) {
+    return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+  })[0];
+}
+
+// The picker's folders: the parentless ones and those inside the root folder,
+// where a folder made at the top level sits. The root folder stays a choice.
+function listFolders_(workspaceID) {
+  var top = listFolderLevel_(workspaceID, '');
+  var root = pickRootFolder_(top);
+  if (!root) return top;
+  var known = {};
+  top.forEach(function (f) { known[f.id] = true; });
+  return top.concat(listFolderLevel_(workspaceID, root.id).filter(function (f) { return !known[f.id]; }));
 }
 
 // ---- documents -------------------------------------------------------

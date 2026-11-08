@@ -14,6 +14,11 @@ accepted only when:
      but ONLY when `X-Internal-Service-Key` equals SEDOC_INTERNAL_API_KEY
      (constant time) and no session cookie is present (DEC-3).
 
+A mutating request whose identity came from the cookie must also pass the
+CSRF double-submit check, the same rule pkg/middleware/csrf.go applies in
+the Go services' session middleware: the dms_csrf cookie echoed verbatim in
+X-CSRF-Token, or 403.
+
 Identity headers on any other request are ignored, so a browser (or
 anything that reaches the published port or the host-mode Vite proxy)
 cannot assert a tenant, user or role.
@@ -37,6 +42,9 @@ log = logging.getLogger(__name__)
 GATEWAY_SIGNATURE_HEADER = "X-Gateway-Signature"
 INTERNAL_KEY_HEADER = "X-Internal-Service-Key"
 SESSION_COOKIE = "dms_session"
+CSRF_COOKIE = "dms_csrf"
+CSRF_HEADER = "X-CSRF-Token"
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _CACHE_PREFIX = "intel:identity:"
 
 
@@ -174,6 +182,24 @@ def _identity_from_headers(request: Request) -> Identity:
     )
 
 
+def _csrf_failure(reason: str) -> HTTPException:
+    return HTTPException(403, {"type": "FORBIDDEN", "code": "CSRF_FAILED", "message": reason})
+
+
+def _enforce_csrf(request: Request) -> None:
+    """Double-submit check for a cookie session; see the module docstring."""
+    if request.method in SAFE_METHODS:
+        return
+    token = request.cookies.get(CSRF_COOKIE)
+    if not token:
+        raise _csrf_failure("csrf: missing cookie")
+    echoed = request.headers.get(CSRF_HEADER)
+    if not echoed:
+        raise _csrf_failure("csrf: missing header")
+    if not _ct_equal(echoed, token):
+        raise _csrf_failure("csrf: token mismatch")
+
+
 def require_identity(request: Request) -> Identity:
     """FastAPI dependency — see the module docstring for the rules."""
     signature = request.headers.get(GATEWAY_SIGNATURE_HEADER, "")
@@ -181,7 +207,10 @@ def require_identity(request: Request) -> Identity:
         raise HTTPException(401, "invalid gateway signature")
     cookie = request.cookies.get(SESSION_COOKIE)
     if cookie:
-        return _identity_from_session(cookie, signature)
+        # Identity first, so a dead session stays a 401 and not a CSRF 403.
+        ident = _identity_from_session(cookie, signature)
+        _enforce_csrf(request)
+        return ident
     if internal_key_ok(request.headers.get(INTERNAL_KEY_HEADER)):
         return _identity_from_headers(request)
     raise HTTPException(401, "authentication required")

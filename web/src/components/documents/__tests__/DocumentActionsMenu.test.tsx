@@ -1,11 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
 import { DocumentActionsMenu } from '../DocumentActionsMenu'
 import type { Document } from '@/types/api'
+import { AXE_MODES, expectNoAxeViolations, inMode } from '@/test/axe'
+import { toast } from 'sonner'
+import i18n from 'i18next'
+import arCommon from '../../../../public/locales/ar/common.json'
 
 // Mock react-router so the embedded Link inside ShareDialog/other
 // dialogs (none here, but defensive) doesn't blow up without a router.
@@ -256,6 +260,31 @@ describe('<DocumentActionsMenu>', () => {
     await waitFor(() => expect(deleteDocumentMock).toHaveBeenCalledWith('doc-1'))
   })
 
+  it('a deleted document refreshes its workspace\'s folder cards and summary, and the trash, not just the lists', async () => {
+    const user = userEvent.setup()
+    deleteDocumentMock.mockResolvedValue(undefined)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+
+    render(
+      <QueryClientProvider client={client}>
+        <DocumentActionsMenu doc={doc}>
+          <div>card</div>
+        </DocumentActionsMenu>
+      </QueryClientProvider>,
+    )
+    await user.click(screen.getByRole('button', { name: 'Document actions' }))
+    await user.click(await screen.findByTestId('document-action-delete'))
+    const alert = await screen.findByRole('alertdialog')
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    fireEvent.click(within(alert).getByRole('button', { name: 'Move to Trash' }))
+
+    await waitFor(() => expect(deleteDocumentMock).toHaveBeenCalledWith('doc-1'))
+    const keys = () => invalidate.mock.calls.map(([f]) => JSON.stringify((f as { queryKey: unknown[] }).queryKey))
+    await waitFor(() => expect(keys()).toContain(JSON.stringify(['folders', 'ws-1'])))
+    for (const key of [['documents'], ['workspace', 'ws-1'], ['my-trash'], ['admin-trash']]) expect(keys()).toContain(JSON.stringify(key))
+  })
+
   // Regression — the dropdown trigger must not bubble its click up
   // to the surrounding clickable card (in production the card is a
   // <Link>; here a div onClick stands in to assert propagation).
@@ -419,12 +448,12 @@ describe('<DocumentActionsMenu>', () => {
 
   // Regression — deletion of a document under legal hold returns
   // 423 Locked with a {error, code:"LEGAL_HOLD"} envelope. The
-  // useDeleteDocument hook's onError reads the envelope via
-  // readErrorMessage and toasts the actual reason — not a generic
-  // "Could not delete". The api/client.ts response interceptor has
-  // no specific 423 branch, so this whole path runs through the
-  // mutation's onError.
-  it('Delete that fails with 423 LEGAL_HOLD surfaces the backend message in the toast', async () => {
+  // useDeleteDocument hook's onError reads the envelope and toasts the
+  // actual reason — not a generic "Could not delete" — in the user's
+  // language (B-M4: lib/refusals). The api/client.ts response
+  // interceptor has no specific 423 branch, so this whole path runs
+  // through the mutation's onError.
+  it('Delete that fails with 423 LEGAL_HOLD says why in the toast', async () => {
     const { toast } = await import('sonner')
     const user = userEvent.setup()
     deleteDocumentMock.mockRejectedValue({
@@ -447,6 +476,424 @@ describe('<DocumentActionsMenu>', () => {
     const confirm = within(alert).getByRole('button', { name: 'Move to Trash' })
     fireEvent.click(confirm)
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('document is under legal hold'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('This document is under legal hold.'))
+  })
+})
+
+// SP3 Task 6: the explorer's two new surfaces. `inline` is the small trigger of the command bar
+// and the rows; `context` is the secondary-click menu of a row or a tile, with nothing of its own on
+// screen.
+describe('context variant (a row or tile of the explorer)', () => {
+  const HOLD_STATES = ['legal_hold', 'LIFECYCLE_STATE_LEGAL_HOLD']
+
+  type RowProps = Partial<Pick<React.ComponentProps<typeof DocumentActionsMenu>, 'doc' | 'onOpen' | 'extraActions' | 'hideActions'>>
+
+  function mountRow(props: RowProps = {}) {
+    return render(wrap(
+      <table>
+        <tbody>
+          <DocumentActionsMenu doc={doc} variant="context" {...props}>
+            <tr data-testid="row" tabIndex={0}><td>Quarterly report</td></tr>
+          </DocumentActionsMenu>
+        </tbody>
+      </table>,
+    ))
+  }
+  const openContextMenu = async () => {
+    fireEvent.contextMenu(screen.getByTestId('row'))
+    return screen.findByTestId('document-context-menu')
+  }
+
+  beforeEach(() => {
+    vi.mocked(toast.message).mockClear()
+    vi.mocked(toast.error).mockClear()
+  })
+
+  it('draws no trigger and no wrapper: the row is all there is', () => {
+    const { container } = mountRow()
+    expect(screen.queryByRole('button', { name: 'Document actions' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId(`document-actions-trigger-${doc.id}`)).not.toBeInTheDocument()
+    // Inside the table, the only thing before the row's own cells is the tbody: no <div> between.
+    expect(container.querySelector('tbody')?.firstElementChild).toBe(screen.getByTestId('row'))
+    expect(screen.queryByTestId('document-context-menu')).not.toBeInTheDocument()
+  })
+
+  it('opens on secondary-click with the same items the card menu has', async () => {
+    mountRow({ onOpen: vi.fn() })
+    const menu = await openContextMenu()
+    expect(menu).toBeVisible()
+    for (const key of ['open', 'rename', 'move', 'copy', 'download', 'share', 'protect-share', 'add-to-task', 'manage-access', 'delete']) {
+      expect(screen.getByTestId(`document-context-action-${key}`)).toBeInTheDocument()
+    }
+  })
+
+  it('leaves out the actions hideActions names', async () => {
+    mountRow({ hideActions: ['rename'] })
+    await openContextMenu()
+    expect(screen.queryByTestId('document-context-action-rename')).not.toBeInTheDocument()
+    expect(screen.getByTestId('document-context-action-move')).toBeInTheDocument()
+  })
+
+  it('renders the surface-specific extras beside the core items, and runs one after the menu has closed', async () => {
+    const user = userEvent.setup()
+    let menuWasOpen: boolean | undefined
+    let focusWasOnRow: boolean | undefined
+    const onSelect = vi.fn(() => {
+      menuWasOpen = !!screen.queryByRole('menu')
+      focusWasOnRow = document.activeElement === screen.getByTestId('row')
+    })
+    mountRow({ extraActions: [{ key: 'quick-look', label: 'Quick look', icon: null, onSelect }] })
+    screen.getByTestId('row').focus()
+    await openContextMenu()
+    await user.click(screen.getByTestId('document-context-action-quick-look'))
+    await waitFor(() => expect(onSelect).toHaveBeenCalledTimes(1))
+    // By the time it runs, the menu is gone and focus is back on the row.
+    expect(menuWasOpen).toBe(false)
+    expect(focusWasOnRow).toBe(true)
+  })
+
+  it('Rename opens the rename dialog on the current title', async () => {
+    const user = userEvent.setup()
+    mountRow()
+    await openContextMenu()
+    await user.click(screen.getByTestId('document-context-action-rename'))
+    const input = await screen.findByTestId('rename-document-input') as HTMLInputElement
+    expect(input.value).toBe('Quarterly report')
+  })
+
+  // PF-9: a dialog opened from a context-menu item records, as the element to give focus back
+  // to, whatever has focus when it opens. Opened before the menu has handed focus back to the
+  // row, that is the vanishing menu item, and closing the dialog drops focus on <body>.
+  it('context item -> dialog -> Esc: focus is back on the row', async () => {
+    const user = userEvent.setup()
+    mountRow()
+    const row = screen.getByTestId('row')
+    row.focus()
+    await openContextMenu()
+    await user.click(screen.getByTestId('document-context-action-rename'))
+    await screen.findByTestId('rename-document-input')
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(row).toHaveFocus()
+  })
+
+  it('and so does a confirm dialog (Delete -> Esc)', async () => {
+    const user = userEvent.setup()
+    mountRow()
+    const row = screen.getByTestId('row')
+    row.focus()
+    await openContextMenu()
+    await user.click(screen.getByTestId('document-context-action-delete'))
+    await screen.findByRole('alertdialog')
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(row).toHaveFocus()
+  })
+
+  it('the dropdown does the same for the kebab: item -> dialog -> Esc returns to the trigger', async () => {
+    const user = userEvent.setup()
+    render(wrap(<DocumentActionsMenu doc={doc} variant="inline" />))
+    const trigger = screen.getByRole('button', { name: 'Document actions' })
+    await user.click(trigger)
+    await user.click(await screen.findByTestId('document-action-rename'))
+    await screen.findByTestId('rename-document-input')
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(trigger).toHaveFocus()
+  })
+
+  const HOLD_CASES = HOLD_STATES.flatMap((state) => [
+    [state, 'move', 'Document is under legal hold — move is not permitted'],
+    [state, 'copy', 'Document is under legal hold — copy is not permitted'],
+    [state, 'delete', 'Document is under legal hold — delete is not permitted'],
+  ])
+
+  it.each(HOLD_CASES)('under legal hold (%s): %s says why and opens nothing', async (state, key, hint) => {
+    const user = userEvent.setup()
+    mountRow({ doc: { ...doc, lifecycle_state: state } })
+    await openContextMenu()
+
+    const item = screen.getByTestId(`document-context-action-${key}`)
+    expect(item).toHaveAttribute('aria-disabled', 'true')
+    await user.click(item)
+
+    expect(toast.message).toHaveBeenCalledWith(hint)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it.each(HOLD_STATES)('under legal hold (%s): Rename stays allowed', async (state) => {
+    const user = userEvent.setup()
+    mountRow({ doc: { ...doc, lifecycle_state: state } })
+    await openContextMenu()
+    const rename = screen.getByTestId('document-context-action-rename')
+    expect(rename).not.toHaveAttribute('aria-disabled', 'true')
+    await user.click(rename)
+    expect(await screen.findByTestId('rename-document-input')).toBeInTheDocument()
+    expect(toast.message).not.toHaveBeenCalled()
+  })
+
+  it('a document that is not on hold is not blocked, in either wire shape', async () => {
+    for (const state of ['active', 'LIFECYCLE_STATE_ACTIVE']) {
+      const view = mountRow({ doc: { ...doc, lifecycle_state: state } })
+      await openContextMenu()
+      expect(screen.getByTestId('document-context-action-move')).not.toHaveAttribute('aria-disabled', 'true')
+      view.unmount()
+    }
+  })
+
+  it('has no separator at the edges when the actions beside them are hidden', async () => {
+    mountRow({ onOpen: vi.fn(), hideActions: ['open', 'delete'] })
+    const menu = await openContextMenu()
+    const children = Array.from(menu.children)
+    expect(children[0]).toHaveAttribute('role', 'menuitem')
+    expect(children[children.length - 1]).toHaveAttribute('role', 'menuitem')
+    expect(children.some((c) => c.getAttribute('role') === 'separator')).toBe(false)
+  })
+
+  it('collapses the two separators that meet when every action between them is hidden', async () => {
+    // Open's own rule and the rule before Delete would sit side by side: one is enough.
+    mountRow({
+      onOpen: vi.fn(),
+      hideActions: ['rename', 'move', 'copy', 'download', 'share', 'protect-share', 'add-to-task', 'manage-access'],
+    })
+    const menu = await openContextMenu()
+    expect(Array.from(menu.children).map((c) => c.getAttribute('data-testid') ?? c.getAttribute('role'))).toEqual([
+      'document-context-action-open',
+      'separator',
+      'document-context-action-delete',
+    ])
+  })
+
+  it('runs an extra that opens no dialog at once, without waiting for the menu to hand focus back', async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    mountRow({ extraActions: [{ key: 'copy-link', label: 'Copy link', icon: null, onSelect, opensDialog: false }] })
+    await openContextMenu()
+    await user.click(screen.getByTestId('document-context-action-copy-link'))
+    // No waitFor: afterMenuClose would run it a tick later, so this fails if the extra is deferred.
+    expect(onSelect).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the separator before Delete when Delete is there', async () => {
+    mountRow()
+    const menu = await openContextMenu()
+    const children = Array.from(menu.children)
+    expect(children[children.length - 1]).toHaveAttribute('data-testid', 'document-context-action-delete')
+    expect(children[children.length - 2]).toHaveAttribute('role', 'separator')
+  })
+
+  it('is just the child when every action is hidden', () => {
+    mountRow({
+      hideActions: ['rename', 'move', 'copy', 'download', 'share', 'protect-share', 'add-to-task', 'manage-access', 'delete'],
+    })
+    fireEvent.contextMenu(screen.getByTestId('row'))
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(screen.getByTestId('row')).toBeInTheDocument()
+  })
+
+  it.each(AXE_MODES)('has no axe violations with the menu open, in %s', async (mode) => {
+    render(inMode(wrap(
+      <table>
+        <tbody>
+          <DocumentActionsMenu doc={doc} variant="context" onOpen={() => {}}>
+            <tr data-testid="row" tabIndex={0}><td>Quarterly report</td></tr>
+          </DocumentActionsMenu>
+        </tbody>
+      </table>,
+    ), mode))
+    await openContextMenu()
+    // The menu is portalled out of the harness container: scan the whole body.
+    await expectNoAxeViolations(document.body)
+  })
+})
+
+describe('inline variant: the small trigger of the command bar and the rows', () => {
+  it('is the horizontal ellipsis of the KebabMenu, 32x32 (the card keeps the vertical one)', () => {
+    const inline = render(wrap(<DocumentActionsMenu doc={doc} variant="inline" />))
+    const trigger = screen.getByRole('button', { name: 'Document actions' })
+    expect(trigger.querySelector('svg')).toHaveClass('lucide-more-horizontal')
+    expect(trigger.querySelector('svg')).not.toHaveClass('lucide-more-vertical')
+    expect(trigger).toHaveClass('h-8', 'w-8') // size="icon-sm"
+    expect(trigger).toHaveAttribute('data-testid', 'document-actions-trigger-doc-1')
+    inline.unmount()
+
+    render(wrap(<DocumentActionsMenu doc={doc}><div>card</div></DocumentActionsMenu>))
+    const card = screen.getByRole('button', { name: 'Document actions' })
+    expect(card.querySelector('svg')).toHaveClass('lucide-more-vertical')
+  })
+
+  it('hides the icon from the accessibility tree: the button is named, the glyph is not', () => {
+    render(wrap(<DocumentActionsMenu doc={doc} variant="inline" />))
+    expect(screen.getByRole('button', { name: 'Document actions' }).querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('does not let a click on the trigger reach the row it sits in', async () => {
+    const user = userEvent.setup()
+    const rowClick = vi.fn()
+    render(wrap(
+      <div onClick={rowClick}>
+        <DocumentActionsMenu doc={doc} variant="inline" />
+      </div>,
+    ))
+    await user.click(screen.getByRole('button', { name: 'Document actions' }))
+    expect(rowClick).not.toHaveBeenCalled()
+  })
+
+  it('under legal hold (wire enum), Move says why and opens nothing', async () => {
+    const user = userEvent.setup()
+    render(wrap(<DocumentActionsMenu doc={{ ...doc, lifecycle_state: 'LIFECYCLE_STATE_LEGAL_HOLD' }} variant="inline" />))
+    await user.click(screen.getByRole('button', { name: 'Document actions' }))
+    vi.mocked(toast.message).mockClear()
+    await user.click(await screen.findByTestId('document-action-move'))
+    expect(toast.message).toHaveBeenCalledWith('Document is under legal hold — move is not permitted')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('has no separator at the edges when the actions beside them are hidden', async () => {
+    const user = userEvent.setup()
+    // The command bar's "more" for one file: the actions it shows itself are hidden, so Delete's
+    // separator (and, with Open hidden, Open's) must not be left at the edge.
+    render(wrap(
+      <DocumentActionsMenu
+        doc={doc}
+        variant="inline"
+        onOpen={() => {}}
+        hideActions={['open', 'rename', 'move', 'download', 'share', 'delete']}
+        extraActions={[{ key: 'quick-look', label: 'Quick look', icon: null, onSelect: () => {} }]}
+      />,
+    ))
+    await user.click(screen.getByRole('button', { name: 'Document actions' }))
+    const menu = await screen.findByTestId('document-actions-menu')
+    const children = Array.from(menu.children)
+    expect(children.map((c) => c.getAttribute('data-testid'))).toEqual([
+      'document-action-copy',
+      'document-action-protect-share',
+      'document-action-add-to-task',
+      'document-action-manage-access',
+      'document-action-quick-look',
+    ])
+  })
+
+  it('renders nothing at all when no action is left', () => {
+    const { container } = render(wrap(
+      <DocumentActionsMenu
+        doc={doc}
+        variant="inline"
+        hideActions={['rename', 'move', 'copy', 'download', 'share', 'protect-share', 'add-to-task', 'manage-access', 'delete']}
+      />,
+    ))
+    expect(screen.queryByRole('button', { name: 'Document actions' })).not.toBeInTheDocument()
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it.each(AXE_MODES)('has no axe violations with the menu open, in %s', async (mode) => {
+    const user = userEvent.setup()
+    render(inMode(wrap(<DocumentActionsMenu doc={doc} variant="inline" onOpen={() => {}} />), mode))
+    await user.click(screen.getByRole('button', { name: 'Document actions' }))
+    await screen.findByTestId('document-actions-menu')
+    await expectNoAxeViolations(document.body)
+  })
+})
+
+describe('card variant: unchanged', () => {
+  it.each(AXE_MODES)('has no axe violations with the menu open, in %s', async (mode) => {
+    const user = userEvent.setup()
+    render(inMode(wrap(<DocumentActionsMenu doc={doc} onOpen={() => {}}><div>card</div></DocumentActionsMenu>), mode))
+    await user.click(screen.getByRole('button', { name: 'Document actions' }))
+    await screen.findByTestId('document-actions-menu')
+    await expectNoAxeViolations(document.body)
+  })
+
+  it('still has both the ⋯ trigger and the secondary-click menu', async () => {
+    render(wrap(<DocumentActionsMenu doc={doc}><div data-testid="card-surface">card</div></DocumentActionsMenu>))
+    expect(screen.getByRole('button', { name: 'Document actions' })).toBeInTheDocument()
+    fireEvent.contextMenu(screen.getByTestId('card-surface'))
+    expect(await screen.findByTestId('document-context-menu')).toBeInTheDocument()
+  })
+})
+
+
+// SP3 Task 21 part A: the labels, the trigger name, the legal-hold reasons and the delete confirmation
+// all come from the catalogue, so an Arabic user sees an Arabic menu.
+describe('under Arabic', () => {
+  const MENU_AR = [
+    'فتح', 'إعادة تسمية', 'نقل إلى مجلد…', 'نسخ إلى مجلد…', 'تنزيل', 'مشاركة…',
+    'حماية ومشاركة…', 'إضافة إلى مهمة…', 'إدارة الوصول…', 'حذف',
+  ]
+
+  beforeEach(async () => {
+    i18n.addResourceBundle('ar', 'common', arCommon, true, true)
+    await act(async () => { await i18n.changeLanguage('ar') })
+  })
+  afterEach(async () => {
+    await act(async () => { await i18n.changeLanguage('en') })
+  })
+
+  const menuNames = (menu: HTMLElement) => within(menu).getAllByRole('menuitem').map((i) => i.textContent)
+
+  it('names the trigger and every item of the dropdown in Arabic', async () => {
+    const user = userEvent.setup()
+    render(wrap(<DocumentActionsMenu doc={doc} onOpen={() => {}}><div>card</div></DocumentActionsMenu>))
+    await user.click(screen.getByRole('button', { name: 'إجراءات المستند' }))
+    expect(menuNames(await screen.findByTestId('document-actions-menu'))).toEqual(MENU_AR)
+    expect(screen.queryByRole('button', { name: 'Document actions' })).not.toBeInTheDocument()
+  })
+
+  it('and the secondary-click menu, and the inline trigger', async () => {
+    const user = userEvent.setup()
+    render(wrap(
+      <DocumentActionsMenu doc={doc} onOpen={() => {}}>
+        <div data-testid="card-surface">card</div>
+      </DocumentActionsMenu>,
+    ))
+    fireEvent.contextMenu(screen.getByTestId('card-surface'))
+    expect(menuNames(await screen.findByTestId('document-context-menu'))).toEqual(MENU_AR)
+    await user.keyboard('{Escape}')
+
+    render(wrap(<DocumentActionsMenu doc={doc} variant="inline" />))
+    expect(screen.getAllByRole('button', { name: 'إجراءات المستند' })).toHaveLength(2)
+  })
+
+  it('says in Arabic why a document under legal hold cannot be moved, copied or deleted', async () => {
+    const user = userEvent.setup()
+    render(wrap(<DocumentActionsMenu doc={{ ...doc, lifecycle_state: 'LIFECYCLE_STATE_LEGAL_HOLD' }} variant="inline" />))
+    await user.click(screen.getByRole('button', { name: 'إجراءات المستند' }))
+    const expected: Array<[string, string]> = [
+      ['document-action-move', 'المستند خاضع للحجز القانوني — النقل غير مسموح'],
+      ['document-action-copy', 'المستند خاضع للحجز القانوني — النسخ غير مسموح'],
+      ['document-action-delete', 'المستند خاضع للحجز القانوني — الحذف غير مسموح'],
+    ]
+    for (const [id, hint] of expected) {
+      if (!screen.queryByTestId(id)) await user.click(screen.getByRole('button', { name: 'إجراءات المستند' }))
+      vi.mocked(toast.message).mockClear()
+      await user.click(await screen.findByTestId(id))
+      expect(toast.message).toHaveBeenCalledWith(hint)
+    }
+  })
+
+  it('asks "move to Trash" in Arabic, with the title isolated in the sentence', async () => {
+    const user = userEvent.setup()
+    render(wrap(<DocumentActionsMenu doc={doc} variant="inline" />))
+    await user.click(screen.getByRole('button', { name: 'إجراءات المستند' }))
+    await user.click(await screen.findByTestId('document-action-delete'))
+
+    const alert = await screen.findByRole('alertdialog')
+    expect(within(alert).getByText('نقل إلى المهملات؟')).toBeInTheDocument()
+    expect(alert).toHaveTextContent('سيُنقل «\u2068Quarterly report\u2069» إلى المهملات. يمكنك استعادته من هناك.')
+    expect(within(alert).getByRole('button', { name: 'نقل إلى المهملات' })).toBeInTheDocument()
+  })
+
+  it('reports a download that fails for no stated reason in Arabic', async () => {
+    const user = userEvent.setup()
+    getVersionsMock.mockRejectedValue(new Error('network'))
+    render(wrap(<DocumentActionsMenu doc={doc} variant="inline" />))
+    await user.click(screen.getByRole('button', { name: 'إجراءات المستند' }))
+    vi.mocked(toast.error).mockClear()
+    await user.click(await screen.findByTestId('document-action-download'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('تعذّر تنزيل المستند'))
   })
 })

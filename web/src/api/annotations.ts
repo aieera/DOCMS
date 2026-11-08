@@ -55,14 +55,18 @@ export const annotationsApi = {
     return data.annotations ?? []
   },
 
+  // `suppressErrorToast` (client-side only): the annotation layers report a refused create
+  // themselves, once.
   async create(
     docId: string,
     versionId: string,
     body: { page: number; type: AnnotationType; data: Record<string, unknown> },
+    opts?: { suppressErrorToast?: boolean },
   ): Promise<Annotation> {
     const { data } = await api.post<Annotation>(
       `/documents/${docId}/versions/${versionId}/annotations`,
       body,
+      opts as Parameters<typeof api.post>[2],
     )
     return data
   },

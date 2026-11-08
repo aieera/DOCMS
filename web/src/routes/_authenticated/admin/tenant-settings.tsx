@@ -1,6 +1,8 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { PageHeader } from '@/components/shared/PageHeader'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/shadcn/tabs'
+import { routeLabelKey } from '@/lib/routeMeta'
 import { SettingsPage } from './settings'
 import { UploadPolicyPage } from './tenant/upload-policy'
 
@@ -20,17 +22,21 @@ function TenantSettingsPage() {
   const { tab } = Route.useSearch()
   const active: Tab = tab ?? 'flags'
   return (
-    <Tabs
-      value={active}
-      onValueChange={(v) => navigate({ to: '/admin/tenant-settings', search: { tab: v as Tab } })}
-    >
-      <TabsList>
-        <TabsTrigger value="flags">{t('adm.tset.tab_flags')}</TabsTrigger>
-        <TabsTrigger value="upload">{t('adm.tset.tab_upload')}</TabsTrigger>
-      </TabsList>
-      <TabsContent value="flags" className="mt-4"><SettingsPage /></TabsContent>
-      <TabsContent value="upload" className="mt-4"><UploadPolicyPage /></TabsContent>
-    </Tabs>
+    <div className="space-y-4">
+      {/* The hub owns the one h1, named as its card and crumb are; the tabs' panels are sections. */}
+      <PageHeader noMargin title={t(routeLabelKey('/admin/tenant-settings'))} description={t('admin.card.admin_tenant_settings.desc')} />
+      <Tabs
+        value={active}
+        onValueChange={(v) => navigate({ to: '/admin/tenant-settings', search: { tab: v as Tab } })}
+      >
+        <TabsList>
+          <TabsTrigger value="flags">{t('adm.tset.tab_flags')}</TabsTrigger>
+          <TabsTrigger value="upload">{t('adm.tset.tab_upload')}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="flags" className="mt-4"><SettingsPage /></TabsContent>
+        <TabsContent value="upload" className="mt-4"><UploadPolicyPage /></TabsContent>
+      </Tabs>
+    </div>
   )
 }
 

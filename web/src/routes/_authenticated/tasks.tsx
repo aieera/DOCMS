@@ -1,720 +1,544 @@
 // ADR 0068 — /tasks page. Two surfaces under one route:
-//   - My tasks (lightweight tasks: human-created + workflow-generated)
-//     → table view by default, kanban toggle
-//   - Approvals (workflow_tasks — the existing approval-step inbox)
-//     → list view with approve / reject / delegate
+//   - tasks (lightweight tasks: human-created + workflow-generated), shown as
+//     stat cards, a segmented scope, a quick-add field and one grouped list
+//   - Approvals (workflow_tasks — the existing approval-step inbox), the last
+//     segment, with approve / reject / delegate
 //
-// Top-level tabs separate the two so the user knows which surface
-// they're on. The header badge counts only the lightweight tasks.
-import { useMemo, useState } from 'react'
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useAppMutation } from '@/hooks/useAppMutation'
-import { toast } from 'sonner'
+// The segments separate the two so the user knows which surface they are on.
+// The header badge counts only the lightweight tasks.
+import { useMemo, useRef, useState } from 'react'
+import { createFileRoute } from '@tanstack/react-router'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CheckSquare, Columns3, List, Plus, SearchX } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, Check, X, CheckSquare, Plus, LayoutGrid, List, Play, Trash2, UserPlus } from 'lucide-react'
 
-import { getMyTasks, signalStep, type WorkflowTask } from '@/api/workflows'
+import { readErrorMessage } from '@/api/client'
 import {
-  listTasks, completeTask, reopenTask, cancelTask, deleteTask, startTask,
-  invalidateTasks, taskKeys, type Task, type TaskPriority,
+  createTask,
+  invalidateTasks,
+  listTasks,
+  taskKeys,
+  type ListTasksParams,
+  type TaskPriority,
+  type TaskSort,
 } from '@/api/tasks'
+import { PageLayout } from '@/components/layout/page-layout'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { ApprovalsPanel } from '@/components/tasks/ApprovalsPanel'
+import { TaskBoard } from '@/components/tasks/TaskBoard'
 import { TaskCreateDialog } from '@/components/tasks/TaskCreateDialog'
 import { TaskDetailDrawer } from '@/components/tasks/TaskDetailDrawer'
-import { useAuthStore } from '@/store/authStore'
-import { readErrorMessage } from '@/api/client'
-import { formatRelativeTime } from '@/lib/formatters'
-import { PageHeader } from '@/components/shared/PageHeader'
+import { TaskList } from '@/components/tasks/TaskList'
+import { TaskQuickAdd } from '@/components/tasks/TaskQuickAdd'
+import { TaskStats } from '@/components/tasks/TaskStats'
+import { Card } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
-import { Badge } from '@/components/ui/shadcn/badge'
-import { ConfirmDialog } from '@/components/ui/shadcn/confirm-dialog'
-import { Button } from '@/components/ui/shadcn/button'
+import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { Input } from '@/components/ui/shadcn/input'
-import { LabeledSelect as Select } from '@/components/ui/shadcn/select'
-import { Dialog } from '@/components/ui/Dialog'
+import { Button } from '@/components/ui/shadcn/button'
+import { LabeledSelect } from '@/components/ui/shadcn/select'
+import { Switch } from '@/components/ui/shadcn/switch'
+import { useTaskCounts, useTaskStats, type TaskScope } from '@/hooks/useTaskCounts'
+import { usePeople } from '@/hooks/usePeople'
+import { TaskFocusContext, useTaskFocusRestore } from '@/hooks/useTaskFocusRestore'
+import { can } from '@/lib/capabilities'
 import { cn } from '@/lib/cn'
+import { formatNumber } from '@/lib/formatters'
+import { notify } from '@/lib/notify'
+import { useAuthStore } from '@/store/authStore'
+import { useUIStore } from '@/store/uiStore'
 
-type Tab = 'my' | 'created' | 'approvals'
-type View = 'table' | 'kanban'
-type SortKey = 'due_at' | 'priority' | 'created_at'
+type Tab = 'my' | 'created' | 'all' | 'approvals'
+type TasksView = 'list' | 'board'
 
-function TasksPage() {
+const PAGE = 50
+const SKELETON_ROWS = 6
+const SKELETON_LANES = 3
+
+const SORT_KEYS: readonly TaskSort[] = ['due_at', 'priority', 'created_at']
+const SORT_LABEL: Record<TaskSort, string> = {
+  due_at: 'tasks.sort_due',
+  priority: 'tasks.sort_priority',
+  created_at: 'tasks.sort_newest',
+}
+const isSortKey = (v: string): v is TaskSort => (SORT_KEYS as readonly string[]).includes(v)
+
+const PRIORITIES: readonly TaskPriority[] = ['urgent', 'high', 'normal', 'low']
+const isPriority = (v: string): v is TaskPriority => (PRIORITIES as readonly string[]).includes(v)
+
+const SCOPE_OF = { my: 'mine', created: 'created', all: 'all' } as const satisfies Record<
+  Exclude<Tab, 'approvals'>,
+  TaskScope
+>
+
+// ---- Pager --------------------------------------------------------------
+
+/**
+ * "{from}–{to} of {total}" with Previous / Next, 50 to a page; the footer of the
+ * list's card, or bare under the board.
+ *
+ * A button that cannot act (first or last page, or a page still loading) is
+ * `aria-disabled` and ignores activation, never natively `disabled`: a focused
+ * Next that disabled itself on the last page would drop keyboard focus to <body>.
+ */
+function TasksPager({
+  offset,
+  total,
+  busy,
+  bare,
+  onPage,
+}: {
+  offset: number
+  total: number
+  /** The next page is loading: wait for it, so a double click cannot skip one. */
+  busy: boolean
+  bare?: boolean
+  onPage: (offset: number) => void
+}) {
   const { t } = useTranslation('common')
-  // `?tab=` only seeds the tab (the dashboard's Awaiting approval card links
-  // to ?tab=approvals); switching tabs afterwards stays local state.
-  const { tab: initialTab } = Route.useSearch()
-  const [tab, setTab] = useState<Tab>(initialTab ?? 'my')
-  const TABS: { value: Tab; label: string; testid: string }[] = [
-    { value: 'my',        label: t('tasks.tab_my'), testid: 'tab-my-tasks' },
-    { value: 'created',   label: t('tasks.tab_created'), testid: 'tab-created-tasks' },
-    { value: 'approvals', label: t('tasks.tab_approvals'), testid: 'tab-approvals' },
-  ]
-
-  // Real tablist semantics with arrow-key navigation. Replaces the
-  // bespoke TabButton that announced as a generic <button> to screen
-  // readers and had no keyboard navigation between tabs.
-  const onTabKey = (e: React.KeyboardEvent) => {
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-    e.preventDefault()
-    const idx = TABS.findIndex((t) => t.value === tab)
-    const next = e.key === 'ArrowRight' ? (idx + 1) % TABS.length : (idx - 1 + TABS.length) % TABS.length
-    setTab(TABS[next].value)
-  }
-
+  if (total <= PAGE) return null
+  const from = offset + 1
+  const to = Math.min(offset + PAGE, total)
+  const noPrevious = offset === 0 || busy
+  const noNext = offset + PAGE >= total || busy
+  // No shadow reset here: it would override the focus halo, and these buttons
+  // keep focus while aria-disabled (SegmentedControl's precedent).
+  const dim = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
   return (
-    <div className="space-y-4">
-      <PageHeader title={t('tasks.title')} description={t('tasks.description')} />
-
-      <div
-        role="tablist"
-        aria-label={t('tasks.views')}
-        onKeyDown={onTabKey}
-        className="flex items-center gap-1 border-b border-border"
-      >
-        {TABS.map((t) => {
-          const active = tab === t.value
-          return (
-            <button
-              key={t.value}
-              role="tab"
-              type="button"
-              id={`tasks-tab-${t.value}`}
-              aria-selected={active}
-              aria-controls={`tasks-panel-${t.value}`}
-              tabIndex={active ? 0 : -1}
-              onClick={() => setTab(t.value)}
-              data-testid={t.testid}
-              className={cn(
-                '-mb-px border-b-2 px-3 py-1.5 text-sm font-medium transition-colors',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1',
-                active
-                  ? 'border-primary text-primary'
-                  : 'border-transparent text-muted-foreground hover:text-foreground',
-              )}
-            >
-              {t.label}
-            </button>
-          )
-        })}
+    <nav
+      aria-label={t('tasks.pages')}
+      className={cn(
+        'flex items-center justify-between gap-3 text-xs',
+        bare ? 'px-1' : 'border-t border-border px-4 py-3',
+      )}
+    >
+      <span className="text-muted-foreground">
+        {t('tasks.pages_range', { from: formatNumber(from), to: formatNumber(to), total: formatNumber(total) })}
+      </span>
+      <div className="flex gap-2">
+        <Button
+          size="sm"
+          variant="outline"
+          aria-disabled={noPrevious || undefined}
+          className={dim}
+          onClick={() => {
+            if (!noPrevious) onPage(Math.max(0, offset - PAGE))
+          }}
+        >
+          {t('tasks.previous')}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          aria-disabled={noNext || undefined}
+          className={dim}
+          onClick={() => {
+            if (!noNext) onPage(offset + PAGE)
+          }}
+        >
+          {t('tasks.next')}
+        </Button>
       </div>
-
-      <div
-        role="tabpanel"
-        id={`tasks-panel-${tab}`}
-        aria-labelledby={`tasks-tab-${tab}`}
-      >
-        {tab === 'my' ? <MyTasksSection mode="mine" />
-          : tab === 'created' ? <MyTasksSection mode="created" />
-          : <ApprovalsSection />}
-      </div>
-    </div>
+    </nav>
   )
 }
 
-// ---- My tasks (ADR 0068) ------------------------------------------------
+// ---- Page ---------------------------------------------------------------
 
-function MyTasksSection({ mode = 'mine' }: { mode?: 'mine' | 'created' }) {
+function TasksPage() {
   const { t } = useTranslation('common')
   const qc = useQueryClient()
-  const [view, setView] = useState<View>('table')
-  const [sort, setSort] = useState<SortKey>('due_at')
-  const [filterPriority, setFilterPriority] = useState<TaskPriority | ''>('')
-  const [includeCompleted, setIncludeCompleted] = useState(false)
+  const meId = useAuthStore((s) => s.user?.id)
+
+  // `?tab=` only seeds the segment (the dashboard's Awaiting approval card links
+  // to ?tab=approvals); switching afterwards stays local state. An `all` seed
+  // is ignored while that segment is hidden.
+  const { tab: seed } = Route.useSearch()
+  const allowAll = can('tasks.allFilter')
+  const [tab, setTab] = useState<Tab>(seed === 'all' && !allowAll ? 'my' : (seed ?? 'my'))
+  const [sort, setSort] = useState<TaskSort>('due_at')
+  const [priority, setPriority] = useState<TaskPriority | ''>('')
+  const [showCompleted, setShowCompleted] = useState(false)
+  const [offset, setOffset] = useState(0)
   const [creating, setCreating] = useState(false)
   const [openTaskId, setOpenTaskId] = useState<string | null>(null)
-  const [offset, setOffset] = useState(0)
-  const created = mode === 'created'
-  const PAGE = 50
+  const view = useUIStore((s) => s.tasksView)
+  const setView = useUIStore((s) => s.setTasksView)
+  const newTaskRef = useRef<HTMLButtonElement>(null)
 
-  // Filtering, sorting and paging all happen server-side now — the old
-  // page pulled every task and sorted in the browser, which silently
-  // broke once a tenant had more tasks than one response could carry.
-  const params = {
-    filter: (created ? 'created' : 'mine') as 'created' | 'mine',
-    priority: filterPriority || undefined,
-    include_completed: includeCompleted,
+  const onApprovals = tab === 'approvals'
+  const scope: TaskScope = onApprovals ? 'mine' : SCOPE_OF[tab]
+
+  // Changing a segment, filter, sort or the completed switch must reset
+  // paging, or page 3 of an old filter shows an empty list.
+  const selectTab = (next: Tab) => {
+    setTab(next)
+    setOffset(0)
+  }
+  const changeSort = (next: TaskSort) => {
+    setSort(next)
+    setOffset(0)
+  }
+  const changePriority = (next: TaskPriority | '') => {
+    setPriority(next)
+    setOffset(0)
+  }
+  const changeShowCompleted = (next: boolean) => {
+    setShowCompleted(next)
+    setOffset(0)
+  }
+  const clearFilters = () => {
+    setPriority('')
+    setShowCompleted(false)
+    setOffset(0)
+  }
+
+  // Filtering, sorting and paging all happen server-side.
+  const params: ListTasksParams = {
+    filter: scope,
+    priority: priority || undefined,
+    include_completed: showCompleted,
     sort,
     limit: PAGE,
     offset,
   }
-  const { data, isLoading, isError, refetch } = useQuery({
+  const list = useQuery({
     queryKey: taskKeys.list(params),
     queryFn: () => listTasks(params),
+    // Nothing of the list shows on Approvals.
+    enabled: !onApprovals,
+    // Keep the card (and the pager's focus) while the next page loads.
+    placeholderData: keepPreviousData,
+  })
+  const items = useMemo(() => list.data?.items ?? [], [list.data])
+  const total = Number(list.data?.total ?? 0) || 0
+  const stale = list.isPlaceholderData
+
+  // Stats are the list's; nothing of them shows on Approvals.
+  const st = useTaskStats(scope, { enabled: !onApprovals })
+  // Under a priority filter the hidden Done lane/group counts the finished tasks of that priority
+  // (review M6), not the Done stat card's all-priorities number: one `limit: 1` request.
+  const doneParams: ListTasksParams = { filter: scope, status: 'done', priority: priority || undefined, limit: 1 }
+  const doneFiltered = useQuery({
+    queryKey: taskKeys.list(doneParams),
+    queryFn: () => listTasks(doneParams),
+    enabled: !onApprovals && priority !== '' && !showCompleted,
+  })
+  // The hidden Done count: a number once known, `null` while it loads (the lane shows nothing yet,
+  // re-review N5), `undefined` if it failed (the lane only says completed tasks are hidden).
+  const hiddenDone = priority
+    ? doneFiltered.isError ? undefined : doneFiltered.data ? Number(doneFiltered.data.total ?? 0) || 0 : null
+    : st.isError ? undefined : (st.stats?.done ?? null)
+  const counts = useTaskCounts({
+    active: onApprovals ? 'approvals' : scope,
+    activeTotal: st.total,
+    scopes: allowAll ? ['mine', 'created', 'all'] : ['mine', 'created'],
   })
 
-  const tasks = data?.items ?? []
-  const total = data?.total ?? 0
+  // Creators and assignees arrive as ids; the directory names them.
+  const people = usePeople(
+    useMemo(() => items.flatMap((task) => [task.created_by, ...(task.assignees ?? []).map((a) => a.user_id)]), [items]),
+  )
 
-  // Any mutation can move a task between the assigned-to-me and
-  // created-by-me lists, so refresh the whole ['tasks'] family (which
-  // also drives the topbar badge and the dashboard card).
-  const refreshAll = () => {
-    void invalidateTasks(qc)
+  // A row that moves group or goes (check, Delete, ...) takes the keyboard's
+  // focus with it; this puts it back (see useTaskFocusRestore). With no row
+  // left, New task is where it lands.
+  const focusApi = useTaskFocusRestore(items, newTaskRef)
+
+  // Deleting or completing the last tasks of the final page, or a delete between
+  // the service's count and its page fetch, leaves the page we are on past the
+  // end; step back toward the last page that has any. The step is always below
+  // the current offset, so it makes progress even when the count and the page
+  // disagree (a render-phase setState does not bail out on an equal value, so a
+  // step to the same offset would loop). Adjusted while rendering, the way React
+  // asks derived state to be, not in an effect.
+  if (list.data && !stale && items.length === 0 && offset > 0 && total > 0) {
+    setOffset(Math.max(0, Math.min((Math.ceil(total / PAGE) - 1) * PAGE, offset - PAGE)))
   }
 
-  // Changing a filter must reset paging, or page 3 of an old filter
-  // shows an empty list.
-  const resetPaging = () => setOffset(0)
+  const addTask = async (title: string) => {
+    try {
+      await createTask({ title, assignee_ids: meId ? [meId] : undefined })
+    } catch (e) {
+      notify.error(readErrorMessage(e) ?? t('tasks.task_error'))
+      // The field keeps the text for another try.
+      throw e
+    }
+    void invalidateTasks(qc)
+    notify.success(t('tasks.added'))
+  }
+
+  const sortOptions = SORT_KEYS.map((k) => ({ value: k, label: t(SORT_LABEL[k]) }))
+  const priorityOptions = [
+    { value: 'all', label: t('tasks.prio_any') },
+    ...PRIORITIES.map((p) => ({ value: p, label: t(`tasks.prio_${p}`) })),
+  ]
+
+  const toolbar = (
+    <>
+      {/* 4px of padding so the focus halo is not clipped when the track scrolls. */}
+      <div className="-m-1 max-w-full overflow-x-auto p-1">
+        <SegmentedControl<Tab>
+          aria-label={t('tasks.views')}
+          value={tab}
+          onValueChange={selectTab}
+          data-testid="tasks-tabs"
+          options={[
+            { value: 'my', label: t('tasks.tab_my'), count: counts.mine, testId: 'tab-my-tasks' },
+            { value: 'created', label: t('tasks.tab_created'), count: counts.created, testId: 'tab-created-tasks' },
+            ...(allowAll
+              ? [{ value: 'all' as const, label: t('tasks.tab_all'), count: counts.all, testId: 'tab-all-tasks' }]
+              : []),
+            { value: 'approvals', label: t('tasks.tab_approvals'), count: counts.approvals, testId: 'tab-approvals' },
+          ]}
+        />
+      </div>
+      {/* Approvals has none of the task controls: its own panel carries the filter. */}
+      {!onApprovals && (
+        <>
+          <div className="max-w-[460px] flex-[1_1_280px]">
+            <TaskQuickAdd onAdd={addTask} />
+          </div>
+          {/* Pushes the filters to the end of the row; below the shell breakpoint the
+              toolbar wraps and has no spacer to share it. */}
+          <div className="hidden flex-1 shell:block" aria-hidden="true" />
+          {/* One control per row on a phone (spec 6.2). */}
+          <div className="flex items-center gap-2 max-[640px]:w-full">
+            {/* The visible words go below the shell breakpoint; the name stays. */}
+            <label
+              htmlFor="tasks-sort"
+              className="sr-only whitespace-nowrap text-sm text-muted-foreground shell:not-sr-only"
+            >
+              {t('tasks.sort_by')}
+            </label>
+            <LabeledSelect
+              id="tasks-sort"
+              value={sort}
+              onValueChange={(v) => {
+                if (isSortKey(v)) changeSort(v)
+              }}
+              options={sortOptions}
+              className="max-[640px]:flex-1"
+              triggerClassName="w-[150px] max-[640px]:w-full"
+            />
+          </div>
+          <div className="flex items-center gap-2 max-[640px]:w-full">
+            <label
+              htmlFor="tasks-priority"
+              className="sr-only whitespace-nowrap text-sm text-muted-foreground shell:not-sr-only"
+            >
+              {t('tasks.priority')}
+            </label>
+            <LabeledSelect
+              id="tasks-priority"
+              value={priority || 'all'}
+              onValueChange={(v) => changePriority(isPriority(v) ? v : '')}
+              options={priorityOptions}
+              className="max-[640px]:flex-1"
+              triggerClassName="w-[150px] max-[640px]:w-full"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <Switch id="tasks-show-completed" checked={showCompleted} onCheckedChange={changeShowCompleted} />
+            <label htmlFor="tasks-show-completed" className="whitespace-nowrap text-sm">
+              {t('tasks.show_completed')}
+            </label>
+          </div>
+        </>
+      )}
+    </>
+  )
+
+  const created = tab === 'created'
+  // Whether anything has been finished decides which empty state a list with
+  // nothing open gets; until the done count is known, show the loading card
+  // rather than a "No open tasks" that flips to "caught up".
+  const doneKnown = st.stats !== undefined || st.isError
+  const finishedCount = st.stats?.done ?? 0
+
+  const listSkeleton = (
+    <Card aria-busy="true" className="overflow-hidden" data-testid="task-loading">
+      {Array.from({ length: SKELETON_ROWS }, (_, i) => (
+        <div
+          key={i}
+          data-testid="task-skeleton-row"
+          className="flex items-center gap-3.5 border-b border-border px-4 py-3 last:border-b-0"
+        >
+          <Skeleton className="h-[18px] w-[18px] rounded-[4px]" />
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <Skeleton className="h-4 w-2/5" />
+            <Skeleton className="h-3 w-1/4" />
+          </div>
+          <Skeleton className="hidden h-5 w-20 min-[641px]:block" />
+        </div>
+      ))}
+    </Card>
+  )
+  // Three lanes with a couple of cards each, in the board's own grid.
+  const boardSkeleton = (
+    <div
+      aria-busy="true"
+      className="grid grid-cols-1 items-start gap-4 min-[1100px]:grid-cols-3"
+      data-testid="task-loading"
+    >
+      {Array.from({ length: SKELETON_LANES }, (_, i) => (
+        <div
+          key={i}
+          data-testid="task-skeleton-lane"
+          className="flex flex-col gap-2.5 rounded-[14px] bg-muted/60 p-3"
+        >
+          <Skeleton className="h-4 w-24" />
+          {Array.from({ length: i === 0 ? 2 : 1 }, (_, j) => (
+            <Card key={j} className="space-y-2 rounded-[10px] p-3.5 shadow-xs">
+              <Skeleton className="h-4 w-4/5" />
+              <Skeleton className="h-3 w-1/3" />
+              <Skeleton className="h-5 w-20" />
+            </Card>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+  const skeleton = view === 'board' ? boardSkeleton : listSkeleton
+
+  let content
+  if (onApprovals) {
+    content = <ApprovalsPanel />
+  } else if (list.isError) {
+    // Never beside the rows an earlier fetch left in the cache.
+    // The one Retry refreshes the whole ['tasks'] family, so a failed stat card
+    // (which has no button of its own) recovers with the list.
+    content = <ErrorState message={t('errors.tasks_load')} onRetry={() => void invalidateTasks(qc)} />
+  } else if (list.isPending || (stale && items.length === 0)) {
+    content = skeleton
+  } else if (items.length === 0 && offset > 0 && total > 0) {
+    // The step back above is under way; do not flash an empty state meanwhile.
+    content = skeleton
+  } else if (items.length === 0 && priority !== '') {
+    // Both layouts (review M6): a board of "Nothing to do." lanes under a filter that matched
+    // nothing hid the filter as the reason and offered no way back.
+    content = (
+      <EmptyState
+        size="md"
+        headingLevel={2}
+        icon={<SearchX />}
+        title={t('tasks.no_match')}
+        action={
+          <Button variant="outline" onClick={clearFilters}>
+            {t('filters.clear')}
+          </Button>
+        }
+        data-testid="tasks-no-match"
+      />
+    )
+  } else if (items.length === 0 && !showCompleted && !doneKnown) {
+    content = skeleton
+  } else if (items.length === 0 && view === 'list') {
+    // Only the list gives way to an empty state: the board always draws its three lanes, each
+    // with its own empty line (QA #12), so it falls through to the last branch.
+    const caughtUp = !showCompleted && finishedCount > 0
+    content = caughtUp ? (
+      <EmptyState
+        size="lg"
+        headingLevel={2}
+        icon={<CheckSquare />}
+        title={created ? t('tasks.empty_created') : t('tasks.empty_mine_all')}
+        description={created ? t('tasks.empty_created_open') : undefined}
+        action={
+          <Button variant="ghost" onClick={() => changeShowCompleted(true)}>
+            {t('tasks.show_completed')}
+          </Button>
+        }
+        data-testid="tasks-empty"
+      />
+    ) : (
+      <EmptyState
+        size="lg"
+        headingLevel={2}
+        icon={<CheckSquare />}
+        title={created ? t('tasks.empty_created') : t('tasks.empty_title')}
+        description={created ? t('tasks.empty_created_all') : t('tasks.empty_text')}
+        action={
+          <Button onClick={() => setCreating(true)}>
+            <Plus aria-hidden="true" />
+            {t('tasks.create_first')}
+          </Button>
+        }
+        data-testid="tasks-empty"
+      />
+    )
+  } else {
+    const pager = <TasksPager offset={offset} total={total} busy={stale} bare={view === 'board'} onPage={setOffset} />
+    const shared = {
+      tasks: items,
+      showCompleted,
+      onToggleCompleted: () => changeShowCompleted(!showCompleted),
+      // The Done stat card's number, so the hidden Done lane agrees with it; under a priority
+      // filter, the finished tasks of that priority.
+      hiddenCompleted: showCompleted ? undefined : hiddenDone,
+      onOpen: setOpenTaskId,
+      nameOf: people.nameOf,
+      footer: pager,
+    }
+    content = (
+      <div aria-busy={stale || undefined} className={stale ? 'opacity-60 transition-opacity' : undefined}>
+        {view === 'board' ? <TaskBoard {...shared} /> : <TaskList {...shared} />}
+      </div>
+    )
+  }
 
   return (
-    <section>
-      <div className="mb-3 flex flex-wrap items-end gap-2">
-        <Select
-          label={t('tasks.sort_by')}
-          value={sort}
-          onValueChange={(v) => { setSort(v as SortKey); resetPaging() }}
-          options={[
-            { value: 'due_at',     label: t('tasks.sort_due') },
-            { value: 'priority',   label: t('tasks.sort_priority') },
-            { value: 'created_at', label: t('tasks.sort_newest') },
-          ]}
-          className="w-40"
-        />
-        <Select
-          label={t('tasks.priority')}
-          value={filterPriority || 'all'}
-          onValueChange={(v) => { setFilterPriority(v === 'all' ? '' : (v as TaskPriority)); resetPaging() }}
-          options={[
-            { value: 'all',    label: t('tasks.prio_any') },
-            { value: 'urgent', label: t('tasks.prio_urgent') },
-            { value: 'high',   label: t('tasks.prio_high') },
-            { value: 'normal', label: t('tasks.prio_normal') },
-            { value: 'low',    label: t('tasks.prio_low') },
-          ]}
-          className="w-40"
-        />
-        <label className="flex items-center gap-1 text-xs">
-          <input type="checkbox" checked={includeCompleted} onChange={(e) => { setIncludeCompleted(e.target.checked); resetPaging() }} />
-          {t('tasks.show_completed')}
-        </label>
-        <div className="ms-auto flex items-center gap-1 rounded-md bg-muted p-1">
-          <button
-            onClick={() => setView('table')}
-            data-testid="view-table"
-            className={`rounded p-1 ${view === 'table' ? 'bg-background text-primary shadow-xs' : 'text-muted-foreground'}`}
-            aria-label={t('tasks.table_view')}
-          ><List className="h-4 w-4" /></button>
-          <button
-            onClick={() => setView('kanban')}
-            data-testid="view-kanban"
-            className={`rounded p-1 ${view === 'kanban' ? 'bg-background text-primary shadow-xs' : 'text-muted-foreground'}`}
-            aria-label={t('tasks.kanban_view')}
-          ><LayoutGrid className="h-4 w-4" /></button>
-        </div>
-        <Button
-          onClick={() => setCreating(true)}
-          data-testid="new-task"
-          className="gap-2 shadow-xs transition-[box-shadow,transform] duration-150 hover:-translate-y-px hover:shadow-sm"
-        >
-          <Plus className="h-4 w-4" /> {t('tasks.new_task')}
-        </Button>
-      </div>
+    <>
+      <PageLayout
+        header={
+          <div className="flex flex-col gap-5">
+            <PageHeader
+              title={t('tasks.title')}
+              description={t('tasks.description')}
+              actions={
+                <>
+                  {/* The layout is the task lists'; Approvals has only its own panel. */}
+                  {!onApprovals && (
+                    <SegmentedControl<TasksView>
+                      aria-label={t('tasks.layout_label')}
+                      value={view}
+                      onValueChange={setView}
+                      data-testid="tasks-layout"
+                      options={[
+                        { value: 'list', label: t('tasks.view_list'), icon: List, testId: 'view-table' },
+                        { value: 'board', label: t('tasks.view_board'), icon: Columns3, testId: 'view-kanban' },
+                      ]}
+                    />
+                  )}
+                  <Button ref={newTaskRef} onClick={() => setCreating(true)} data-testid="new-task">
+                    <Plus aria-hidden="true" />
+                    {t('tasks.new_task')}
+                  </Button>
+                </>
+              }
+            />
+            {!onApprovals && <TaskStats stats={st.stats} capped={st.capped} isError={st.isError} />}
+          </div>
+        }
+        toolbar={toolbar}
+      >
+        <TaskFocusContext.Provider value={focusApi}>{content}</TaskFocusContext.Provider>
+      </PageLayout>
 
       <TaskCreateDialog open={creating} onOpenChange={setCreating} />
-
-      {isLoading && <Skeleton className="h-32" />}
-      {isError && (
-        <ErrorState
-          message={t('errors.tasks_load', "Couldn't load tasks")}
-          onRetry={() => void refetch()}
-        />
-      )}
-      {!isLoading && !isError && tasks.length === 0 && (
-        <div className="flex min-h-[60vh] items-center justify-center">
-          <EmptyState
-            icon={<CheckSquare className="h-10 w-10" />}
-            title={created ? t('tasks.empty_created') : t('tasks.empty_mine')}
-            description={
-              created
-                ? (includeCompleted ? t('tasks.empty_created_all') : t('tasks.empty_created_open'))
-                : (includeCompleted ? t('tasks.empty_mine_all') : t('tasks.empty_mine_open'))
-            }
-          />
-        </div>
-      )}
-
-      {!isLoading && !isError && tasks.length > 0 && view === 'table' && (
-        <TaskTable tasks={tasks} onChange={refreshAll} onOpen={setOpenTaskId} />
-      )}
-      {!isLoading && !isError && tasks.length > 0 && view === 'kanban' && (
-        <TaskKanban tasks={tasks} onChange={refreshAll} onOpen={setOpenTaskId} />
-      )}
-
-      {!isError && total > PAGE && (
-        <nav className="mt-3 flex items-center justify-between text-xs" aria-label={t('tasks.pages')}>
-          <span className="text-muted-foreground">
-            {offset + 1}–{Math.min(offset + PAGE, total)} of {total}
-          </span>
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={offset === 0}
-              onClick={() => setOffset(Math.max(0, offset - PAGE))}
-            >
-              {t('tasks.previous')}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={offset + PAGE >= total}
-              onClick={() => setOffset(offset + PAGE)}
-            >
-              {t('tasks.next')}
-            </Button>
-          </div>
-        </nav>
-      )}
-
       <TaskDetailDrawer taskId={openTaskId} onClose={() => setOpenTaskId(null)} />
-    </section>
+    </>
   )
-}
-
-function TaskTable({ tasks, onChange, onOpen }: { tasks: Task[]; onChange: () => void; onOpen: (id: string) => void }) {
-  const { t } = useTranslation('common')
-  return (
-    <div className="overflow-x-auto rounded-md border border-border" data-testid="task-table">
-      <table className="w-full min-w-[640px] text-sm">
-        <thead>
-          <tr className="border-b border-border bg-muted/40 text-xs font-semibold uppercase tracking-widest text-muted-foreground">
-            <th scope="col" className="px-3 py-2.5 text-start font-semibold">{t('tasks.col_title')}</th>
-            <th scope="col" className="px-3 py-2.5 text-start font-semibold">{t('tasks.col_priority')}</th>
-            <th scope="col" className="px-3 py-2.5 text-start font-semibold">{t('tasks.col_due')}</th>
-            <th scope="col" className="px-3 py-2.5 text-start font-semibold">{t('tasks.col_status')}</th>
-            <th scope="col" className="px-3 py-2.5 text-end font-semibold">{t('tasks.col_actions')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {tasks.map((t) => <TaskRow key={t.id} task={t} onChange={onChange} onOpen={onOpen} />)}
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
-function TaskRow({ task, onChange, onOpen }: { task: Task; onChange: () => void; onOpen: (id: string) => void }) {
-  const { t } = useTranslation('common')
-  const navigate = useNavigate()
-  const [confirmDelete, setConfirmDelete] = useState(false)
-  // H-4: surface server errors for every transition button — without
-  // onError the buttons looked dead on 403 / 404 / 5xx, and the user
-  // had no signal anything happened. readErrorMessage parses the
-  // backend's standard error envelope so legal-hold / state-conflict
-  // reasons reach the toast verbatim.
-  const onTaskError = (e: unknown) =>
-    toast.error(readErrorMessage(e) ?? 'Could not update task')
-  const start    = useAppMutation({ mutationFn: () => startTask(task.id),    onSuccess: onChange, onError: onTaskError })
-  const complete = useAppMutation({ mutationFn: () => completeTask(task.id), onSuccess: onChange, onError: onTaskError })
-  const reopen   = useAppMutation({ mutationFn: () => reopenTask(task.id),   onSuccess: onChange, onError: onTaskError })
-  const cancel   = useAppMutation({ mutationFn: () => cancelTask(task.id),   onSuccess: onChange, onError: onTaskError })
-  const remove   = useAppMutation({
-    mutationFn: () => deleteTask(task.id),
-    onSuccess: onChange,
-    onError: onTaskError,
-  })
-
-  // Task → document deep link. Linked documents carry their own
-  // workspace_id (snapshotted at link time), so the row navigates
-  // without a lookup round-trip. Multi-document tasks deep-link to the
-  // first; the detail drawer lists them all.
-  const linkedDoc = task.documents?.[0]
-  const openLinkedDoc = (doc: { document_id: string; workspace_id: string }) => {
-    void navigate({
-      to: '/workspaces/$workspaceId/documents/$documentId',
-      params: { workspaceId: doc.workspace_id, documentId: doc.document_id },
-    })
-  }
-
-  const isDone = task.status === 'done' || task.status === 'cancelled'
-  return (
-    <tr className="border-t border-border" data-testid={`task-row-${task.id}`}>
-      <td className="px-3 py-2">
-        {/* The title opens the detail drawer; a linked document gets its
-            own small deep link so both destinations stay reachable. */}
-        <button
-          type="button"
-          onClick={() => onOpen(task.id)}
-          className={`text-start font-medium hover:underline ${isDone ? 'text-muted-foreground line-through' : ''}`}
-          data-testid={`task-open-${task.id}`}
-        >
-          {task.title}
-        </button>
-        {linkedDoc && (
-          <button
-            type="button"
-            onClick={() => openLinkedDoc(linkedDoc)}
-            className="ms-2 text-xs text-muted-foreground hover:underline"
-            data-testid={`task-doc-link-${task.id}`}
-          >
-            {linkedDoc.title}
-          </button>
-        )}
-        {task.description && <p className="mt-0.5 text-xs text-muted-foreground truncate max-w-md">{task.description}</p>}
-      </td>
-      <td className="px-3 py-2"><Badge variant={priorityBadge(task.priority)}>{t(`tasks.prio_${task.priority}_badge`)}</Badge></td>
-      {/* QA SD-20: an overdue task rendered in the same neutral grey as
-          every other row — lateness must be visible in a work inbox. */}
-      <td className="px-3 py-2 text-xs">
-        {task.due_at ? (
-          !isDone && new Date(task.due_at).getTime() < Date.now() ? (
-            <span className="inline-flex items-center gap-1 font-medium text-destructive">
-              <AlertCircle className="h-3.5 w-3.5" aria-hidden />
-              Overdue — {formatRelativeTime(task.due_at)}
-            </span>
-          ) : (
-            <span className="text-muted-foreground">{formatRelativeTime(task.due_at)}</span>
-          )
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        )}
-      </td>
-      <td className="px-3 py-2"><Badge variant={statusBadge(task.status)}>{t(`tasks.status_${task.status}`)}</Badge></td>
-      <td className="px-3 py-2 text-end">
-        <div className="inline-flex items-center gap-1">
-          {task.status === 'open' && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => start.mutate()}
-              disabled={start.isPending}
-              data-testid={`start-${task.id}`}
-              className="gap-1 text-muted-foreground"
-            >
-              <Play className="h-3 w-3" /> {t('tasks.start')}
-            </Button>
-          )}
-          {!isDone && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => complete.mutate()}
-              disabled={complete.isPending}
-              data-testid={`complete-${task.id}`}
-              className="gap-1 border-success/50 text-success hover:bg-success/10"
-            >
-              <Check className="h-3 w-3" /> {t('tasks.complete')}
-            </Button>
-          )}
-          {isDone && (
-            <Button size="sm" variant="ghost" onClick={() => reopen.mutate()} disabled={reopen.isPending}>
-              {t('tasks.reopen')}
-            </Button>
-          )}
-          {!isDone && (
-            <Button size="sm" variant="ghost" onClick={() => cancel.mutate()} disabled={cancel.isPending} className="gap-1 text-muted-foreground">
-              <X className="h-3 w-3" /> {t('tasks.cancel')}
-            </Button>
-          )}
-          <Button
-            size="icon"
-            variant="ghost"
-            onClick={() => setConfirmDelete(true)}
-            aria-label={t('tasks.delete_aria', { title: task.title })}
-            title={t('tasks.delete_aria', { title: task.title })}
-            className="h-9 w-9 text-muted-foreground hover:text-destructive"
-          >
-            <Trash2 className="h-3 w-3" aria-hidden="true" />
-          </Button>
-          {/* Same confirmation the drawer uses — this icon button used to
-              delete on a single click with no way back. */}
-          <ConfirmDialog
-            open={confirmDelete}
-            onOpenChange={setConfirmDelete}
-            title={t('tasks.delete_title')}
-            description={`"${task.title}" will be removed from every inbox. Its comments and activity go with it.`}
-            confirmLabel={t('tasks.delete_confirm')}
-            destructive
-            loading={remove.isPending}
-            onConfirm={() => remove.mutate()}
-          />
-        </div>
-      </td>
-    </tr>
-  )
-}
-
-function TaskKanban({ tasks, onChange, onOpen }: { tasks: Task[]; onChange: () => void; onOpen: (id: string) => void }) {
-  const { t } = useTranslation('common')
-  const buckets = useMemo(() => {
-    const out = { open: [] as Task[], in_progress: [] as Task[], done: [] as Task[], cancelled: [] as Task[] }
-    for (const t of tasks) out[t.status].push(t)
-    return out
-  }, [tasks])
-  return (
-    <div className="grid grid-cols-1 gap-3 md:grid-cols-3" data-testid="task-kanban">
-      <KanbanColumn title={t('tasks.col_open')}        tasks={buckets.open}        onChange={onChange} onOpen={onOpen} testid="col-open" />
-      <KanbanColumn title={t('tasks.col_in_progress')} tasks={buckets.in_progress} onChange={onChange} onOpen={onOpen} testid="col-in-progress" />
-      <KanbanColumn title={t('tasks.col_done')}        tasks={[...buckets.done, ...buckets.cancelled]} onChange={onChange} onOpen={onOpen} testid="col-done" />
-    </div>
-  )
-}
-
-function KanbanColumn({ title, tasks, onChange, onOpen, testid }: { title: string; tasks: Task[]; onChange: () => void; onOpen: (id: string) => void; testid: string }) {
-  return (
-    <div className="rounded-md border border-border bg-card p-2" data-testid={testid}>
-      <h3 className="mb-2 px-1 text-xs font-semibold uppercase text-muted-foreground">{title} ({tasks.length})</h3>
-      <ul className="space-y-2">
-        {tasks.map((t) => <KanbanCard key={t.id} task={t} onChange={onChange} onOpen={onOpen} />)}
-      </ul>
-    </div>
-  )
-}
-
-function KanbanCard({ task, onChange, onOpen }: { task: Task; onChange: () => void; onOpen: (id: string) => void }) {
-  const { t } = useTranslation('common')
-  const complete = useAppMutation({
-    mutationFn: () => completeTask(task.id),
-    onSuccess: onChange,
-    onError: (e: unknown) => toast.error(readErrorMessage(e) ?? 'Could not complete task'),
-  })
-  const start = useAppMutation({
-    mutationFn: () => startTask(task.id),
-    onSuccess: onChange,
-    onError: (e: unknown) => toast.error(readErrorMessage(e) ?? 'Could not start task'),
-  })
-  return (
-    <li className="rounded border border-border bg-background p-2 text-sm" data-testid={`kanban-card-${task.id}`}>
-      <div className="flex items-start justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => onOpen(task.id)}
-          className="text-start font-medium hover:underline"
-          data-testid={`kanban-open-${task.id}`}
-        >
-          {task.title}
-        </button>
-        <Badge variant={priorityBadge(task.priority)}>{t(`tasks.prio_${task.priority}_badge`)}</Badge>
-      </div>
-      {task.due_at && (
-        <p className="mt-1 text-xs text-muted-foreground">Due {formatRelativeTime(task.due_at)}</p>
-      )}
-      {task.status !== 'done' && task.status !== 'cancelled' && (
-        <div className="mt-1 flex gap-1">
-          {/* Start is what finally makes in_progress reachable — the
-              status existed in the schema but no UI or API path set it. */}
-          {task.status === 'open' && (
-            <Button size="sm" variant="ghost" onClick={() => start.mutate()}>
-              <Play className="h-3 w-3" /> {t('tasks.start')}
-            </Button>
-          )}
-          <Button size="sm" variant="ghost" onClick={() => complete.mutate()}>
-            <Check className="h-3 w-3" /> {t('tasks.complete')}
-          </Button>
-        </div>
-      )}
-    </li>
-  )
-}
-
-
-// ---- Approvals (existing workflow_tasks) ------------------------------
-
-function ApprovalsSection() {
-  const { t } = useTranslation('common')
-  const qc = useQueryClient()
-  const me = useAuthStore((s) => s.user)
-  type Filter = 'pending' | 'completed' | 'all'
-  const [filter, setFilter] = useState<Filter>('pending')
-  const [delegateTask, setDelegateTask] = useState<WorkflowTask | null>(null)
-  const [delegateTo, setDelegateTo] = useState('')
-  const [delegateNote, setDelegateNote] = useState('')
-  const [delegating, setDelegating] = useState(false)
-
-  const submitDelegate = async () => {
-    if (!delegateTask) return
-    const to = delegateTo.trim()
-    if (!to) { toast.error(t('tasks.delegate_required')); return }
-    setDelegating(true)
-    try {
-      await signalStep(delegateTask.instance_id, 0, 'delegate', {
-        delegate_to: to,
-        notes: delegateNote.trim(),
-      })
-      qc.invalidateQueries({ queryKey: ['workflow-tasks'] })
-      toast.success(t('tasks.delegated'))
-      setDelegateTask(null)
-      setDelegateTo('')
-      setDelegateNote('')
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : t('tasks.delegate_error')
-      toast.error(msg)
-    } finally {
-      setDelegating(false)
-    }
-  }
-  const statusParam = filter === 'all' ? undefined : filter
-  const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['workflow-tasks', filter],
-    queryFn: () => getMyTasks({ status: statusParam }),
-  })
-  // Wave 5 pattern 1 — migrated. onSuccess (the success toast + the
-  // ['workflow-tasks'] invalidation that re-fetches the list) is
-  // preserved exactly. The opaque 'failed' fallback is now the
-  // wrapper's defaultErrorMessage; readErrorMessage still wins when
-  // the backend sends a real reason (e.g. step already completed).
-  const act = useAppMutation({
-    mutationFn: ({ task, outcome }: { task: WorkflowTask; outcome: 'approve' | 'reject' }) =>
-      signalStep(task.instance_id, 0, outcome),
-    onSuccess: (_d, vars) => {
-      toast.success(`Task ${vars.outcome}d`)
-      qc.invalidateQueries({ queryKey: ['workflow-tasks'] })
-    },
-    defaultErrorMessage: t('tasks.decision_error'),
-  })
-
-  return (
-    <section>
-      <div className="mb-3 flex gap-1">
-        {(['pending', 'completed', 'all'] as const).map((f) => (
-          <button
-            key={f}
-            onClick={() => setFilter(f)}
-            className={`rounded px-2 py-1 text-xs ${filter === f ? 'bg-muted' : ''}`}
-          >
-            {/* These rendered the raw filter value — "pending", "all". */}
-            {t(`tasks.filter_${f}`)}
-          </button>
-        ))}
-      </div>
-      {isLoading && <Skeleton className="h-32" />}
-      {isError && (
-        <ErrorState
-          message={t('errors.approvals_load', "Couldn't load approvals")}
-          onRetry={() => void refetch()}
-        />
-      )}
-      {!isLoading && !isError && (data ?? []).length === 0 && (
-        // Center the empty state in the available area below the
-        // page header + tab bar + filter chips. 60vh keeps the
-        // anchor visually balanced on 800-tall viewports and grows
-        // naturally on taller ones.
-        <div className="flex min-h-[60vh] items-center justify-center">
-          <EmptyState
-            icon={<CheckSquare className="h-10 w-10" />}
-            title={t('tasks.no_approvals')}
-            description={t('tasks.no_approvals_desc')}
-          />
-        </div>
-      )}
-      {!isLoading && !isError && (data ?? []).length > 0 && (
-        <ul className="space-y-2">
-          {(data ?? []).map((task) => (
-            <li key={task.id} className="flex items-start gap-3 rounded-md border border-border bg-card p-3">
-              <div className="flex-1">
-                <h3 className="font-medium">{task.step_name}</h3>
-                {task.document_title && <p className="text-xs text-muted-foreground">on {task.document_title}</p>}
-                <div className="mt-1 text-xs text-muted-foreground">
-                  Assigned {formatRelativeTime(task.created_at)}
-                  {task.due_at && <> · due {formatRelativeTime(task.due_at)}</>}
-                  &nbsp;·&nbsp;<Badge variant={statusBadge(task.status)}>{t(`tasks.status_${task.status}`)}</Badge>
-                </div>
-              </div>
-              {task.status === 'pending' && (
-                <div className="flex shrink-0 gap-2">
-                  <Button onClick={() => act.mutate({ task, outcome: 'approve' })} disabled={act.isPending} data-testid={`approve-${task.id}`}>
-                    <Check className="h-4 w-4" /> {t('tasks.approve')}
-                  </Button>
-                  <Button onClick={() => act.mutate({ task, outcome: 'reject' })} disabled={act.isPending} data-testid={`reject-${task.id}`}>
-                    <X className="h-4 w-4" /> {t('tasks.reject')}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    onClick={() => {
-                      setDelegateTask(task)
-                      setDelegateTo('')
-                      setDelegateNote('')
-                    }}
-                    disabled={act.isPending}
-                    data-testid={`delegate-${task.id}`}
-                  >
-                    <UserPlus className="h-4 w-4" /> {t('tasks.delegate')}
-                  </Button>
-                  <Link to="/workflows/instances/$instanceId" params={{ instanceId: task.instance_id }} className="text-xs text-muted-foreground hover:underline">
-                    {t('tasks.view_flow')}
-                  </Link>
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {/* Silence unused: me may inform future per-user filters. */}
-      <span className="hidden">{me?.id}</span>
-
-      <Dialog
-        open={delegateTask != null}
-        onOpenChange={(o) => { if (!o) setDelegateTask(null) }}
-        title={t('tasks.delegate_title')}
-        description={delegateTask ? `Pass "${delegateTask.step_name}" to another user.` : undefined}
-      >
-        <form
-          onSubmit={(e) => { e.preventDefault(); void submitDelegate() }}
-          className="space-y-3"
-        >
-          <Input
-            label={t('tasks.delegate_to')}
-            value={delegateTo}
-            onChange={(e) => setDelegateTo(e.target.value)}
-            autoFocus
-            required
-            data-testid="delegate-to-input"
-          />
-          <Input
-            label={t('tasks.delegate_note')}
-            value={delegateNote}
-            onChange={(e) => setDelegateNote(e.target.value)}
-            data-testid="delegate-note-input"
-          />
-          <div className="flex justify-end gap-2 pt-1">
-            <Button type="button" variant="ghost" onClick={() => setDelegateTask(null)} disabled={delegating}>
-              {t('tasks.cancel')}
-            </Button>
-            <Button type="submit" loading={delegating} data-testid="delegate-submit">
-              {t('tasks.delegate')}
-            </Button>
-          </div>
-        </form>
-      </Dialog>
-    </section>
-  )
-}
-
-// ---- shared ------------------------------------------------------------
-
-function priorityBadge(p: TaskPriority): 'destructive' | 'warning' | 'default' | 'secondary' {
-  switch (p) {
-    case 'urgent': return 'destructive'
-    case 'high':   return 'warning'
-    case 'normal': return 'default'
-    case 'low':    return 'secondary'
-  }
-}
-
-function statusBadge(s: string): string {
-  switch (s) {
-    case 'pending':
-    case 'open':
-    case 'in_progress':
-      return 'in_review'
-    case 'approved':
-    case 'done':
-      return 'active'
-    case 'rejected':
-    case 'cancelled':
-      return 'disposed'
-    case 'delegated':
-    case 'escalated':
-      return 'superseded'
-  }
-  return 'draft'
 }
 
 export const Route = createFileRoute('/_authenticated/tasks')({
-  validateSearch: (s: Record<string, unknown>): { tab?: Tab } => ({
-    tab: s.tab === 'created' || s.tab === 'approvals' || s.tab === 'my' ? s.tab : undefined,
-  }),
+  validateSearch: (s: Record<string, unknown>): { tab?: Tab } => {
+    const tab = s.tab
+    if (tab === 'my' || tab === 'created' || tab === 'approvals') return { tab }
+    // `all` lists every task in the tenant, so it is only a valid seed while that segment is offered.
+    if (tab === 'all' && can('tasks.allFilter')) return { tab }
+    return { tab: undefined }
+  },
   component: TasksPage,
 })

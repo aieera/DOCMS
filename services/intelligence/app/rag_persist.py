@@ -103,17 +103,47 @@ async def count_user_queries_24h(*, tenant_id: str, user_id: str) -> int:
     return int(row["n"]) if row else 0
 
 
+# Organisation roles that may still see disposed documents. Mirrors the
+# document service's view rule: policy.rego denies `view` on a document in
+# lifecycle_state 'disposed' unless input.context.user_role is owner/admin.
+DISPOSED_VISIBLE_ROLES = frozenset({"owner", "admin"})
+
+
+def can_see_disposed(user_role: str | None) -> bool:
+    """True for the org roles the document service lets view disposed
+    documents. Unknown / empty role -> False (fail closed)."""
+    return (user_role or "").strip().lower() in DISPOSED_VISIBLE_ROLES
+
+
 async def list_allowed_doc_ids(
     *, tenant_id: str, user_id: str, workspace_id: str | None,
     document_id: str | None = None, version_id: str | None = None,
+    user_role: str | None = None,
 ) -> list[str]:
     """Compute the set of document ids the user can read. Used to
     pre-filter Qdrant retrieval (ADR 0080 §"Permission-filtered
-    retrieval").
+    retrieval") and as the ONLY source of the Ask document catalogue.
 
-    Workspace-scoped: docs in that workspace, gated by membership.
-    Tenant-wide (workspace_id is None): docs across every workspace
-    the user is a member of.
+    The rule (all of):
+      * workspace membership — workspace-scoped: docs in that workspace,
+        gated by membership; tenant-wide (workspace_id is None): docs
+        across every workspace the user is a member of;
+      * not soft-deleted (`deleted_at IS NULL`);
+      * not disposed (`lifecycle_state <> 'disposed'`) unless `user_role`
+        is an org owner/admin — the document service's view rule
+        (policy.rego "Disposed documents are not accessible ..."). An
+        empty / unknown role is treated as a plain member.
+
+    TODO(backlog P1, QA-B2 review I1): the document service ALSO denies
+    `view` when the tenant enables classification gating
+    (classification_gate_config.enabled) and the caller's clearance is
+    below the document's required clearance (policy.rego "CLASSIFICATION /
+    CLEARANCE GATE", migration 000087, classGate.contextFor in
+    services/document). This query does NOT apply that gate yet: retrieval
+    and the Ask catalogue are membership-only on that axis. It must be
+    mirrored here (or replaced by a policy BatchCheckPermission call)
+    before any tenant turns classification gating on.
+    test_rag_permissions.py pins the current rule.
 
     Returns an empty list when the user has no access — workspace_query
     short-circuits to an "I don't know." answer in that case.
@@ -121,6 +151,7 @@ async def list_allowed_doc_ids(
     `document_id` / `version_id` (tenant-wide branch only) narrow the set
     to that one document — and to a document that owns that version — so
     document_readable() asks the very same membership question (M-20)."""
+    see_disposed = can_see_disposed(user_role)
     pool = await get_pool()
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -146,8 +177,9 @@ async def list_allowed_doc_ids(
                     SELECT id::text AS id FROM documents
                      WHERE tenant_id = $1 AND workspace_id = $2
                        AND deleted_at IS NULL
+                       AND (lifecycle_state <> 'disposed' OR $3::boolean)
                     """,
-                    tenant_id, workspace_id,
+                    tenant_id, workspace_id, see_disposed,
                 )
             else:
                 rows = await conn.fetch(
@@ -160,6 +192,7 @@ async def list_allowed_doc_ids(
                      WHERE d.tenant_id = $1
                        AND wm.user_id  = $2
                        AND d.deleted_at IS NULL
+                       AND (d.lifecycle_state <> 'disposed' OR $5::boolean)
                        AND ($3::uuid IS NULL OR d.id = $3::uuid)
                        AND ($4::uuid IS NULL OR EXISTS (
                              SELECT 1 FROM document_versions v
@@ -167,9 +200,210 @@ async def list_allowed_doc_ids(
                                 AND v.document_id = d.id
                                 AND v.id = $4::uuid))
                     """,
-                    tenant_id, user_id, document_id, version_id,
+                    tenant_id, user_id, document_id, version_id, see_disposed,
                 )
     return [r["id"] for r in rows]
+
+
+# Short, human labels for the file types users ask about. Keyed by MIME
+# type; anything else falls back to the file extension, then to the raw
+# MIME type. The label is what the model sees in the catalogue.
+_MIME_LABELS = {
+    "application/pdf": "PDF",
+    "application/msword": "Word document (DOC)",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+        "Word document (DOCX)",
+    "application/vnd.ms-excel": "Excel spreadsheet (XLS)",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+        "Excel spreadsheet (XLSX)",
+    "application/vnd.ms-powerpoint": "PowerPoint presentation (PPT)",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+        "PowerPoint presentation (PPTX)",
+    "application/vnd.oasis.opendocument.text": "OpenDocument text (ODT)",
+    "application/vnd.oasis.opendocument.spreadsheet": "OpenDocument spreadsheet (ODS)",
+    "application/rtf": "Rich text (RTF)",
+    "text/plain": "Plain text (TXT)",
+    "text/csv": "CSV",
+    "text/markdown": "Markdown",
+    "text/html": "HTML",
+    "application/json": "JSON",
+    "application/xml": "XML",
+    "text/xml": "XML",
+    "application/zip": "ZIP archive",
+    "message/rfc822": "Email (EML)",
+    "application/vnd.ms-outlook": "Outlook message (MSG)",
+}
+
+
+# Same labels by extension, for rows whose MIME type is missing or generic
+# (application/octet-stream), so a PDF lands in the "PDF" bucket either way.
+_EXT_LABELS = {
+    "pdf": "PDF", "doc": _MIME_LABELS["application/msword"],
+    "docx": _MIME_LABELS[
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+    "xls": _MIME_LABELS["application/vnd.ms-excel"],
+    "xlsx": _MIME_LABELS[
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+    "ppt": _MIME_LABELS["application/vnd.ms-powerpoint"],
+    "pptx": _MIME_LABELS[
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+    "odt": "OpenDocument text (ODT)", "ods": "OpenDocument spreadsheet (ODS)",
+    "rtf": "Rich text (RTF)", "txt": "Plain text (TXT)", "csv": "CSV",
+    "md": "Markdown", "html": "HTML", "htm": "HTML", "json": "JSON",
+    "xml": "XML", "zip": "ZIP archive", "eml": "Email (EML)",
+    "msg": "Outlook message (MSG)",
+    "png": "PNG image", "jpg": "JPEG image", "jpeg": "JPEG image",
+    "gif": "GIF image", "tif": "TIFF image", "tiff": "TIFF image",
+    "webp": "WEBP image", "bmp": "BMP image", "heic": "HEIC image",
+}
+
+
+def file_type_label(mime_type: str | None, title: str | None = None) -> str:
+    """Human file-type label for the Ask catalogue: from the stored MIME
+    type, else the title's extension, else the raw MIME type, else
+    "unknown type"."""
+    mime = (mime_type or "").split(";", 1)[0].strip().lower()
+    if mime in _MIME_LABELS:
+        return _MIME_LABELS[mime]
+    if mime.startswith("image/"):
+        sub = mime.split("/", 1)[1].split("+", 1)[0]
+        if sub in ("jpeg", "jpg", "pjpeg"):
+            return "JPEG image"
+        return f"{sub.upper()} image"
+    name = (title or "").strip()
+    if "." in name:
+        ext = name.rsplit(".", 1)[1].lower()
+        if ext in _EXT_LABELS:
+            return _EXT_LABELS[ext]
+        if 0 < len(ext) <= 8 and ext.isalnum():
+            return f"{ext.upper()} file"
+    return mime or "unknown type"
+
+
+async def list_document_catalogue(
+    *, tenant_id: str, allowed_doc_ids: list[str] | None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """The Ask document catalogue (QA finding #2): metadata for the
+    documents the caller may read in the asked scope, so questions about
+    the documents themselves ("which are PDFs?", "how many?", "newest?")
+    are answered from the database — including documents with no vectors
+    yet, which vector retrieval cannot see.
+
+    Permission filter: the catalogue is built ONLY from `allowed_doc_ids`,
+    i.e. the output of `list_allowed_doc_ids` (or the single document that
+    passed `document_readable`). It never widens that set: the SQL keys on
+    `id = ANY(allowed)` inside the tenant RLS context, and rows outside the
+    set are dropped again here. Soft-deleted documents are excluded.
+
+    "Indexed" means the document has at least one row in
+    `document_chunks`, which the embed task writes right after the Qdrant
+    upsert — i.e. vector retrieval can reach it.
+
+    Returns
+      {"total": int,            # documents in scope
+       "not_indexed": int,      # of those, with no indexed chunk
+       "by_type": [(label, count), ...],  # whole scope, most common first
+       "documents": [{"title", "file_type", "mime_type", "folder",
+                      "workspace", "created_at" (YYYY-MM-DD), "indexed"}]}
+    with `documents` newest first and capped at `limit` rows
+    (settings.rag_catalogue_max_rows)."""
+    from app.config import settings
+
+    if limit is None:
+        limit = settings.rag_catalogue_max_rows
+    allowed = [d for d in dict.fromkeys(allowed_doc_ids or []) if _is_uuid(d)]
+    empty: dict[str, Any] = {"total": 0, "not_indexed": 0, "by_type": [], "documents": []}
+    if not allowed:
+        return empty
+    allowed_set = set(allowed)
+
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                "SELECT set_config('app.current_tenant', $1, true)", tenant_id
+            )
+            # Whole-scope totals: per (mime, extension) so un-typed rows can
+            # still be labelled from the title, plus the not-indexed count.
+            agg = await conn.fetch(
+                """
+                WITH scope AS (
+                    SELECT COALESCE(NULLIF(d.mime_type, ''), v.mime_type) AS mime_type,
+                           lower(substring(d.title from '\\.([A-Za-z0-9]{1,8})$')) AS ext,
+                           EXISTS (SELECT 1 FROM document_chunks c
+                                    WHERE c.tenant_id = d.tenant_id
+                                      AND c.document_id = d.id) AS indexed
+                      FROM documents d
+                      LEFT JOIN document_versions v
+                        ON v.tenant_id = d.tenant_id AND v.id = d.current_version_id
+                     WHERE d.tenant_id = $1
+                       AND d.id = ANY($2::uuid[])
+                       AND d.deleted_at IS NULL
+                )
+                SELECT mime_type, ext, count(*) AS n,
+                       count(*) FILTER (WHERE NOT indexed) AS not_indexed
+                  FROM scope
+                 GROUP BY mime_type, ext
+                """,
+                tenant_id, allowed,
+            )
+            rows = await conn.fetch(
+                """
+                SELECT d.id::text AS id, d.title,
+                       COALESCE(NULLIF(d.mime_type, ''), v.mime_type) AS mime_type,
+                       d.created_at,
+                       f.name AS folder,
+                       w.name AS workspace,
+                       EXISTS (SELECT 1 FROM document_chunks c
+                                WHERE c.tenant_id = d.tenant_id
+                                  AND c.document_id = d.id) AS indexed
+                  FROM documents d
+                  LEFT JOIN document_versions v
+                    ON v.tenant_id = d.tenant_id AND v.id = d.current_version_id
+                  LEFT JOIN folders f
+                    ON f.tenant_id = d.tenant_id AND f.id = d.folder_id
+                  LEFT JOIN workspaces w
+                    ON w.tenant_id = d.tenant_id AND w.id = d.workspace_id
+                 WHERE d.tenant_id = $1
+                   AND d.id = ANY($2::uuid[])
+                   AND d.deleted_at IS NULL
+                 ORDER BY d.created_at DESC, d.id
+                 LIMIT $3
+                """,
+                tenant_id, allowed, int(limit),
+            )
+
+    by_type: dict[str, int] = {}
+    total = not_indexed = 0
+    for r in agg:
+        n = int(r["n"])
+        total += n
+        not_indexed += int(r["not_indexed"])
+        ext = r["ext"]
+        label = file_type_label(r["mime_type"], f"x.{ext}" if ext else None)
+        by_type[label] = by_type.get(label, 0) + n
+
+    documents = []
+    for r in rows:
+        if r["id"] not in allowed_set:  # never widen the permission set
+            continue
+        created = r["created_at"]
+        documents.append({
+            "title": r["title"] or "",
+            "file_type": file_type_label(r["mime_type"], r["title"]),
+            "mime_type": r["mime_type"],
+            "folder": r["folder"],
+            "workspace": r["workspace"],
+            "created_at": created.date().isoformat() if created else None,
+            "indexed": bool(r["indexed"]),
+        })
+    return {
+        "total": total,
+        "not_indexed": not_indexed,
+        "by_type": sorted(by_type.items(), key=lambda kv: (-kv[1], kv[0])),
+        "documents": documents,
+    }
 
 
 def _is_uuid(value: str | None) -> bool:
@@ -182,19 +416,21 @@ def _is_uuid(value: str | None) -> bool:
 
 async def document_readable(
     *, tenant_id: str, user_id: str, document_id: str,
-    version_id: str | None = None,
+    version_id: str | None = None, user_role: str | None = None,
 ) -> bool:
     """M-20 — True when `document_id` (and, if given, its `version_id`) is
     in the caller's allowed-doc-ids set. Document-scope Q&A and translation
     use this: chunks are indexed readable_by ["everyone"], so without it a
-    document UUID was enough to read the document's content."""
+    document UUID was enough to read the document's content. Same rule as
+    `list_allowed_doc_ids` (membership, not deleted, not disposed unless
+    owner/admin)."""
     if not user_id or not _is_uuid(document_id):
         return False
     if version_id is not None and not _is_uuid(version_id):
         return False
     allowed = await list_allowed_doc_ids(
         tenant_id=tenant_id, user_id=user_id, workspace_id=None,
-        document_id=document_id, version_id=version_id,
+        document_id=document_id, version_id=version_id, user_role=user_role,
     )
     return document_id in allowed
 

@@ -6,7 +6,8 @@ import { toast } from 'sonner'
 import { FolderDown } from 'lucide-react'
 
 import { importGoogleDrive, type DriveImportResult } from '@/api/connectors'
-import { getWorkspaces, getFolders } from '@/api/workspaces'
+import { getWorkspaces } from '@/api/workspaces'
+import { getFolderChoices } from '@/lib/folderChoices'
 import { Button } from '@/components/ui/shadcn/button'
 import { Input } from '@/components/ui/shadcn/input'
 
@@ -27,7 +28,7 @@ export function DriveImportPanel() {
   const workspacesQ = useQuery({ queryKey: ['workspaces'], queryFn: getWorkspaces })
   const foldersQ = useQuery({
     queryKey: ['folders', workspaceID],
-    queryFn: () => getFolders(workspaceID),
+    queryFn: () => getFolderChoices(workspaceID),
     enabled: workspaceID !== '',
   })
 

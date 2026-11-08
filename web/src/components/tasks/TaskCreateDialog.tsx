@@ -5,7 +5,7 @@
 // each.
 import { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { toast } from 'sonner'
+import { useTranslation } from 'react-i18next'
 
 import { createTask, invalidateTasks, type TaskPriority } from '@/api/tasks'
 import { useAppMutation } from '@/hooks/useAppMutation'
@@ -16,6 +16,8 @@ import { Dialog } from '@/components/ui/Dialog'
 import { Button } from '@/components/ui/shadcn/button'
 import { Input } from '@/components/ui/shadcn/input'
 import { LabeledSelect as Select } from '@/components/ui/shadcn/select'
+import { notify } from '@/lib/notify'
+import { priorityLabel } from '@/lib/taskPriority'
 
 export interface TaskCreateDialogProps {
   open: boolean
@@ -26,12 +28,9 @@ export interface TaskCreateDialogProps {
   onCreated?: (taskId: string) => void
 }
 
-const PRIORITIES: { value: TaskPriority; label: string }[] = [
-  { value: 'low', label: 'Low' },
-  { value: 'normal', label: 'Normal' },
-  { value: 'high', label: 'High' },
-  { value: 'urgent', label: 'Urgent' },
-]
+// Least to most urgent. The labels come from the catalogue, so `normal` reads
+// "Medium" here as it does on the badge and in the filter.
+const PRIORITY_ORDER: readonly TaskPriority[] = ['low', 'normal', 'high', 'urgent']
 
 export function TaskCreateDialog({
   open,
@@ -39,6 +38,9 @@ export function TaskCreateDialog({
   defaultDocument,
   onCreated,
 }: TaskCreateDialogProps) {
+  // `priorityLabel` reads the i18next singleton; the hook re-renders the
+  // options when the language changes.
+  useTranslation('common')
   const qc = useQueryClient()
   const me = useAuthStore((s) => s.user)
 
@@ -74,7 +76,7 @@ export function TaskCreateDialog({
         document_ids: documents.length > 0 ? documents.map((d) => d.document_id) : undefined,
       }),
     onSuccess: (task) => {
-      toast.success('Task created')
+      notify.success('Task created')
       void invalidateTasks(qc)
       onCreated?.(task.id)
       onOpenChange(false)
@@ -118,7 +120,7 @@ export function TaskCreateDialog({
           label="Priority"
           value={priority}
           onValueChange={(v) => setPriority(v as TaskPriority)}
-          options={PRIORITIES}
+          options={PRIORITY_ORDER.map((value) => ({ value, label: priorityLabel(value) }))}
         />
 
         <label className="block space-y-1">

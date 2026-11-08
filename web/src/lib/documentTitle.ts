@@ -1,58 +1,56 @@
 // Per-route <title> resolution.
 //
-// Every route used to render as the bare app name, so browser tabs,
-// history entries and screen-reader page announcements were all
-// indistinguishable.
+// The page name, for the deepest router match:
+//   1. A 404 (a match the router marks not found): "Page not found".
+//   2. A route's own `head()` meta title, deepest first: the TanStack Router mechanism, for a
+//      page whose title the map cannot give. Nothing declares one today.
+//   3. The route's entry in lib/routeMeta.ts: the record's name on a record page ("Acme MSA.pdf"),
+//      else the entry's title or label, from the catalogue in the UI's language.
 //
-// Resolution order for the page name, deepest match first:
-//   1. A route's own `head()` meta title — the TanStack Router
-//      mechanism. Nothing declares one today, but it is the supported
-//      extension point for a route that needs a *dynamic* title (e.g.
-//      the document page naming the open document):
-//
-//        export const Route = createFileRoute('/…')({
-//          head: () => ({ meta: [{ title: 'My page' }] }),
-//        })
-//
-//   2. ROUTE_TITLES below, keyed by route id — corrections for routes
-//      whose URL cannot produce a sensible name (dynamic `$param`
-//      segments, sign-in flows).
-//   3. The last non-opaque URL segment, run through the same label
-//      table the breadcrumb uses. This is what covers the long tail of
-//      admin pages without a 100-entry registry to keep in sync.
-//
-// Why this is applied imperatively (see DocumentTitle in routes/__root)
-// rather than by rendering TanStack's <HeadContent />: React 18 does not
-// hoist a <title> element out of the component tree into <head> — that
-// landed in React 19. Until the app is on 19, assigning document.title
-// is the only reliable option.
-import { humanizeSegment, looksLikeId } from './segmentLabels'
+// Why this is applied imperatively (DocumentTitle in components/layout) rather than by rendering
+// TanStack's <HeadContent />: React 18 does not hoist a <title> element out of the component
+// tree into <head>; that landed in React 19.
+import { NOT_FOUND_LABEL, routeMetaFor, type RouteEntity } from './routeMeta'
 
 export const APP_NAME = 'SeDoc'
 
-const ROUTE_TITLES: Record<string, string> = {
-  '/_authenticated/': 'Home',
-  '/_authenticated/workspaces/$workspaceId/': 'Workspace',
-  '/_authenticated/workspaces/$workspaceId/settings': 'Workspace settings',
-  '/_authenticated/workflows/$templateId/edit': 'Edit workflow',
-  '/_authenticated/workflows/instances/$instanceId': 'Workflow run',
-  '/_authenticated/sign/$requestId/$signerId': 'Sign document',
-  '/_authenticated/sign/in-person/$requestId': 'Sign document',
-  '/_authenticated/sign/done': 'Signing complete',
-  '/_authenticated/signatures/send/$documentId': 'Send for signature',
-  '/protected/$containerId': 'Protected document',
-  '/shared/$token': 'Shared document',
-  '/zt/$token': 'Secure document view',
-  '/login': 'Sign in',
-  '/forgot-password': 'Reset password',
-  '/accept-invite': 'Accept invitation',
-}
-
-/** Minimal shape of a router match — kept structural so the resolver is
- *  unit-testable without constructing a real router. */
+/** Minimal shape of a router match, kept structural so the resolver is unit-testable without a
+ *  real router. */
 export interface TitleMatch {
   routeId: string
+  params?: Readonly<Record<string, string>>
   meta?: ReadonlyArray<{ title?: string } | undefined | null>
+  status?: string
+  _notFound?: boolean
+}
+
+/** What the title needs from the matches: the deepest route, its params, a head() title and
+ *  whether the router is showing its not-found page. Plain data, so a selector over the router
+ *  state can share it structurally and re-render only when it changes. */
+export interface TitleRoute {
+  routeId?: string
+  params: Readonly<Record<string, string>>
+  metaTitle?: string
+  notFound: boolean
+}
+
+/** The names of the records the URL points at, read from the query cache. */
+export type EntityNames = Partial<Record<RouteEntity, string>>
+
+type Translate = (key: string) => string
+
+export function titleRouteOf(matches: ReadonlyArray<TitleMatch>): TitleRoute {
+  const leaf = matches[matches.length - 1]
+  let metaTitle: string | undefined
+  for (let i = matches.length - 1; i >= 0 && !metaTitle; i--) {
+    metaTitle = matches[i].meta?.find((m) => m?.title)?.title
+  }
+  return {
+    routeId: leaf?.routeId,
+    params: leaf?.params ?? {},
+    ...(metaTitle ? { metaTitle } : {}),
+    notFound: matches.some((m) => m._notFound === true || m.status === 'notFound'),
+  }
 }
 
 export function formatDocumentTitle(page?: string | null): string {
@@ -60,28 +58,15 @@ export function formatDocumentTitle(page?: string | null): string {
   return trimmed && trimmed !== APP_NAME ? `${trimmed} · ${APP_NAME}` : APP_NAME
 }
 
-export function pageNameFor(
-  matches: ReadonlyArray<TitleMatch>,
-  pathname: string,
-): string | undefined {
-  for (let i = matches.length - 1; i >= 0; i--) {
-    const match = matches[i]
-    const metaTitle = match.meta?.find((m) => m?.title)?.title
-    if (metaTitle) return metaTitle
-    const mapped = ROUTE_TITLES[match.routeId]
-    if (mapped) return mapped
-  }
-  const segments = pathname.split('/').filter(Boolean)
-  if (segments.length === 0) return 'Home'
-  for (let i = segments.length - 1; i >= 0; i--) {
-    if (!looksLikeId(segments[i])) return humanizeSegment(segments[i])
-  }
-  return undefined
+export function pageNameFor(route: TitleRoute, t: Translate, names: EntityNames): string | undefined {
+  if (route.notFound) return t(NOT_FOUND_LABEL)
+  if (route.metaTitle) return route.metaTitle
+  const meta = route.routeId ? routeMetaFor(route.routeId) : undefined
+  if (!meta) return undefined
+  const name = meta.entity ? names[meta.entity]?.trim() : undefined
+  return name || t(meta.title ?? meta.label)
 }
 
-export function documentTitleFor(
-  matches: ReadonlyArray<TitleMatch>,
-  pathname: string,
-): string {
-  return formatDocumentTitle(pageNameFor(matches, pathname))
+export function documentTitleFor(route: TitleRoute, t: Translate, names: EntityNames): string {
+  return formatDocumentTitle(pageNameFor(route, t, names))
 }

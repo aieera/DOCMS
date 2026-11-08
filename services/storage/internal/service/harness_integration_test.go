@@ -132,6 +132,9 @@ CREATE TABLE outbox (
 // upload-session object location (H-9 / DEC-9).
 const migration000107 = "000107_upload_session_object_key.up.sql"
 
+// migration000116 adds the tenant's per-file size limit.
+const migration000116 = "000116_upload_policy_max_file_size.up.sql"
+
 type completeHarness struct {
 	ctx    context.Context
 	svc    *Service
@@ -189,10 +192,12 @@ func newHarness(t *testing.T, cfg harnessConfig) *completeHarness {
 	if cfg.beforeMigration != nil {
 		cfg.beforeMigration(h)
 	}
-	up, err := os.ReadFile(filepath.Join("..", "..", "..", "document", "migrations", migration000107))
-	require.NoError(t, err)
-	_, err = pool.Exec(ctx, string(up))
-	require.NoError(t, err)
+	for _, migration := range []string{migration000107, migration000116} {
+		up, err := os.ReadFile(filepath.Join("..", "..", "..", "document", "migrations", migration))
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, string(up))
+		require.NoError(t, err)
+	}
 
 	h.svc = h.newService(repository.New(pool))
 	return h

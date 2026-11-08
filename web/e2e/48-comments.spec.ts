@@ -9,21 +9,23 @@
 
 import { test, expect, type Page } from '@playwright/test'
 
+import { mockViewerHotPath } from './support/viewerMocks'
+
 const TENANT = 't-1'
 const USER   = 'u-1'
 const DOC    = 'doc-1'
 
-// Comments moved off the default view: the document page groups its
-// views into top-level sections, and Comments is a sub-tab of
-// Collaboration.
+// The comments are at the top of the viewer inspector's Activity tab.
 async function openComments(page: Page) {
   await page.goto(`/workspaces/w-1/documents/${DOC}`)
-  await page.getByTestId('tabgroup-collaboration').click()
-  await page.getByTestId('tab-comments').click()
+  await page.getByRole('tab', { name: 'Activity' }).click()
 }
 
 test.describe('Journey 48 — comments', () => {
   test.beforeEach(async ({ page }) => {
+    // The viewer's hot path, first: the catch-all abort (later routes win), the watermark status and
+    // the signed URL of the file (404: no journey here needs a drawn page).
+    await mockViewerHotPath(page)
     await page.route('**/api/v1/auth/me', (route) =>
       route.fulfill({
         status: 200, contentType: 'application/json',

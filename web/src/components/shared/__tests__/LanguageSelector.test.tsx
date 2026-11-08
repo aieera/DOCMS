@@ -40,6 +40,39 @@ describe('LanguageSelector', () => {
   })
 })
 
+// QA SD-07: Arabic is listed only for a user already on it, or when the build
+// sets VITE_INCOMPLETE_LOCALES=true; the list comes from visibleLocales().
+describe('LanguageSelector options', () => {
+  afterEach(async () => {
+    vi.unstubAllEnvs()
+    await i18n.changeLanguage('ar')
+  })
+
+  const optionNames = () => screen.getAllByRole('option').map((o) => o.textContent)
+
+  it('lists English and العربية when Arabic is current', async () => {
+    await i18n.changeLanguage('ar')
+    render(<LanguageSelector />)
+    await userEvent.click(screen.getByRole('combobox'))
+    expect(optionNames()).toEqual(['English', 'العربية'])
+  })
+
+  it('lists English only when English is current and the flag is unset', async () => {
+    await i18n.changeLanguage('en')
+    render(<LanguageSelector />)
+    await userEvent.click(screen.getByRole('combobox'))
+    expect(optionNames()).toEqual(['English'])
+  })
+
+  it('lists English and العربية for an English user when the flag is set', async () => {
+    vi.stubEnv('VITE_INCOMPLETE_LOCALES', 'true')
+    await i18n.changeLanguage('en')
+    render(<LanguageSelector />)
+    await userEvent.click(screen.getByRole('combobox'))
+    expect(optionNames()).toEqual(['English', 'العربية'])
+  })
+})
+
 describe('LanguageSelector trigger', () => {
   afterEach(async () => {
     await i18n.changeLanguage('ar')
@@ -64,6 +97,7 @@ describe('LanguageSelector trigger', () => {
       'text-sm',
       'border-0',
       'bg-transparent',
+      'shadow-none',
       'hover:bg-accent',
       'focus-visible:ring-1',
       'focus-visible:ring-ring',
@@ -72,6 +106,7 @@ describe('LanguageSelector trigger', () => {
     // No border and no filled surface of the old 110px bordered Select.
     expect(trigger).not.toHaveClass('border')
     expect(trigger).not.toHaveClass('bg-muted')
+    expect(trigger).not.toHaveClass('shadow-xs')
     expect(trigger).not.toHaveClass('bg-background')
     expect(trigger).not.toHaveClass('w-[110px]')
     expect(trigger).not.toHaveClass('focus-visible:ring-2')

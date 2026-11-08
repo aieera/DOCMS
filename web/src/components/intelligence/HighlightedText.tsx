@@ -11,12 +11,15 @@
 // produce garbled HTML).
 import { Fragment } from 'react'
 import type { Entity } from '@/api/ner'
+import { entityConfidenceLabel } from '@/lib/entityConfidence'
 import { ENTITY_COLOR } from './EntitiesPanel'
 
 interface Props {
   text: string
   entities: Entity[]
   onClickEntity?: (e: Entity) => void
+  /** Text direction of the block; `auto` lets Arabic text run right to left whatever the page does. */
+  dir?: 'auto' | 'ltr' | 'rtl'
 }
 
 interface Segment {
@@ -47,10 +50,10 @@ function buildSegments(text: string, entities: Entity[]): Segment[] {
   return segments
 }
 
-export function HighlightedText({ text, entities, onClickEntity }: Props) {
+export function HighlightedText({ text, entities, onClickEntity, dir }: Props) {
   const segments = buildSegments(text, entities)
   return (
-    <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed">
+    <pre dir={dir} className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed">
       {segments.map((seg, i) => {
         const slice = text.slice(seg.start, seg.end)
         if (!seg.entity) return <Fragment key={i}>{slice}</Fragment>
@@ -59,7 +62,8 @@ export function HighlightedText({ text, entities, onClickEntity }: Props) {
           <mark
             key={i}
             data-testid={`entity-mark-${seg.entity.entity_type}`}
-            title={`${seg.entity.entity_type} · ${(seg.entity.confidence * 100).toFixed(0)}% · ${seg.entity.source}`}
+            title={[seg.entity.entity_type, entityConfidenceLabel(seg.entity.confidence), seg.entity.source]
+              .filter(Boolean).join(' · ')}
             onClick={() => onClickEntity?.(seg.entity!)}
             className={`cursor-pointer rounded border px-0.5 ${color}`}
           >

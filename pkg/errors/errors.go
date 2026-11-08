@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -81,6 +83,20 @@ var (
 	// S3 object-lock (WORM) retention. Maps to 423 Locked like legal hold.
 	ErrWORMLocked = &Error{Kind: KindLegalHold, Code: "WORM_LOCKED", Message: "document is WORM-locked until its retention date"}
 	ErrInternal   = &Error{Kind: KindInternal, Code: "INTERNAL", Message: "internal error"}
+	// ErrInvalidReference: a write named a row that does not exist. Either
+	// the caller sent a bad id or the row went away under it, and sending
+	// the same request again cannot help, so it is a 400 and not a 409.
+	ErrInvalidReference = &Error{Kind: KindValidation, Code: "INVALID_REFERENCE", Message: "referenced item does not exist"}
+	// ErrUploadExecutable and ErrUploadInfected refuse an upload after its
+	// bytes were read: the content is a program, whatever its name says, or a
+	// virus scan flagged it. The file stays refused however often the client
+	// retries, so these are 400s, and a client can word each reason itself.
+	ErrUploadExecutable = &Error{Kind: KindValidation, Code: "UPLOAD_EXECUTABLE", Field: "file", Message: "file content is an executable program"}
+	ErrUploadInfected   = &Error{Kind: KindValidation, Code: "UPLOAD_INFECTED", Field: "file", Message: "file failed the virus scan"}
+	// ErrStillReferenced: a delete hit a row other rows still point at. That
+	// is a conflict with the current state (409), and not a concurrent edit,
+	// so it carries its own code instead of the generic CONFLICT.
+	ErrStillReferenced = &Error{Kind: KindConflict, Code: "STILL_REFERENCED", Message: "still referenced by other records"}
 )
 
 // Validation constructs a validation error for a single field.
@@ -137,9 +153,20 @@ func KindOf(err error) Kind {
 	return KindUnknown
 }
 
+// ForeignKey maps a foreign_key_violation (23503) by its direction, which
+// only the message says: Postgres fills the same fields for both, and always
+// names the child table. An unrecognised message (a non-English lc_messages)
+// keeps the 409 every FK violation used to be.
+func ForeignKey(pgErr *pgconn.PgError) *Error {
+	if strings.HasPrefix(pgErr.Message, "insert or update on") {
+		return Wrap(ErrInvalidReference, pgErr)
+	}
+	return Wrap(ErrStillReferenced, pgErr)
+}
+
 // FromPgError maps a pgx / pgconn error to a domain error. Unique violation
 // becomes ErrAlreadyExists; no-rows becomes ErrNotFound; foreign-key
-// violation becomes Conflict. Other errors are wrapped as Internal.
+// violation goes through ForeignKey. Other errors are wrapped as Internal.
 //
 // If err is already a domain *Error (e.g. a handler inside a tx closure
 // returned vdmserr.NotFound), it is passed through unchanged — otherwise
@@ -162,7 +189,7 @@ func FromPgError(err error) error {
 		case "23505": // unique_violation
 			return Wrap(ErrAlreadyExists, err)
 		case "23503": // foreign_key_violation
-			return Wrap(Conflict("foreign key violation"), err)
+			return ForeignKey(pgErr)
 		case "23514": // check_violation
 			return Wrap(Validation("", pgErr.Message), err)
 		case "23502": // not_null_violation
@@ -230,7 +257,7 @@ func ToGRPCError(err error) error {
 		// dms-sync, integration BFF) key their conflict handling on 409.
 		return status.Error(codes.Aborted, e.Message)
 	case KindLegalHold:
-		return status.Error(codes.FailedPrecondition, e.Message)
+		return heldStatus(e)
 	case KindRateLimited:
 		return status.Error(codes.ResourceExhausted, e.Message)
 	case KindRegionViolation:
@@ -241,6 +268,38 @@ func ToGRPCError(err error) error {
 		// scrubbed on the wire).
 		return scrubbed(err)
 	}
+}
+
+// heldStatusDomain marks the ErrorInfo a held refusal carries.
+const heldStatusDomain = "sedoc.errors"
+
+// heldStatus is the status of a legal hold, declared record or WORM refusal:
+// FailedPrecondition, which region violations share, plus the domain code as
+// an ErrorInfo detail so the HTTP edge can tell them apart (HTTPErrorFromGRPC).
+func heldStatus(e *Error) error {
+	st := status.New(codes.FailedPrecondition, e.Message)
+	withInfo, err := st.WithDetails(&errdetails.ErrorInfo{Reason: e.Code, Domain: heldStatusDomain})
+	if err != nil {
+		return st.Err()
+	}
+	return withInfo.Err()
+}
+
+// HTTPErrorFromGRPC recovers the REST answer for a held refusal that crossed
+// gRPC: 423 Locked and the same {type, message} body ToHTTPError gives. It is
+// for a gRPC-to-HTTP edge, whose default maps FailedPrecondition to 400.
+// Reports false for every other error.
+func HTTPErrorFromGRPC(err error, correlationID string) (HTTPError, bool) {
+	st, ok := status.FromError(err)
+	if !ok {
+		return HTTPError{}, false
+	}
+	for _, detail := range st.Details() {
+		if info, isInfo := detail.(*errdetails.ErrorInfo); isInfo && info.GetDomain() == heldStatusDomain {
+			return ToHTTPError(&Error{Kind: KindLegalHold, Code: info.GetReason(), Message: st.Message()}, correlationID), true
+		}
+	}
+	return HTTPError{}, false
 }
 
 // ---- HTTP translation ------------------------------------------------------

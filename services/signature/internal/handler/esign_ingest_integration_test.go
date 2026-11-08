@@ -28,15 +28,19 @@ import (
 
 // countingIngest records every attempt to upload signed bytes or mint a
 // version from them.
-type countingIngest struct{ puts, versions int32 }
+type countingIngest struct {
+	puts, versions int32
+	signedFrom     atomic.Value // the last CreateVersionFromBlob's source version
+}
 
 func (c *countingIngest) PutSignedBlob(_ context.Context, in service.PutSignedBlobInput) (*service.PutSignedBlobResult, error) {
 	atomic.AddInt32(&c.puts, 1)
 	return &service.PutSignedBlobResult{ContentBlobID: "blob-1", SHA256: "x", SizeBytes: int64(len(in.Bytes))}, nil
 }
 
-func (c *countingIngest) CreateVersionFromBlob(context.Context, service.CreateVersionFromBlobInput) (string, error) {
+func (c *countingIngest) CreateVersionFromBlob(_ context.Context, in service.CreateVersionFromBlobInput) (string, error) {
 	atomic.AddInt32(&c.versions, 1)
+	c.signedFrom.Store(in.SignedFromVersionID)
 	return "version-1", nil
 }
 
@@ -175,6 +179,7 @@ func TestEsignIngest_ExpiredButOpenRequestStillIngests(t *testing.T) {
 	w := f.deliverCompleted("env-late")
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.EqualValues(t, 1, atomic.LoadInt32(&f.ingest.versions), "a late-completed envelope still becomes exactly one new version")
+	require.Equal(t, f.ver, f.ingest.signedFrom.Load(), "the signed copy names the version the envelope was sent for")
 	require.EqualValues(t, 1, atomic.LoadInt32(f.vendorFetches))
 	require.Equal(t, "completed", f.status(t, reqID))
 }

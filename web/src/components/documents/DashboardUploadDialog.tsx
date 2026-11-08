@@ -17,14 +17,20 @@ import { useNavigate } from '@tanstack/react-router'
 import { Loader2, Upload as UploadIcon, X } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 
-import { getFolders, getWorkspaces } from '@/api/workspaces'
+import { getWorkspaces } from '@/api/workspaces'
+import { getFolderChoices } from '@/lib/folderChoices'
 import { Dialog } from '@/components/ui/Dialog'
 import { Button } from '@/components/ui/shadcn/button'
+import { LabeledSelect } from '@/components/ui/shadcn/select'
 import { useUpload } from '@/hooks/useUpload'
+import { isolate } from '@/lib/bidi'
 import { useUploadStore } from '@/store/uploadStore'
 import { FilingSuggestionPanel, type FilingDecision } from './FilingSuggestionPanel'
+
+// The folder picker's value for "the workspace root" (an item value cannot be empty).
+const ROOT_FOLDER = '__workspace_root__'
 
 interface Props {
   open: boolean
@@ -32,9 +38,14 @@ interface Props {
   // Files dropped onto the dashboard Upload card before the dialog
   // opened — pre-loads the picker so the drop gesture "just works".
   initialFiles?: File[]
+  // Preselects the Workspace picker while the dialog is open (the Workspaces
+  // page's empty-workspace "Upload"). Applied only if it names a workspace in
+  // the loaded list; an unknown id leaves the placeholder selected, and the
+  // user's own pick always wins over it.
+  initialWorkspaceId?: string
 }
 
-export function DashboardUploadDialog({ open, onOpenChange, initialFiles }: Props) {
+export function DashboardUploadDialog({ open, onOpenChange, initialFiles, initialWorkspaceId }: Props) {
   const navigate = useNavigate()
   const { t } = useTranslation('common')
   const [files, setFiles] = useState<File[]>(initialFiles ?? [])
@@ -44,7 +55,8 @@ export function DashboardUploadDialog({ open, onOpenChange, initialFiles }: Prop
   useEffect(() => {
     if (open && initialFiles && initialFiles.length > 0) setFiles(initialFiles)
   }, [open, initialFiles])
-  const [workspaceId, setWorkspaceId] = useState('')
+  // The user's own pick; null until they choose one.
+  const [pickedWorkspaceId, setPickedWorkspaceId] = useState<string | null>(null)
   const [folderId, setFolderId] = useState('')
   const [decision, setDecision] = useState<FilingDecision | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -56,9 +68,22 @@ export function DashboardUploadDialog({ open, onOpenChange, initialFiles }: Prop
     enabled: open,
     staleTime: 60_000,
   })
+
+  // Derived, not an effect: `initialWorkspaceId` counts only once the loaded
+  // list contains it. The select's placeholder option is `disabled`, so a
+  // controlled value that matches no option would make React show the first
+  // enabled workspace while the state still said '' (and Upload stayed
+  // disabled) - an unknown id must leave the placeholder alone. A pick the
+  // user made always wins, whenever it was made; closing clears it (reset).
+  const preselectedWorkspaceId =
+    open && initialWorkspaceId && workspacesQ.data?.some((w) => w.id === initialWorkspaceId)
+      ? initialWorkspaceId
+      : ''
+  const workspaceId = pickedWorkspaceId ?? preselectedWorkspaceId
+
   const foldersQ = useQuery({
     queryKey: ['folders', workspaceId],
-    queryFn: () => getFolders(workspaceId),
+    queryFn: () => getFolderChoices(workspaceId),
     enabled: open && !!workspaceId,
     staleTime: 60_000,
   })
@@ -67,7 +92,7 @@ export function DashboardUploadDialog({ open, onOpenChange, initialFiles }: Prop
 
   const reset = () => {
     setFiles([])
-    setWorkspaceId('')
+    setPickedWorkspaceId(null)
     setFolderId('')
     setDecision(null)
   }
@@ -156,7 +181,7 @@ export function DashboardUploadDialog({ open, onOpenChange, initialFiles }: Prop
   }
 
   return (
-    <Dialog open={open} onOpenChange={close} title="Upload documents" size="lg">
+    <Dialog open={open} onOpenChange={close} title={t('upload.dialog_title')} size="lg">
       <div className="space-y-4">
         {/* File picker */}
         <label
@@ -170,7 +195,11 @@ export function DashboardUploadDialog({ open, onOpenChange, initialFiles }: Prop
         >
           <UploadIcon className="h-6 w-6" aria-hidden />
           <span>
-            <span className="font-medium text-foreground">Choose files</span> or drag them here
+            <Trans
+              i18nKey="upload.dialog_drop"
+              ns="common"
+              components={{ strong: <span className="font-medium text-foreground" /> }}
+            />
           </span>
           <input
             type="file"
@@ -185,10 +214,10 @@ export function DashboardUploadDialog({ open, onOpenChange, initialFiles }: Prop
           <ul className="space-y-1 text-sm" data-testid="dashboard-upload-files">
             {files.map((f) => (
               <li key={f.name} className="flex items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-1.5">
-                <span className="min-w-0 truncate">{f.name}</span>
+                <span dir="auto" className="min-w-0 truncate">{f.name}</span>
                 <button
                   type="button"
-                  aria-label={`Remove ${f.name}`}
+                  aria-label={t('upload.dialog_remove_file', { name: isolate(f.name) })}
                   className="text-muted-foreground hover:text-destructive"
                   onClick={() => setFiles((cur) => cur.filter((x) => x !== f))}
                 >
@@ -199,54 +228,49 @@ export function DashboardUploadDialog({ open, onOpenChange, initialFiles }: Prop
           </ul>
         )}
 
-        {/* Destination */}
+        {/* Destination. The shared Select, not a native <select> (QA 2026-11-04 #17). */}
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
             <label htmlFor="dash-upload-workspace" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Workspace
+              {t('upload.dialog_workspace')}
             </label>
-            <select
+            <LabeledSelect
               id="dash-upload-workspace"
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
               value={workspaceId}
-              onChange={(e) => {
-                setWorkspaceId(e.target.value)
+              onValueChange={(v) => {
+                setPickedWorkspaceId(v)
                 setFolderId('')
               }}
-            >
-              <option value="" disabled>
-                {workspacesQ.isLoading ? 'Loading workspaces…' : 'Select a workspace'}
-              </option>
-              {(workspacesQ.data ?? []).map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name}
-                </option>
-              ))}
-            </select>
+              options={(workspacesQ.data ?? []).map((w) => ({ value: w.id, label: w.name }))}
+              placeholder={
+                workspacesQ.isLoading ? t('upload.dialog_workspace_loading') : t('upload.dialog_workspace_placeholder')
+              }
+            />
             {workspacesQ.data?.length === 0 && (
-              <p className="text-xs text-muted-foreground">
-                No workspaces yet — create one under Workspaces first.
-              </p>
+              <p className="text-xs text-muted-foreground">{t('upload.dialog_no_workspaces')}</p>
             )}
           </div>
           <div className="space-y-1">
             <label htmlFor="dash-upload-folder" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Folder <span className="font-normal normal-case">(optional)</span>
+              {t('upload.dialog_folder')} <span className="font-normal normal-case">{t('upload.dialog_optional')}</span>
             </label>
-            <select
+            <LabeledSelect
               id="dash-upload-folder"
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
-              value={folderId}
+              // Radix items cannot have an empty value, so the workspace root is a sentinel here.
+              value={folderId || ROOT_FOLDER}
+              onValueChange={(v) => setFolderId(v === ROOT_FOLDER ? '' : v)}
+              options={[
+                {
+                  value: ROOT_FOLDER,
+                  label:
+                    decision?.folderAccepted && decision.finalFolderId
+                      ? t('upload.dialog_folder_root_ai')
+                      : t('upload.dialog_folder_root'),
+                },
+                ...(foldersQ.data ?? []).map((f) => ({ value: f.id, label: f.name })),
+              ]}
               disabled={!workspaceId}
-              onChange={(e) => setFolderId(e.target.value)}
-            >
-              <option value="">Workspace root{decision?.folderAccepted && decision.finalFolderId ? ' (AI suggestion applies)' : ''}</option>
-              {(foldersQ.data ?? []).map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
-            </select>
+            />
           </div>
         </div>
 
@@ -260,17 +284,15 @@ export function DashboardUploadDialog({ open, onOpenChange, initialFiles }: Prop
           />
         )}
 
-        <p className="text-xs text-muted-foreground">
-          AI keeps analyzing after upload — more tags may be suggested shortly.
-        </p>
+        <p className="text-xs text-muted-foreground">{t('upload.dialog_ai_note')}</p>
 
         <div className="flex items-center justify-end gap-2">
           <Button variant="ghost" onClick={() => close(false)} disabled={submitting}>
-            Cancel
+            {t('actions.cancel')}
           </Button>
           <Button onClick={submit} disabled={!canSubmit} data-testid="dashboard-upload-submit">
             {submitting ? <Loader2 className="me-1.5 h-4 w-4 animate-spin" aria-hidden /> : null}
-            Upload
+            {t('upload.dialog_submit')}
           </Button>
         </div>
       </div>

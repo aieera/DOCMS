@@ -3,11 +3,14 @@ package handler
 import (
 	"context"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/aieera/sedoc/pkg/auth"
 	vdmserr "github.com/aieera/sedoc/pkg/errors"
+	"github.com/aieera/sedoc/pkg/middleware"
 	sedocv1 "github.com/aieera/sedoc/proto/gen/go/sedoc/v1"
 	"github.com/aieera/sedoc/services/document/internal/model"
 	"github.com/aieera/sedoc/services/document/internal/service"
@@ -390,9 +393,10 @@ func (h *Handler) CreateVersion(ctx context.Context, req *sedocv1.CreateVersionR
 		return nil, vdmserr.ToGRPCError(err)
 	}
 	in := &service.CreateVersionInput{
-		DocumentID:    doc,
-		ContentBlobID: blob,
-		ChangeSummary: req.GetChangeSummary(),
+		DocumentID:          doc,
+		ContentBlobID:       blob,
+		ChangeSummary:       req.GetChangeSummary(),
+		SignedFromVersionID: signedFromVersion(ctx),
 	}
 	if bv := req.GetBaseVersionId(); bv != "" {
 		base, perr := parseUUID("base_version_id", bv)
@@ -406,6 +410,25 @@ func (h *Handler) CreateVersion(ctx context.Context, req *sedocv1.CreateVersionR
 		return nil, vdmserr.ToGRPCError(err)
 	}
 	return versionToProto(v), nil
+}
+
+// signedFromVersion is the version the signing pipeline sealed this one from,
+// nil for any other caller. A signed copy that does not say what it copies
+// gets no exemption.
+func signedFromVersion(ctx context.Context) *uuid.UUID {
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return nil
+	}
+	origin, source := md.Get(middleware.VersionOriginMetadataKey), md.Get(middleware.VersionSignedFromMetadataKey)
+	if len(origin) == 0 || origin[0] != middleware.VersionOriginSignature || len(source) == 0 {
+		return nil
+	}
+	id, err := uuid.Parse(source[0])
+	if err != nil {
+		return nil
+	}
+	return &id
 }
 
 func (h *Handler) RestoreVersion(ctx context.Context, req *sedocv1.RestoreVersionRequest) (*sedocv1.Version, error) {

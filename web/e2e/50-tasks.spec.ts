@@ -280,6 +280,8 @@ test.describe('Journey 50 — tasks', () => {
 
     await page.goto('/tasks')
     await expect(page.getByTestId('my-tasks-badge')).toBeVisible()
+    // A link (not a button that navigates), so it opens in a new tab.
+    await expect(page.getByTestId('my-tasks-badge')).toHaveAttribute('href', '/tasks')
     await expect(page.getByTestId('my-tasks-count')).toHaveText('2')
   })
 })

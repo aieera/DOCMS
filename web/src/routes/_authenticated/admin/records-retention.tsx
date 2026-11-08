@@ -1,6 +1,8 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { PageHeader } from '@/components/shared/PageHeader'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/shadcn/tabs'
+import { routeLabelKey } from '@/lib/routeMeta'
 import { RecordsAdminPage } from './records'
 import { RetentionPage } from './retention'
 
@@ -18,6 +20,8 @@ function RecordsRetentionPage() {
   const active: Tab = tab ?? 'records'
   return (
     <div className="space-y-4">
+      {/* The hub owns the one h1, named as its card and crumb are; the tabs' panels are sections. */}
+      <PageHeader noMargin title={t(routeLabelKey('/admin/records-retention'))} description={t('admin.card.admin_records_retention.desc')} />
       <Tabs value={active} onValueChange={(v) => navigate({ to: '/admin/records-retention', search: { tab: v as Tab } })}>
         <TabsList>
           <TabsTrigger value="records">{t('adm.recret.tab_records')}</TabsTrigger>

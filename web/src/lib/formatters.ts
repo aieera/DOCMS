@@ -1,6 +1,9 @@
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
 import i18n from '@/i18n'
+import { isolateLtr } from './bidi'
+import { getDateFormatPref, type DateFormatPref } from './dateFormatPref'
+import { lifecycleLabel } from './lifecycle'
 dayjs.extend(relativeTime)
 
 // Human-readable file size. Edge cases (C-2):
@@ -53,7 +56,7 @@ function isUsefulDate(date: string | Date | null | undefined): boolean {
 // `-u-nu-latn` pins the numbering system to Latin digits. Without it the
 // `ar` locale renders ٢٠٢٦, and the requirement is Arabic month names
 // with ordinary numerals.
-function intlLocale(): string {
+export function intlLocale(): string {
   const lng = (i18n?.language || 'en').split('-')[0]
   return `${lng}-u-nu-latn`
 }
@@ -72,14 +75,109 @@ function dateFmt(opts: Intl.DateTimeFormatOptions, tag: string): Intl.DateTimeFo
   return f
 }
 
-export function formatDate(date: string | Date | null | undefined): string {
+// Numbers follow the same rule as dates: the UI language's grouping and
+// separators, Latin digits (intlLocale()), one cached formatter per locale and
+// option shape. The options are part of the key, so formatNumber(n) and
+// formatNumber(n, { style: 'percent' }) never share a formatter.
+const numFmts = new Map<string, Intl.NumberFormat>()
+function numberFmt(opts?: Intl.NumberFormatOptions): Intl.NumberFormat {
+  const locale = intlLocale()
+  const key = `${locale}|${opts ? JSON.stringify(opts) : ''}`
+  let f = numFmts.get(key)
+  if (!f) {
+    f = new Intl.NumberFormat(locale, opts)
+    numFmts.set(key, f)
+  }
+  return f
+}
+
+// The gateway serialises int64 counts as JSON strings while the TS types say
+// number, so these accept a numeric string and coerce it. A blank string is not
+// a zero (same rule as formatFileSize), and anything that does not coerce to a
+// finite number shows an em dash.
+function finiteOrNull(n: number | string): number | null {
+  const v = typeof n === 'string' ? (n.trim() === '' ? NaN : Number(n)) : n
+  return Number.isFinite(v) ? v : null
+}
+
+// Counts, quantities and any other plain number. NaN and ±Infinity (a
+// division by zero upstream) show an em dash rather than "NaN" or "∞".
+export function formatNumber(n: number | string, opts?: Intl.NumberFormatOptions): string {
+  const v = finiteOrNull(n)
+  return v === null ? '—' : numberFmt(opts).format(v)
+}
+
+// `ratio` is a fraction (0.256 → "26%"), not a percentage. Always exactly
+// `digits` fraction digits, so a column of percentages lines up.
+export function formatPercent(ratio: number | string, digits = 0): string {
+  return formatNumber(ratio, {
+    style: 'percent',
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })
+}
+
+// The numeric formats of the per-device date format (lib/dateFormatPref.ts): 27/10/2026 (dmy) and
+// 2026-10-27 (iso), with " 14:05" (24-hour) after the date for a date-time. The parts come from a
+// fixed Latin locale, so the digits and the zero padding are the same whatever the UI language, and
+// the whole value is one LRI...PDI unit: inside an Arabic sentence it keeps its order.
+const numericFmts = new Map<string, Intl.DateTimeFormat>()
+function numericDate(date: Date, pref: 'dmy' | 'iso', withTime: boolean, utc: boolean): string {
+  const key = `${withTime}|${utc}`
+  let fmt = numericFmts.get(key)
+  if (!fmt) {
+    // eslint-disable-next-line no-restricted-syntax -- a fixed Latin locale on purpose: dmy and iso keep their digits and order in every UI language
+    fmt = new Intl.DateTimeFormat('en-u-nu-latn', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      // h23, not hour12: false, which prints midnight as 24:05.
+      ...(withTime && { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' as const }),
+      ...(utc && { timeZone: 'UTC' }),
+    })
+    numericFmts.set(key, fmt)
+  }
+  const v: Record<string, string> = {}
+  for (const part of fmt.formatToParts(date)) v[part.type] = part.value
+  const day = pref === 'dmy' ? `${v.day}/${v.month}/${v.year}` : `${v.year}-${v.month}-${v.day}`
+  return isolateLtr(withTime ? `${day} ${v.hour}:${v.minute}` : day)
+}
+
+// `utc` is for a value that names a calendar day and is stored as midnight UTC (a WORM
+// retain-until, a record's cutoff): it prints the day the value names. Without it the day is the
+// viewer's local one, which west of UTC is the day before. The numeric formats read it the same way.
+//
+// `formatDateAs` prints in the given format; `formatDate` in the one this device has chosen. The
+// Preferences section uses the first to show what each choice looks like.
+export function formatDateAs(
+  pref: DateFormatPref,
+  date: string | Date | null | undefined,
+  opts?: { utc?: boolean },
+): string {
   if (!isUsefulDate(date)) return '—'
-  return dateFmt({ day: 'numeric', month: 'short', year: 'numeric' }, 'date')
+  if (pref !== 'auto') return numericDate(new Date(date as string | Date), pref, false, !!opts?.utc)
+  const fmt = opts?.utc
+    ? dateFmt({ day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }, 'date-utc')
+    : dateFmt({ day: 'numeric', month: 'short', year: 'numeric' }, 'date')
+  return fmt.format(new Date(date as string | Date))
+}
+
+export function formatDate(date: string | Date | null | undefined, opts?: { utc?: boolean }): string {
+  return formatDateAs(getDateFormatPref(), date, opts)
+}
+
+// Day and short month without the year ("Oct 27" / "27 أكتوبر"): the due-date
+// vocabulary of the task lists, where the year is noise.
+export function formatDayMonth(date: string | Date | null | undefined): string {
+  if (!isUsefulDate(date)) return '—'
+  return dateFmt({ month: 'short', day: 'numeric' }, 'daymonth')
     .format(new Date(date as string | Date))
 }
 
 export function formatDateTime(date: string | Date | null | undefined): string {
   if (!isUsefulDate(date)) return '—'
+  const pref = getDateFormatPref()
+  if (pref !== 'auto') return numericDate(new Date(date as string | Date), pref, true, false)
   return dateFmt(
     { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' },
     'datetime',
@@ -114,24 +212,9 @@ export function formatRelativeTime(date: string | Date | null | undefined): stri
   return f.format(Math.round(deltaSec / perUnit), unit)
 }
 
-// Map proto-style lifecycle state enums (LIFECYCLE_STATE_DRAFT) to
-// human-friendly labels. Falls back to a Title-Cased version of the
-// raw value when an unknown state arrives so the UI never shows a
-// SHOUTY_SNAKE string. Lower-case canonical values (draft, active,
-// …) come from REST endpoints that pre-strip the prefix; both shapes
-// land in the same spot.
-// Lifecycle states arrive in two shapes — the proto enum
-// (LIFECYCLE_STATE_DRAFT) and the REST lower-case form (draft) — so both
-// normalise to one catalogue key. An unknown state still never shows a
-// SHOUTY_SNAKE string: it falls back to a Title-Cased version of itself,
-// which is also what an untranslated locale gets.
-export function lifecycleStateLabel(state: string | null | undefined): string {
-  if (!state) return '\u2014'
-  const base = state.replace(/^LIFECYCLE_STATE_/i, '').replace(/_/g, ' ').trim().toLowerCase()
-  const key = base.replace(/ /g, '_')
-  const titled = base.charAt(0).toUpperCase() + base.slice(1)
-  return i18n.t(`lifecycle.${key}`, { ns: 'common', defaultValue: titled })
-}
+// The lifecycle label lives in lib/lifecycle.ts (one map for every badge,
+// filter chip, legend and ring); this keeps the name the existing callers use.
+export const lifecycleStateLabel = lifecycleLabel
 
 // formatUsd renders LLM/API spend. Cost figures are frequently sub-cent,
 // so a fixed 2-decimal money format is useless — but a fixed 5-decimal

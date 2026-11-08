@@ -2,13 +2,15 @@ import React, { Suspense } from 'react'
 import ReactDOM from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createRouter } from '@tanstack/react-router'
-import { Toaster as SonnerToaster } from 'sonner'
-import { ThemeProvider, useTheme } from '@/components/layout/theme-provider'
+import { DirectionRoot } from '@/components/layout/direction-root'
+import { ThemeProvider } from '@/components/layout/theme-provider'
+import { AppToaster } from '@/components/ui/AppToaster'
 import { routeTree } from './routeTree.gen'
 // ADR 0106 — must run BEFORE first React render so the very first
 // paint already has dir/lang stamped on <html>. Importing for side
 // effects + awaiting initI18n() inside the bootstrap below.
 import { initI18n } from '@/i18n'
+import { registerNumberFormat } from '@/i18n/number-format'
 import './styles/globals.css'
 
 const queryClient = new QueryClient({
@@ -52,29 +54,6 @@ declare module '@tanstack/react-router' {
   interface Register { router: typeof router }
 }
 
-// Sonner needs to know the resolved theme so its toast surfaces match
-// the rest of the app instead of always rendering the system colour.
-function ThemedSonner() {
-  const { resolved } = useTheme()
-  return (
-    <SonnerToaster
-      theme={resolved}
-      richColors
-      closeButton
-      position="bottom-right"
-      // QA SD-04 retest hardening: make lifetimes explicit rather than
-      // relying on the library default (4s success; errors pass their own
-      // longer duration via toastError), and cap how many can stack so a
-      // burst of actions can't wall off the lower-right of the screen.
-      // Note sonner pauses timers while the page is hidden — background
-      // automation measures inflated lifetimes by design.
-      duration={4000}
-      visibleToasts={4}
-      toastOptions={{ classNames: { toast: 'border border-border' } }}
-    />
-  )
-}
-
 // Minimal pre-router fallback. Renders during the brief window
 // between `createRoot` and i18n's first namespace bundle resolving
 // — and any time a lazy route bundle is in flight. Lives inline
@@ -93,6 +72,11 @@ function LoadingScreen() {
 // then mount. Errors don't block — a CDN miss on /locales/en/common.json
 // should still let the app boot in keys-as-fallback mode.
 initI18n()
+  // Plural counts print through formatNumber ({{count, number}}); see number-format.ts.
+  .then((t) => {
+    registerNumberFormat()
+    return t
+  })
   .catch((err) => {
     console.warn('i18n init failed; falling back to keys-as-strings', err)
   })
@@ -101,13 +85,17 @@ initI18n()
       <React.StrictMode>
         <ThemeProvider>
           <QueryClientProvider client={queryClient}>
-            {/* Route-level Suspense. Distinct from i18n's
-                useSuspense=false; this catches TanStack Router lazy
-                bundles + any future React.lazy() splits. */}
-            <Suspense fallback={<LoadingScreen />}>
-              <RouterProvider router={router} />
-            </Suspense>
-            <ThemedSonner />
+            {/* Radix primitives follow the locale's direction from here
+                down (router and toaster included). */}
+            <DirectionRoot>
+              {/* Route-level Suspense. Distinct from i18n's
+                  useSuspense=false; this catches TanStack Router lazy
+                  bundles + any future React.lazy() splits. */}
+              <Suspense fallback={<LoadingScreen />}>
+                <RouterProvider router={router} />
+              </Suspense>
+              <AppToaster />
+            </DirectionRoot>
           </QueryClientProvider>
         </ThemeProvider>
       </React.StrictMode>,

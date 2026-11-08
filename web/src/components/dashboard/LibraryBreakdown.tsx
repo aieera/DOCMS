@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Progress } from '@/components/ui/shadcn/progress'
 import { cn } from '@/lib/cn'
+import { formatNumber } from '@/lib/formatters'
 import { BreakdownBars, CountShare } from './BreakdownBars'
 import { ChartDataTable } from './ChartDataTable'
 import { LifecycleRing } from './LifecycleDonut'
@@ -91,8 +92,8 @@ function LifecycleColumn({ slices, total }: { slices: Slice[]; total: number }) 
                     style={{ backgroundColor: lifecycleColor(s.key) }}
                     aria-hidden
                   />
-                  <span className="min-w-0 flex-1 truncate text-foreground">{s.label}</span>
-                  <span className="shrink-0 font-semibold tabular-nums text-foreground">{s.value.toLocaleString()}</span>
+                  <span title={s.label} className="min-w-0 flex-1 truncate text-foreground">{s.label}</span>
+                  <span className="shrink-0 font-semibold tabular-nums text-foreground">{formatNumber(s.value)}</span>
                 </li>
               ))}
             </ul>
@@ -155,7 +156,10 @@ function ContributorsColumn({ slices }: { slices: Slice[] }) {
                   >
                     {initialOf(s.label)}
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-foreground">{s.label}</span>
+                  {/* A person's name: its own direction (QA #14), whole in a tooltip when cut (QA #17.6). */}
+                  <span dir="auto" title={s.label} className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-foreground">
+                    {s.label}
+                  </span>
                   <CountShare value={s.value} share={s.share} />
                 </div>
                 {/* Indented to sit under the name (24px avatar + 10px gap). The

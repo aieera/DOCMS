@@ -129,7 +129,7 @@ def default_profile(document_class: str) -> Optional[list[FieldSpec]]:
 async def _load_tenant_override(tenant_id: str, normalized_class: str) -> Optional[dict]:
     """Read the per-tenant override row, or None when absent."""
     pool = await get_pool()
-    async with pool.acquire() as conn:
+    async with pool.acquire() as conn, conn.transaction():
         await conn.execute("SELECT set_config('app.current_tenant', $1, true)", tenant_id)
         row = await conn.fetchrow(
             """

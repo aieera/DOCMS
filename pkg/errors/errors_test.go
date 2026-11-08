@@ -205,6 +205,119 @@ func TestFromPgError(t *testing.T) {
 	}
 }
 
+// A foreign-key violation says nothing about anyone else's edit. The two
+// directions Postgres reports mean different things to the caller.
+func TestFromPgError_ForeignKeyDirections(t *testing.T) {
+	missing := &pgconn.PgError{
+		Code:           "23503",
+		ConstraintName: "irm_licenses_tenant_id_container_id_fkey",
+		Message:        `insert or update on table "irm_licenses" violates foreign key constraint "irm_licenses_tenant_id_container_id_fkey"`,
+	}
+	stillUsed := &pgconn.PgError{
+		Code:           "23503",
+		ConstraintName: "documents_tenant_id_folder_id_fkey",
+		Message:        `update or delete on table "folders" violates foreign key constraint "documents_tenant_id_folder_id_fkey" on table "documents"`,
+	}
+
+	t.Run("a write that names a row that does not exist is a bad request", func(t *testing.T) {
+		got := FromPgError(missing)
+		if !errors.Is(got, ErrInvalidReference) {
+			t.Fatalf("got %v", got)
+		}
+		wire := ToHTTPError(got, "c")
+		if wire.Code != http.StatusBadRequest || wire.Type != "INVALID_REFERENCE" {
+			t.Errorf("HTTP: %+v", wire)
+		}
+		if st, _ := status.FromError(ToGRPCError(got)); st.Code() != codes.InvalidArgument ||
+			st.Message() != "INVALID_REFERENCE: referenced item does not exist" {
+			t.Errorf("gRPC: %v", st)
+		}
+	})
+
+	t.Run("deleting a row others still point at is a conflict", func(t *testing.T) {
+		got := FromPgError(stillUsed)
+		if !errors.Is(got, ErrStillReferenced) {
+			t.Fatalf("got %v", got)
+		}
+		if KindOf(got) != KindConflict {
+			t.Errorf("Kind: %v", KindOf(got))
+		}
+		wire := ToHTTPError(got, "c")
+		if wire.Code != http.StatusConflict || wire.Type != "STILL_REFERENCED" {
+			t.Errorf("HTTP: %+v", wire)
+		}
+		if st, _ := status.FromError(ToGRPCError(got)); st.Code() != codes.Aborted {
+			t.Errorf("gRPC: %v", st)
+		}
+	})
+
+	t.Run("neither tells the client someone else got there first", func(t *testing.T) {
+		for _, pg := range []*pgconn.PgError{missing, stillUsed} {
+			var e *Error
+			if !errors.As(FromPgError(pg), &e) {
+				t.Fatal("not a domain error")
+			}
+			if e.Code == "CONFLICT" {
+				t.Errorf("%s carries the generic concurrency code", pg.ConstraintName)
+			}
+		}
+	})
+
+	t.Run("the constraint stays reachable for the log", func(t *testing.T) {
+		var pg *pgconn.PgError
+		if !errors.As(FromPgError(missing), &pg) || pg.ConstraintName != missing.ConstraintName {
+			t.Fatalf("got %v", pg)
+		}
+	})
+
+	t.Run("a message in another lc_messages keeps the old status", func(t *testing.T) {
+		got := FromPgError(&pgconn.PgError{Code: "23503", Message: "viola restricción de llave foránea"})
+		if KindOf(got) != KindConflict {
+			t.Errorf("Kind: %v", KindOf(got))
+		}
+	})
+}
+
+// The grpc-gateway only sees a gRPC status, and maps FailedPrecondition to 400.
+// A held document's refusal has to survive that hop as the 423 and the code the
+// REST routes answer, without the gRPC code other services read changing.
+func TestHeldRefusal_SurvivesTheGRPCHop(t *testing.T) {
+	for _, held := range []*Error{ErrLegalHold, ErrRecordDeclared, ErrWORMLocked} {
+		t.Run(held.Code, func(t *testing.T) {
+			wire := ToGRPCError(held)
+			st, _ := status.FromError(wire)
+			if st.Code() != codes.FailedPrecondition || st.Message() != held.Message {
+				t.Fatalf("gRPC status changed: %v", st)
+			}
+			got, ok := HTTPErrorFromGRPC(wire, "corr-1")
+			if !ok {
+				t.Fatal("the refusal did not survive the status")
+			}
+			want := ToHTTPError(held, "corr-1")
+			if got != want {
+				t.Errorf("got %+v, want the REST routes' %+v", got, want)
+			}
+			if got.Code != http.StatusLocked {
+				t.Errorf("Code: %d", got.Code)
+			}
+		})
+	}
+}
+
+func TestHTTPErrorFromGRPC_LeavesEverythingElseAlone(t *testing.T) {
+	for name, err := range map[string]error{
+		"region violation": ToGRPCError(ErrRegionViolation),
+		"conflict":         ToGRPCError(Conflict("stale base version")),
+		"validation":       ToGRPCError(Validation("title", "required")),
+		"plain status":     status.Error(codes.FailedPrecondition, "document is under legal hold"),
+		"not a status":     errors.New("boom"),
+	} {
+		if got, ok := HTTPErrorFromGRPC(err, ""); ok {
+			t.Errorf("%s: mapped to %+v", name, got)
+		}
+	}
+}
+
 func TestErrorString(t *testing.T) {
 	// Base error string format.
 	e := Validation("email", "required")

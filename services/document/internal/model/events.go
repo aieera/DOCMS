@@ -90,6 +90,13 @@ type DocumentMovedPayload struct {
 	FromWorkspace string `json:"from_workspace_id"`
 	ToWorkspace   string `json:"to_workspace_id"`
 	MovedBy       string `json:"moved_by"`
+	// The target folder's readers: a move puts the document under its ACL, and
+	// the search indexer has no other way to learn who that is now. Never
+	// omitted: an empty list has to reach the index, or the document stays open
+	// to the readers of the folder it left.
+	ReadableBy       []string `json:"readable_by"`
+	ReadableByUsers  []string `json:"readable_by_users"`
+	ReadableByGroups []string `json:"readable_by_groups"`
 }
 
 type DocumentStateChangedPayload struct {
@@ -116,18 +123,18 @@ type VersionCreatedPayload struct {
 // on emitting this from the document service's CreateVersion rather
 // than from storage's CompleteUpload.
 type VersionUploadedPayload struct {
-	EventID           string `json:"event_id"`
-	TenantID          string `json:"tenant_id"`
-	DocumentID        string `json:"document_id"`
-	VersionID         string `json:"version_id"`
-	VersionNumber     int    `json:"version_number"`
-	ContentBlobID     string `json:"content_blob_id"`
-	StorageURI        string `json:"storage_uri"`
-	MimeType          string `json:"mime_type"`
-	SizeBytes         int64  `json:"size_bytes"`
-	SHA256            string `json:"sha256"`
-	UploadedByUserID  string `json:"uploaded_by_user_id"`
-	UploadedAt        string `json:"uploaded_at"` // RFC3339
+	EventID          string `json:"event_id"`
+	TenantID         string `json:"tenant_id"`
+	DocumentID       string `json:"document_id"`
+	VersionID        string `json:"version_id"`
+	VersionNumber    int    `json:"version_number"`
+	ContentBlobID    string `json:"content_blob_id"`
+	StorageURI       string `json:"storage_uri"`
+	MimeType         string `json:"mime_type"`
+	SizeBytes        int64  `json:"size_bytes"`
+	SHA256           string `json:"sha256"`
+	UploadedByUserID string `json:"uploaded_by_user_id"`
+	UploadedAt       string `json:"uploaded_at"` // RFC3339
 }
 
 type FolderCreatedPayload struct {

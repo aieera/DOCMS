@@ -32,6 +32,7 @@ from app.metrics import (
     classify_duration_seconds,
     classify_method_total,
 )
+from app.ocr_text import resolve_ocr_text
 from app.persist import apply_document_class, upsert_classification
 from app.worker import celery_app
 from app.events.subjects import CLASSIFY_COMPLETED_SUBJECT
@@ -216,6 +217,9 @@ def classify_document(
             document_id=document_id,
             version_id=version_id,
         ))
+
+        # ocr_completed is a reference (ADR 0124): text="" means read ocr_results.
+        text = resolve_ocr_text(tenant_id=tenant_id, version_id=version_id, text=text)
 
         cls, conf, top3 = _tier1_rules(text)
         method = "rules"

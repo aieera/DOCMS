@@ -99,6 +99,15 @@ describe('WidgetCard', () => {
     expect(title).toHaveClass('text-base', 'leading-5', 'font-semibold', 'tracking-[-0.01em]')
   })
 
+  // QA #17.6: a cut-off title or subtitle can be read whole in a tooltip.
+  it('puts the full title and subtitle in a tooltip, the subtitle only once it is shown', () => {
+    const { rerender } = render(<WidgetCard title="Documents added" subtitle="Dec 2025 – Nov 2026"><p>rows</p></WidgetCard>)
+    expect(screen.getByRole('heading', { level: 2, name: 'Documents added' })).toHaveAttribute('title', 'Documents added')
+    expect(screen.getByText('Dec 2025 – Nov 2026')).toHaveAttribute('title', 'Dec 2025 – Nov 2026')
+    rerender(<WidgetCard title="Documents added" subtitle="Dec 2025 – Nov 2026" isLoading><p>rows</p></WidgetCard>)
+    expect(document.querySelector('[title="Dec 2025 – Nov 2026"]')).toBeNull()
+  })
+
   describe('icon slot', () => {
     const header = (name: string) => screen.getByRole('region', { name }).querySelector('header') as HTMLElement
 
@@ -446,11 +455,13 @@ describe('KpiStrip — real document total (C1, M2)', () => {
     useUIStore.setState({ notificationsOpen: false })
   })
 
-  it('lays the cards out one, two, then four across', async () => {
+  // QA #10: one card per row put the four figures four screens apart on a phone.
+  it('lays the cards out two across up to the wide breakpoint, then four', async () => {
     vi.mocked(getWorkspaces).mockResolvedValue([])
     renderWithProviders(<KpiStrip />)
     const documents = await screen.findByRole('link', { name: /^Documents: 0/ })
-    expect(documents.parentElement).toHaveClass('grid', 'grid-cols-1', 'shell:grid-cols-2', 'wide:grid-cols-4', 'gap-4')
+    expect(documents.parentElement).toHaveClass('grid', 'grid-cols-2', 'wide:grid-cols-4', 'gap-4')
+    expect(documents.parentElement).not.toHaveClass('grid-cols-1')
   })
 
   it('describes an approval created today as waiting since today, not "0d"', async () => {
@@ -490,7 +501,7 @@ describe('number formatting (M3)', () => {
   it('LibraryBreakdown renders the lifecycle legend figures with locale grouping', () => {
     vi.spyOn(metricsHook, 'useDashboardMetrics').mockReturnValue({
       ...emptyMetrics,
-      lifecycle: [{ key: 'active', label: 'Active', value: big, share: 1 }],
+      lifecycle: [{ key: 'active', label: 'Approved', value: big, share: 1 }],
     })
     render(<LibraryBreakdown />)
     expect(screen.getByText(formatted, { selector: 'li span' })).toBeInTheDocument()
@@ -813,7 +824,7 @@ describe('widget bodies reserve their loaded height only while loading (I4)', ()
     const loaded = {
       ...emptyMetrics,
       activity: [{ label: 'Sep', iso: '2026-09-01T00:00:00.000Z', value: 4 }],
-      lifecycle: [{ key: 'active', label: 'Active', value: 4, share: 1 }],
+      lifecycle: [{ key: 'active', label: 'Approved', value: 4, share: 1 }],
       fileTypes: [{ key: 'application/pdf', label: 'PDF', value: 4, share: 1 }],
       contributors: [{ key: 'Alice', label: 'Alice', value: 4, share: 1 }],
     }

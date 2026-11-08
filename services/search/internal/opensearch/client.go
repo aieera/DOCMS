@@ -317,6 +317,14 @@ func parseSearchResult(raw map[string]any) (*RawSearchResult, error) {
 					}
 				}
 			}
+			// A hit on part of a file name marks title.parts; callers only
+			// know `title`. It holds the same text, so it stands in for it.
+			if parts, ok := rh.Highlight[titlePartsField]; ok {
+				if _, hasTitle := rh.Highlight["title"]; !hasTitle {
+					rh.Highlight["title"] = parts
+				}
+				delete(rh.Highlight, titlePartsField)
+			}
 		}
 		out.Hits = append(out.Hits, rh)
 	}

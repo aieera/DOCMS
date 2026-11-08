@@ -1,7 +1,8 @@
-// Admin page: per-tenant upload format allowlist (migration 000060).
+// Admin page: per-tenant upload policy (migrations 000060, 000116).
 // Owner|admin only. Empty lists = no allowlist enforced (executable
-// blocklist still applies). The storage service reads the same table
-// on InitiateUpload, so what's saved here gates uploads org-wide.
+// blocklist still applies); empty size = no tenant limit. The storage
+// service reads the same table on every upload, so what's saved here
+// gates uploads org-wide.
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { createFileRoute, redirect } from '@tanstack/react-router'
@@ -45,6 +46,8 @@ const PRESETS: { labelKey: string; mimes: string[]; exts: string[] }[] = [
   },
 ]
 
+const BYTES_PER_MB = 1024 * 1024
+
 export function UploadPolicyPage() {
   const { t } = useTranslation('common')
   const qc = useQueryClient()
@@ -60,17 +63,23 @@ export function UploadPolicyPage() {
   const [exts, setExts] = useState<string[]>([])
   const [mimeDraft, setMimeDraft] = useState('')
   const [extDraft, setExtDraft] = useState('')
+  // In MB as typed; '' is no limit. The server holds bytes.
+  const [maxSizeMb, setMaxSizeMb] = useState('')
+  const [maxSizeInvalid, setMaxSizeInvalid] = useState(false)
 
   useEffect(() => {
     if (data) {
       setMimes(data.allowed_mime_types)
       setExts(data.allowed_extensions)
+      setMaxSizeMb(data.max_file_size_bytes ? String(data.max_file_size_bytes / BYTES_PER_MB) : '')
     }
   }, [data])
 
+  const maxSizeBytes = maxSizeMb === '' ? null : Math.round(Number(maxSizeMb) * BYTES_PER_MB)
+
   const save = useAppMutation({
     mutationFn: () =>
-      setUploadPolicy({ allowed_mime_types: mimes, allowed_extensions: exts }),
+      setUploadPolicy({ allowed_mime_types: mimes, allowed_extensions: exts, max_file_size_bytes: maxSizeBytes }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['admin', 'upload-policy'] })
       toast.success(t('adm.up.saved'))
@@ -106,6 +115,13 @@ export function UploadPolicyPage() {
   const clearAll = () => {
     setMimes([])
     setExts([])
+    setMaxSizeMb('')
+    setMaxSizeInvalid(false)
+  }
+  const saveIfValid = () => {
+    const invalid = maxSizeBytes !== null && !(maxSizeBytes > 0)
+    setMaxSizeInvalid(invalid)
+    if (!invalid) save.mutate()
   }
 
   const allowlistEmpty = mimes.length === 0 && exts.length === 0
@@ -113,6 +129,7 @@ export function UploadPolicyPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         title={t('adm.up.title')}
         description={t('adm.up.description')}
         actions={
@@ -126,7 +143,7 @@ export function UploadPolicyPage() {
               {t('adm.up.clear_all')}
             </Button>
             <Button
-              onClick={() => save.mutate()}
+              onClick={saveIfValid}
               disabled={isLoading || save.isPending}
               loading={save.isPending}
               className="gap-2"
@@ -147,6 +164,25 @@ export function UploadPolicyPage() {
           </div>
         </Card>
       )}
+
+      <Card className="p-4">
+        <h2 className="text-sm font-semibold">{t('adm.up.max_size')}</h2>
+        <p className="mt-1 text-xs text-muted-foreground">{t('adm.up.max_size_hint')}</p>
+        <div className="mt-3 flex items-start gap-2">
+          <Input
+            aria-label={t('adm.up.max_size')}
+            type="number"
+            min={0}
+            step="any"
+            dir="ltr"
+            value={maxSizeMb}
+            onChange={(e) => { setMaxSizeMb(e.target.value); setMaxSizeInvalid(false) }}
+            error={maxSizeInvalid ? t('adm.up.max_size_invalid') : undefined}
+            className="w-32"
+          />
+          <span className="pt-2 text-sm text-muted-foreground">{t('adm.up.max_size_unit')}</span>
+        </div>
+      </Card>
 
       <Card className="p-4">
         <h2 className="mb-2 text-sm font-semibold">{t('adm.up.presets')}</h2>

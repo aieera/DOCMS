@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -27,9 +28,11 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/aieera/sedoc/pkg/auth"
 	"github.com/aieera/sedoc/pkg/config"
 	pkgcrypto "github.com/aieera/sedoc/pkg/crypto"
 	"github.com/aieera/sedoc/pkg/database"
+	vdmserr "github.com/aieera/sedoc/pkg/errors"
 	"github.com/aieera/sedoc/pkg/events"
 	"github.com/aieera/sedoc/pkg/health"
 	"github.com/aieera/sedoc/pkg/license"
@@ -76,6 +79,70 @@ func httpStatusFromMetadata(ctx context.Context, w http.ResponseWriter, _ proto.
 		w.WriteHeader(code)
 	}
 	return nil
+}
+
+// newGatewayMux is the REST mux in front of the document gRPC server.
+//
+// UseProtoNames keeps JSON keys in snake_case (workspace_id) to
+// match the frontend type definitions and the rest of the REST
+// surface. Without this, grpc-gateway defaults to lowerCamelCase
+// (workspaceId) and the frontend's doc.workspace_id reads as
+// undefined — URLs like /workspaces/undefined/documents/... were
+// the visible symptom.
+func newGatewayMux() *runtime.ServeMux {
+	return runtime.NewServeMux(
+		runtime.WithMarshalerOption(runtime.MIMEWildcard, &runtime.JSONPb{
+			MarshalOptions: protojson.MarshalOptions{
+				UseProtoNames:   true,
+				EmitUnpopulated: true,
+			},
+			UnmarshalOptions: protojson.UnmarshalOptions{
+				DiscardUnknown: true,
+			},
+		}),
+		// Let handlers override the default HTTP 200 for create RPCs.
+		// A handler sets `x-http-code` in gRPC header metadata (e.g.
+		// CreateWorkspace → 201) and this option promotes it to the REST
+		// status, keeping the gateway-backed creates consistent with the
+		// hand-written REST handlers that already return 201.
+		runtime.WithForwardResponseOption(httpStatusFromMetadata),
+		// BUG-08 — stop leaking gRPC internals to browsers. The default
+		// outgoing matcher re-emits EVERY key of the gRPC response
+		// metadata as a `Grpc-Metadata-*` HTTP header, and that metadata
+		// includes the transport's own `content-type: application/grpc`
+		// — which is exactly the `grpc-metadata-content-type:
+		// application/grpc` header a client-side scan picked up. Nothing
+		// in this platform's clients reads a Grpc-Metadata-* response
+		// header (the one value that mattered, x-http-code, is consumed
+		// by httpStatusFromMetadata above, which reads the metadata off
+		// the context and never depends on this matcher), so drop them
+		// all. Returning false for every key is grpc-gateway's own
+		// supported way to suppress the headers — no post-hoc scrubbing
+		// of the ResponseWriter.
+		runtime.WithOutgoingHeaderMatcher(func(string) (string, bool) { return "", false }),
+		// Same for trailers: without this, grpc-gateway advertises
+		// `Trailer: Grpc-Trailer-...` and emits `Grpc-Trailer-*` after
+		// the body, exposing internal status plumbing to the browser.
+		runtime.WithOutgoingTrailerMatcher(func(string) (string, bool) { return "", false }),
+		// FailedPrecondition is a 400 to grpc-gateway. A document that is held,
+		// a declared record or WORM-locked answers 423 on every route, as the
+		// hand-written REST handlers do; see gatewayErrorHandler.
+		runtime.WithErrorHandler(gatewayErrorHandler),
+	)
+}
+
+// gatewayErrorHandler answers a held document's refusal with 423 Locked and
+// the {type, message} body the REST routes use, and leaves every other error
+// to grpc-gateway.
+func gatewayErrorHandler(ctx context.Context, mux *runtime.ServeMux, m runtime.Marshaler, w http.ResponseWriter, r *http.Request, err error) {
+	held, ok := vdmserr.HTTPErrorFromGRPC(err, auth.GetCorrelationID(r.Context()))
+	if !ok {
+		runtime.DefaultHTTPErrorHandler(ctx, mux, m, w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(held.Code)
+	_ = json.NewEncoder(w).Encode(held)
 }
 
 func main() {
@@ -388,47 +455,7 @@ func main() {
 	// headers (injected by the gateway in prod, by Vite in host dev).
 	// Whitelist them explicitly or every request arrives with empty
 	// tenant context → 401.
-	// UseProtoNames keeps JSON keys in snake_case (workspace_id) to
-	// match the frontend type definitions and the rest of the REST
-	// surface. Without this, grpc-gateway defaults to lowerCamelCase
-	// (workspaceId) and the frontend's doc.workspace_id reads as
-	// undefined — URLs like /workspaces/undefined/documents/... were
-	// the visible symptom.
-	gwMux := runtime.NewServeMux(
-		runtime.WithMarshalerOption(runtime.MIMEWildcard, &runtime.JSONPb{
-			MarshalOptions: protojson.MarshalOptions{
-				UseProtoNames:   true,
-				EmitUnpopulated: true,
-			},
-			UnmarshalOptions: protojson.UnmarshalOptions{
-				DiscardUnknown: true,
-			},
-		}),
-		// Let handlers override the default HTTP 200 for create RPCs.
-		// A handler sets `x-http-code` in gRPC header metadata (e.g.
-		// CreateWorkspace → 201) and this option promotes it to the REST
-		// status, keeping the gateway-backed creates consistent with the
-		// hand-written REST handlers that already return 201.
-		runtime.WithForwardResponseOption(httpStatusFromMetadata),
-		// BUG-08 — stop leaking gRPC internals to browsers. The default
-		// outgoing matcher re-emits EVERY key of the gRPC response
-		// metadata as a `Grpc-Metadata-*` HTTP header, and that metadata
-		// includes the transport's own `content-type: application/grpc`
-		// — which is exactly the `grpc-metadata-content-type:
-		// application/grpc` header a client-side scan picked up. Nothing
-		// in this platform's clients reads a Grpc-Metadata-* response
-		// header (the one value that mattered, x-http-code, is consumed
-		// by httpStatusFromMetadata above, which reads the metadata off
-		// the context and never depends on this matcher), so drop them
-		// all. Returning false for every key is grpc-gateway's own
-		// supported way to suppress the headers — no post-hoc scrubbing
-		// of the ResponseWriter.
-		runtime.WithOutgoingHeaderMatcher(func(string) (string, bool) { return "", false }),
-		// Same for trailers: without this, grpc-gateway advertises
-		// `Trailer: Grpc-Trailer-...` and emits `Grpc-Trailer-*` after
-		// the body, exposing internal status plumbing to the browser.
-		runtime.WithOutgoingTrailerMatcher(func(string) (string, bool) { return "", false }),
-	)
+	gwMux := newGatewayMux()
 
 	// grpcGatewayInject turns the AUTHENTICATED identity on ctx (session /
 	// API key / internal caller, with TenantHTTP having fixed the tenant)
@@ -794,16 +821,19 @@ func main() {
 	// OCR results read API + re-OCR trigger. Owned by document
 	// service because ocr_results lives in the document migration set;
 	// intelligence service writes the rows, document serves them.
-	ocrMux := http.NewServeMux()
-	handler.NewOCRHandler(pool, *log.Z()).Register(ocrMux)
-	rootMux.Handle("GET /api/v1/documents/{id}/versions/{vid}/ocr",
-		middleware.CorrelationHTTP(
-			middleware.SessionAuth(middleware.SessionAuthConfig{Pool: pool})(ocrMux),
-		))
-	rootMux.Handle("POST /api/v1/documents/{id}/versions/{vid}/ocr/rerun",
-		middleware.CorrelationHTTP(
-			middleware.SessionAuth(middleware.SessionAuthConfig{Pool: pool})(ocrMux),
-		))
+	//
+	// The read returns the document's text and is where ADR 0124 sends
+	// event receivers. It takes a session or a documents:read API key (like
+	// GET /documents/{id}), and the handler authorises it as a version
+	// download, checking the version belongs to the document (DEF-15).
+	//
+	// Mount owns all three OCR routes and their chains. The PATCH page
+	// correction (web: OcrTextReview → correctOCRPage) was never mounted
+	// here before and fell through to the gRPC-gateway catch-all. It now
+	// takes a session or a documents:write key, and the handler requires
+	// edit on the document plus no legal hold. The re-OCR trigger also
+	// requires edit on the document now, like POST /documents/{id}/reprocess.
+	handler.NewOCRHandler(pool, svc, *log.Z()).Mount(rootMux, pool)
 
 	// §9.5 / G9 — eDiscovery signed-ZIP export. D-13: unless
 	// SEDOC_ENVIRONMENT is explicitly dev, SEDOC_EDISCOVERY_SIGNING_KEY is
@@ -1464,17 +1494,11 @@ func main() {
 	// param (see wopi_handler.go IssueWOPIToken).
 	wopiAndRoot := http.NewServeMux()
 	wopiAndRoot.Handle("/wopi/", wopiMux)
-	// ADR 0119 — analytics READS use POST for their JSON specs but are
-	// semantically reads: they must stay available during license
-	// grace ("reads stay open so a tenant can export + wind down"),
-	// so they mount outside LicenseWriteGate with the same auth chain.
-	// Saved-report CRUD stays inside the gate (writes lock like any
-	// other write).
-	analyticsReadChain := middleware.RequireGatewaySignature()(
-		middleware.SessionAuthOptional(middleware.SessionAuthConfig{Pool: pool})(
-			middleware.CorrelationHTTP(analyticsMux)))
-	wopiAndRoot.Handle("POST /api/v1/analytics/query", analyticsReadChain)
-	wopiAndRoot.Handle("POST /api/v1/analytics/reports/{id}/run", analyticsReadChain)
+	mountPostReads(wopiAndRoot, func(next http.Handler) http.Handler {
+		return middleware.RequireGatewaySignature()(
+			middleware.SessionAuthOptional(middleware.SessionAuthConfig{Pool: pool})(
+				middleware.CorrelationHTTP(next)))
+	}, analyticsMux, irmMux)
 	// FIX-1 (2026-05-31): wrap rootMux with SessionAuthOptional so every
 	// authenticated request lands at downstream handlers with a
 	// populated auth.UserInfo on ctx (trusted DB-derived role/tenant/
@@ -1488,6 +1512,7 @@ func main() {
 				// License grace write-gate (ADR 0095): mutating requests return
 				// 423 once the license is in grace/expired; reads stay open so a
 				// tenant can export + wind down. No-op when active/unlicensed-dev.
+				// A read that has to POST is exempt: see mountPostReads.
 				middleware.LicenseWriteGate(rootMux),
 			),
 		))
@@ -1572,6 +1597,9 @@ func main() {
 	// crash between create-row and complete-upload). Hourly tick, 24h grace.
 	orphanGC := janitor.New(pool, *log.Z())
 	go orphanGC.Start(ctx)
+
+	// Sealed objects of purged documents whose delete did not finish.
+	go svc.RunIRMSealedSweep(ctx)
 
 	log.Info(ctx).Str("version", version).Msg(serviceName + " started")
 	<-ctx.Done()

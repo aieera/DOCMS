@@ -49,20 +49,25 @@ export interface ReviewAction {
   action: 'accept' | 'reject'
 }
 
-export async function listTagSuggestions(documentId: string) {
+// `suppressErrorToast` (client-side only): a caller that shows nothing for a failed list, or reports
+// it itself, turns the client's generic toast off. The request is unchanged.
+export async function listTagSuggestions(documentId: string, opts?: { suppressErrorToast?: boolean }) {
   const { data } = await api.get<{ suggestions: TagSuggestion[]; config?: AutoTagConfig }>(
     `/documents/${documentId}/tag-suggestions`,
+    opts as Parameters<typeof api.get>[1],
   )
   return data
 }
 
-export async function reviewTagSuggestions(documentId: string, actions: ReviewAction[]) {
+// `suppressErrorToast` (client-side only): a caller that reports a failed review itself, in the
+// user's language, turns the client's generic toast off so one failure raises one toast.
+export async function reviewTagSuggestions(documentId: string, actions: ReviewAction[], opts?: { suppressErrorToast?: boolean }) {
   const { data } = await api.post<{
     accepted_count: number
     rejected_count: number
     accepted_tags: string[]
     rejected_tags: string[]
-  }>(`/documents/${documentId}/tag-suggestions/review`, { actions })
+  }>(`/documents/${documentId}/tag-suggestions/review`, { actions }, opts as Parameters<typeof api.post>[2])
   return data
 }
 

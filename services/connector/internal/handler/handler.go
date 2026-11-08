@@ -247,7 +247,7 @@ func (h *Handler) rotateSecret(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	id := r.PathValue("id")
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "unauthenticated: no tenant on session")
+		writeError(w, http.StatusUnauthorized, "unauthenticated: no tenant on session")
 		return
 	}
 	wh, err := h.svc.RotateSecret(r.Context(), tenantID, id)
@@ -266,7 +266,7 @@ func (h *Handler) testWebhook(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	id := r.PathValue("id")
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "unauthenticated: no tenant on session")
+		writeError(w, http.StatusUnauthorized, "unauthenticated: no tenant on session")
 		return
 	}
 	d, err := h.svc.SendTestEvent(r.Context(), tenantID, id)
@@ -285,7 +285,7 @@ func (h *Handler) redeliverDelivery(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	deliveryID := r.PathValue("deliveryId")
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "unauthenticated: no tenant on session")
+		writeError(w, http.StatusUnauthorized, "unauthenticated: no tenant on session")
 		return
 	}
 	d, err := h.svc.RedeliverDelivery(r.Context(), tenantID, deliveryID)
@@ -304,6 +304,10 @@ func (h *Handler) redeliverDelivery(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) listConnectors(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
+	if tenantID == "" {
+		writeError(w, http.StatusUnauthorized, "tenant required")
+		return
+	}
 	list, err := h.svc.ListConnectors(r.Context(), tenantID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "list failed")
@@ -336,7 +340,7 @@ func (h *Handler) getConnector(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) getAuthURL(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "tenant required")
+		writeError(w, http.StatusUnauthorized, "tenant required")
 		return
 	}
 	// Starting a connect binds the tenant's connector account (M-16).

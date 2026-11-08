@@ -13,8 +13,8 @@ provider adapters (DocuSign, Adobe Sign).
 - Notify signers via the notification service (outbox event
   `dms.notify.signature_requested.v1` — see
   [03c](../../docs/audit/remediation/03c-middleware-outbox.md)).
-- Verify embedded signatures on a document (stub — real impl uses
-  PDF signing lib).
+- Verify the PAdES signatures in a PDF (`internal/pades`, ADR 0072): the
+  caller posts the file's bytes and gets a per-signature report.
 
 ## API surface
 
@@ -25,12 +25,15 @@ REST:
 - `GET /api/v1/signatures/document/{documentId}` — list by doc
 - `POST /api/v1/signatures/requests/{id}/sign/{signerId}`
 - `POST /api/v1/signatures/requests/{id}/cancel`
-- `GET /api/v1/signatures/verify/{documentId}`
+- `POST /api/v1/signatures/verify-bytes` — validate a PDF (raw bytes, 64 MiB max)
 
 Outbox publishes:
 
-- `dms.notify.signature_requested.v1`
-- `dms.signature.completed.v1`
+- `dms.signature.requested.v1`, `dms.signature.signed.v1` (one per signer),
+  `dms.signature.completed.v1`, `dms.signature.applied.v1`: the audit record,
+  filed under the document
+- `dms.notify.signature_requested.v1`, `dms.notify.signature_completed.v1`
+  (to the requester)
 
 ## Dependencies
 

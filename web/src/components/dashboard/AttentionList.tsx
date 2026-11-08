@@ -81,8 +81,21 @@ function AttentionRow({ icon: Icon, title, titleId, detail, action }: {
         <Icon className="h-4 w-4" />
       </span>
       <span className="min-w-0 flex-1">
-        <span id={titleId} className="line-clamp-2 text-sm font-medium text-foreground">{title}</span>
-        {detail && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{detail}</span>}
+        {/* A title given as text is the user's own (a task's): its own direction (QA #14), and the
+            whole of it in a tooltip once it is clamped, as the cut sub-line (QA #17.6). */}
+        <span
+          id={titleId}
+          dir={typeof title === 'string' ? 'auto' : undefined}
+          title={typeof title === 'string' ? title : undefined}
+          className="line-clamp-2 text-sm font-medium text-foreground"
+        >
+          {title}
+        </span>
+        {detail && (
+          <span title={typeof detail === 'string' ? detail : undefined} className="mt-0.5 block truncate text-xs text-muted-foreground">
+            {detail}
+          </span>
+        )}
       </span>
       <span className="shrink-0">{action}</span>
     </li>
@@ -107,8 +120,8 @@ export function AttentionList() {
     queryFn: () => listMyTasks(false),
     staleTime: 30_000,
   })
-  // R24: the same key and call as the topbar bell, NotificationsPanel and
-  // the /notifications page, so a mark-read there (which invalidates this
+  // R24: the same key and call as the topbar bell's menu and the
+  // /notifications page, so a mark-read there (which invalidates this
   // key) clears the row here too. No mutation is made here.
   const inboxQ = useQuery({ queryKey: ['notifications-inbox'], queryFn: () => getNotifications() })
   // The unread NUMBER is the one the bell badge and the Unread KPI show: the
@@ -188,7 +201,8 @@ export function AttentionList() {
     <WidgetCard
       title={t('dashboard.widgets.attention_title')}
       action={
-        <Button variant="ghost" size="sm" asChild>
+        // -me-3: the ghost's 12px inset is pulled back, so its text ends at the card's content edge (QA #17.5).
+        <Button variant="ghost" size="sm" asChild className="-me-3">
           <Link to="/tasks">{t('dashboard.widgets.attention_view_all')}</Link>
         </Button>
       }

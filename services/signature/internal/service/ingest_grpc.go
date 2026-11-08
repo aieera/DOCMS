@@ -25,11 +25,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"net/url"
-	"os"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -38,6 +34,8 @@ import (
 
 	"github.com/aieera/sedoc/pkg/auth"
 	"github.com/aieera/sedoc/pkg/database"
+	"github.com/aieera/sedoc/pkg/middleware"
+	"github.com/aieera/sedoc/pkg/storage"
 	sedocv1 "github.com/aieera/sedoc/proto/gen/go/sedoc/v1"
 )
 
@@ -59,30 +57,12 @@ func NewGRPCIngestClient(storage sedocv1.StorageServiceClient, document sedocv1.
 	}
 }
 
-// newPresignedPUTClient returns an HTTP client whose dialer swaps the public
-// MinIO host storage signs into the presigned URL (SEDOC_S3_PUBLIC_BASE, e.g.
-// localhost:9000) for the in-cluster endpoint (SEDOC_S3_ENDPOINT, e.g.
-// minio:9000). The Host header — and thus the SigV4 signature — is untouched.
-// Without this, in-cluster callers can't reach the browser-facing presigned URL.
-// (Mirrors services/connector/internal/ingest.)
+// newPresignedPUTClient returns the client that reaches the public MinIO host
+// storage signs presigned URLs for (SEDOC_S3_PUBLIC_BASE) at the in-cluster
+// endpoint (SEDOC_S3_ENDPOINT), keeping the signed Host header. Without this,
+// in-cluster callers can't reach the browser-facing presigned URL.
 func newPresignedPUTClient() *http.Client {
-	publicHost := os.Getenv("SEDOC_S3_PUBLIC_BASE")
-	internalHost := os.Getenv("SEDOC_S3_ENDPOINT")
-	if u, err := url.Parse(internalHost); err == nil && u.Host != "" {
-		internalHost = u.Host
-	}
-	base := &net.Dialer{Timeout: 10 * time.Second}
-	return &http.Client{
-		Timeout: 60 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				if publicHost != "" && internalHost != "" && addr == publicHost {
-					addr = internalHost
-				}
-				return base.DialContext(ctx, network, addr)
-			},
-		},
-	}
+	return storage.NewPresignedPUTClientFromEnv()
 }
 
 // PutSignedBlob: InitiateUpload → HTTP PUT → CompleteUpload → blob lookup.
@@ -99,7 +79,10 @@ func (c *GRPCIngestClient) PutSignedBlob(ctx context.Context, in PutSignedBlobIn
 	}
 	sha := hashBytes(in.Bytes)
 	size := int64(len(in.Bytes))
-	mdCtx := withTenantMetadata(ctx, in.TenantID, in.UserID)
+	// A signed copy: the tenant's file size limit does not apply to it (a seal
+	// adds bytes to a file the tenant already holds). Both storage calls read it.
+	mdCtx := metadata.AppendToOutgoingContext(withTenantMetadata(ctx, in.TenantID, in.UserID),
+		middleware.UploadOriginMetadataKey, middleware.UploadOriginSignature)
 	if in.DocumentID != "" {
 		// Scope the upload-permission check (storage scopeFromMetadata).
 		mdCtx = metadata.AppendToOutgoingContext(mdCtx, "x-document-id", in.DocumentID)
@@ -188,7 +171,11 @@ func (c *GRPCIngestClient) CreateVersionFromBlob(ctx context.Context, in CreateV
 	if c.document == nil {
 		return "", errors.New("ingest: document gRPC client not configured")
 	}
-	mdCtx := withTenantMetadata(ctx, in.TenantID, in.UserID)
+	// A signed copy of the content, and of which version: the document service
+	// keeps an approval only when that version is still the head.
+	mdCtx := metadata.AppendToOutgoingContext(withTenantMetadata(ctx, in.TenantID, in.UserID),
+		middleware.VersionOriginMetadataKey, middleware.VersionOriginSignature,
+		middleware.VersionSignedFromMetadataKey, in.SignedFromVersionID)
 	v, err := c.document.CreateVersion(mdCtx, &sedocv1.CreateVersionRequest{
 		DocumentId:    in.DocumentID,
 		ContentBlobId: in.ContentBlobID,

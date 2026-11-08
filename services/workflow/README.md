@@ -29,7 +29,15 @@ Temporal task queue: `vaultdms-workflow`.
 Outbox publishes:
 
 - `dms.notify.workflow_assigned.v1`
-- `dms.workflow.completed.v1`
+- `dms.workflow.completed.v1` (`outcome`: approved or rejected)
+- `dms.workflow.lifecycle_held.v1` (a decision a legal hold stopped)
+- `dms.workflow.lifecycle_failed.v1` (a decision that never reached the
+  document after a day of retries; the run ends `failed`)
+
+A run writes its own end to `workflow_instances` (`FinishInstance`). A run that
+ended without that is closed by `RunReconciler`, which checks open rows against
+Temporal at start and every hour. It closes a row only when Temporal says the
+run is closed, so it cannot reach a run past the namespace's retention.
 
 ## Dependencies
 

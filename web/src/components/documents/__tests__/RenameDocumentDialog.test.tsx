@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18n from 'i18next'
 
 import { RenameDocumentDialog } from '../RenameDocumentDialog'
+import arCommon from '../../../../public/locales/ar/common.json'
 
 const mutate = vi.fn()
 vi.mock('@/hooks/useDocuments', () => ({
@@ -98,5 +100,54 @@ describe('RenameDocumentDialog length limit (SD-10)', () => {
     await userEvent.click(input)
     await userEvent.paste('y'.repeat(240))
     expect(screen.getByText(/240\s*\/\s*255/)).toBeInTheDocument()
+  })
+})
+
+// SP3 final wave (C1): F2 on a file opens this dialog, so in Arabic it must speak Arabic: the title,
+// the field's label, both validation messages and the buttons. The ids and the behaviour are the
+// English dialog's.
+describe('RenameDocumentDialog in Arabic', () => {
+  async function inArabic(run: () => Promise<void>) {
+    i18n.addResourceBundle('ar', 'common', arCommon, true, true)
+    await act(async () => { await i18n.changeLanguage('ar') })
+    try {
+      await run()
+    } finally {
+      await act(async () => { await i18n.changeLanguage('en') })
+    }
+  }
+
+  it('titles the dialog, labels the field and names the buttons in Arabic', async () => {
+    await inArabic(async () => {
+      open()
+      expect(screen.getByRole('dialog', { name: 'إعادة تسمية المستند' })).toBeInTheDocument()
+      expect(screen.getByLabelText('العنوان')).toBe(screen.getByTestId('rename-document-input'))
+      expect(screen.getByRole('button', { name: 'إلغاء' })).toBeInTheDocument()
+      expect(screen.getByTestId('rename-document-submit')).toHaveTextContent('حفظ')
+      expect(screen.queryByText('Rename document')).not.toBeInTheDocument()
+      expect(screen.queryByText('Cancel')).not.toBeInTheDocument()
+      expect(screen.queryByText('Save')).not.toBeInTheDocument()
+    })
+  })
+
+  it('explains an emptied title in Arabic, wired to the field', async () => {
+    await inArabic(async () => {
+      open()
+      const input = screen.getByTestId('rename-document-input')
+      await userEvent.clear(input)
+      const message = screen.getByText('أدخل عنوانًا.')
+      expect(input.getAttribute('aria-describedby')).toContain(message.id)
+      expect(screen.getByTestId('rename-document-submit')).toBeDisabled()
+    })
+  })
+
+  it('explains an unchanged title in Arabic', async () => {
+    await inArabic(async () => {
+      open()
+      const input = screen.getByTestId('rename-document-input')
+      await userEvent.type(input, ' ')
+      expect(screen.getByText('أدخل عنوانًا مختلفًا لإعادة تسمية هذا المستند.')).toBeInTheDocument()
+      expect(screen.getByTestId('rename-document-submit')).toBeDisabled()
+    })
   })
 })

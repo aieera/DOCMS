@@ -17,13 +17,15 @@
 import { Client, fetchExchange, cacheExchange } from 'urql'
 import { persistedExchange } from '@urql/exchange-persisted'
 
+import { csrfHeaders } from './csrf'
 import type { PersistedOperation } from './graphql-operations'
 
 // authHeaders: DEC-3 — identity rides the dms_session cookie
 // (credentials: 'include'); the graphql-gateway runs SessionAuth and
-// ignores client identity headers, so none are sent.
+// ignores client identity headers, so none are sent. Every operation is a
+// POST, so a session needs the CSRF header here too.
 function authHeaders(): Record<string, string> {
-  return { 'Content-Type': 'application/json' }
+  return { 'Content-Type': 'application/json', ...csrfHeaders() }
 }
 
 // generateHash is the function urql calls to derive the SHA-256 of a

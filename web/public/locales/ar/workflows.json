@@ -28,18 +28,12 @@
     "edit_title": "تعديل القالب",
     "fields": {
       "name": "اسم الخطوة",
-      "assignee_type": "نوع المُكلَّف",
-      "assignee_user": "مستخدم",
-      "assignee_group": "مجموعة",
-      "assignee_dynamic": "ديناميكي",
-      "assignee_value": "المُكلَّف",
-      "assignee_value_help": "معرّف المستخدم، اسم المجموعة، أو تعبير",
+      "assignee_value": "المعتمِد",
       "sla_hours": "مدة الإنجاز (ساعات)",
       "on_expire": "عند انتهاء المدة",
       "escalation": "إستراتيجية التصعيد",
       "escalate_to": "صعّد إلى",
-      "approvers": "الفروع",
-      "approvers_help": "معرّفات خطوات تعمل بالتوازي، مفصولة بفواصل",
+      "approvers": "المعتمِدون",
       "join_mode": "سياسة الانضمام",
       "require_all": "يجب أن يوافق الجميع",
       "require_any": "يكفي موافقة أحدهم",
@@ -47,6 +41,15 @@
       "on_true": "إذا تحقق → خطوة",
       "on_false": "إذا لم يتحقق → خطوة",
       "allow_delegate": "السماح بالتفويض"
+    },
+    "issues": {
+      "duplicate_id": "معرّف خطوة مكرر: {{id}}",
+      "no_approver": "اختر من يعتمد هذه الخطوة",
+      "unsupported_type": "لا يمكن تشغيل هذا النوع من الخطوات بعد. أزله لحفظ القالب.",
+      "branches_unsupported": "لا يمكن حفظ الفروع الشرطية بعد. أفرغ الفروع لحفظ القالب.",
+      "no_condition": "تحتاج الخطوة الشرطية إلى تعبير Rego",
+      "sla_range": "يجب أن تكون المدة بين 1 و720 ساعة",
+      "missing_branch": "يشير الفرع إلى معرّف خطوة غير موجود: {{id}}"
     },
     "name_label": "اسم القالب",
     "name_placeholder": "مثال: اعتماد العقود",
@@ -89,11 +92,12 @@
     "running": "قيد التنفيذ",
     "completed": "مكتمل",
     "failed": "فاشل",
-    "cancelled": "ملغى"
+    "cancelled": "ملغى",
+    "rejected": "مرفوض"
   },
   "tab": {
     "title": "سير العمل",
-    "empty_title": "لا يوجد سير عمل نشط",
+    "empty_title": "لا يوجد سير عمل بعد",
     "empty_description": "ابدأ سير عمل لتوجيه هذا المستند للمراجعة أو التوقيع.",
     "start_button": "ابدأ سير عمل",
     "picker_title": "اختر قالباً",
@@ -101,15 +105,25 @@
     "picker_search": "ابحث عن القوالب…",
     "picker_empty": "لا توجد قوالب متاحة — أنشئ واحداً في /workflows أولاً.",
     "picker_start": "ابدأ سير العمل",
+    "recall_button": "سحب",
+    "recall_confirm": {
+      "title": "سحب سير العمل هذا؟",
+      "description": "لم يعتمده أو يرفضه أحد بعد. سيعود المستند إلى مسودة.",
+      "confirm": "سحب"
+    },
+    "recall_too_late": "اتخذ أحدهم إجراءً على سير العمل هذا، لذا لا يمكن سحبه.",
     "cancel_button": "إلغاء سير العمل",
     "cancel_confirm": {
       "title": "إلغاء سير العمل هذا؟",
-      "description": "ستُلغى جميع الخطوات المعلّقة. يبقى المستند في حالته الحالية.",
+      "description": "ستُلغى جميع الخطوات المعلّقة، ويعود المستند قيد المراجعة إلى مسودة.",
       "confirm": "إلغاء سير العمل"
     },
     "banner": {
       "running": "بانتظار إجراء على {{step_name}}",
       "completed": "اكتمل سير العمل",
+      "approved": "تم الاعتماد",
+      "rejected": "مرفوض",
+      "recalled": "سحبه من بدأه",
       "cancelled": "تم إلغاء سير العمل",
       "failed": "فشل سير العمل",
       "pending": "سير العمل في قائمة الانتظار"
@@ -125,6 +139,7 @@
     "toasts": {
       "started": "بدأ سير العمل",
       "cancelled": "تم إلغاء سير العمل",
+      "recalled": "تم السحب",
       "approved": "تم اعتماد الخطوة",
       "rejected": "تم رفض الخطوة",
       "signed": "تم التوقيع",

@@ -1,6 +1,9 @@
+import { SILENT } from './callOptions'
 import { api } from './client'
 
 // -------- MFA -------------------------------------------------------------
+
+// suppressErrorToast (client-side only): each dialog reports a failure once, inline (PF-2, PF-18).
 
 export interface MFASetupResult {
   secret: string
@@ -10,51 +13,32 @@ export interface MFASetupResult {
 }
 
 export async function setupMFA() {
-  const { data } = await api.post<MFASetupResult>('/auth/mfa/setup')
+  const { data } = await api.post<MFASetupResult>('/auth/mfa/setup', undefined, SILENT)
   return data
 }
 
 export async function confirmMFA(totpCode: string) {
-  const { data } = await api.post<{ mfa_enabled: boolean }>('/auth/mfa/confirm', {
-    totp_code: totpCode,
-  })
+  const { data } = await api.post<{ mfa_enabled: boolean }>('/auth/mfa/confirm', { totp_code: totpCode }, SILENT)
   return data
 }
 
 export async function disableMFA(input: { totp_code?: string; recovery_code?: string }) {
-  const { data } = await api.post<{ mfa_enabled: boolean }>('/auth/mfa/disable', input)
+  const { data } = await api.post<{ mfa_enabled: boolean }>('/auth/mfa/disable', input, SILENT)
   return data
 }
 
 // DEF-01 — rotate the recovery codes. The current authenticator code proves
 // possession; only the codes change, the TOTP secret stays (never use
 // setupMFA for this: re-running setup replaced the secret and locked the
-// user out of their authenticator). The recovery page shows errors inline,
-// so the interceptor's generic toast is suppressed.
+// user out of their authenticator). The dialog shows errors inline, so the
+// interceptor's generic toast is suppressed.
 export async function regenerateRecoveryCodes(totpCode: string): Promise<string[]> {
   const { data } = await api.post<{ recovery_codes: string[] }>(
     '/auth/mfa/recovery-codes',
     { totp_code: totpCode },
-    { suppressErrorToast: true } as Parameters<typeof api.post>[2],
+    SILENT,
   )
   return data.recovery_codes ?? []
-}
-
-// -------- Sessions --------------------------------------------------------
-
-// listSessions + its row type (SessionRow) live in api/auth.ts — the
-// canonical version routes through unwrapList<SessionRow> so a
-// malformed response surfaces as react-query isError instead of the
-// silent `data.sessions ?? []` fail this module used to do.
-// useSecurity imports listSessions from there.
-
-export async function revokeSession(id: string) {
-  await api.delete(`/auth/sessions/${id}`)
-}
-
-export async function revokeAllOtherSessions() {
-  const { data } = await api.post<{ revoked: number }>('/auth/sessions/revoke-all')
-  return data
 }
 
 // -------- API keys --------------------------------------------------------

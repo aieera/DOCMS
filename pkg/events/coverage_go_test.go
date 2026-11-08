@@ -18,6 +18,21 @@ var goSkipDirs = map[string]bool{
 	".git": true, "node_modules": true, "vendor": true, "testdata": true,
 }
 
+// auditOnlyActions look like subjects but are never published. The audit
+// service records dms.workflow.step_transition.v1 under the decision it
+// carries (stepDecisionActions in services/audit/internal/service), so these
+// exist only as audit_events.action values. Listing them in PublishedSubjects
+// would have AssertLiveCoverage defend subjects nothing sends.
+var auditOnlyActions = map[string]bool{
+	"dms.workflow.step_approved.v1":  true,
+	"dms.workflow.step_rejected.v1":  true,
+	"dms.workflow.step_delegated.v1": true,
+	"dms.workflow.step_escalated.v1": true,
+	"dms.workflow.step_recalled.v1":  true,
+	"dms.workflow.step_expired.v1":   true,
+	"dms.workflow.step_cancelled.v1": true,
+}
+
 // harvestGoSubjects walks every non-test .go file under services/ and
 // returns the sorted, de-duplicated subject literals. Outbox event types
 // ARE NATS subjects (the OutboxPublisher publishes event_type verbatim),
@@ -47,6 +62,9 @@ func harvestGoSubjects(t *testing.T) map[string][]string {
 		}
 		rel, _ := filepath.Rel(root, path)
 		for _, m := range goSubjectRe.FindAllStringSubmatch(string(data), -1) {
+			if auditOnlyActions[m[1]] {
+				continue
+			}
 			found[m[1]] = append(found[m[1]], rel)
 		}
 		return nil

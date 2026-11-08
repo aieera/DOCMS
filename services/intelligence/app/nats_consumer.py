@@ -32,6 +32,7 @@ from app.dedupe import (
     record_dedupe_hit,
 )
 from app.metrics import ocr_queue_depth
+from app.ocr_text import inline_text
 from app.tasks.auto_tag import auto_tag
 from app.tasks.compliance_scan import compliance_scan
 from app.tasks.lang_detect import lang_detect
@@ -402,12 +403,23 @@ class IntelligenceConsumer:
         tid = data.get("tenant_id", "")
         did = data.get("document_id", "")
         vid = data.get("version_id", "")
-        text = data.get("content") or data.get("text") or data.get("full_text") or ""
+        # Claim check (app.ocr_text, ADR 0124): the event is a reference
+        # (`text_in_store: true`), not the text. The tasks get text="" and
+        # read ocr_results for (tenant, version) themselves, in a
+        # tenant-scoped transaction, so the text never rides the Celery
+        # broker either. Inline text appears only under the operator opt-in;
+        # events published before the claim check carry content/text/full_text.
+        text = inline_text(data)
         event_id = (envelope or {}).get("id", "") or data.get("event_id", "")
         correlation_id = self._header(msg, "correlation-id")
         if not (tid and did and vid):
             await msg.term()
             return
+        if not text and data.get("text_in_store"):
+            log.info(
+                "ocr_completed: text not inline (%s chars); tasks read ocr_results "
+                "for version %s", data.get("text_length", "?"), vid,
+            )
         try:
             # classify + ner are Wave 5.4-hardened and accept event_id.
             hardened_kwargs = {
@@ -817,10 +829,15 @@ class IntelligenceConsumer:
         try:
             from app.db.pool import get_pool
             pool = await get_pool()
-            async with pool.acquire() as conn:
+            # Ack/term only after the transaction has committed (the
+            # no-storage branch writes the 'failed' marker).
+            outcome = ""
+            async with pool.acquire() as conn, conn.transaction():
                 # Set RLS GUC so the tenant-scoped SELECT below fires
                 # correctly (document_redactions is RLS-wrapped per
-                # migration 000008).
+                # migration 000008). set_config(..., true) is
+                # transaction-local, hence the explicit transaction:
+                # outside one it expired before the SELECT.
                 await conn.execute(
                     "SELECT set_config('app.current_tenant', $1, true)",
                     tenant_id,
@@ -842,15 +859,11 @@ class IntelligenceConsumer:
                 )
                 if row is None:
                     log.warning("redaction row not found; term'd redaction_id=%s", redaction_id)
-                    await msg.term()
-                    return
-                if row["status"] == "applied":
+                    outcome = "term"
+                elif row["status"] == "applied":
                     # Idempotent replay — already done.
-                    await msg.ack()
-                    return
-                bucket = row["storage_bucket"] or ""
-                key = row["storage_key"] or ""
-                if not (bucket and key):
+                    outcome = "ack"
+                elif not (row["storage_bucket"] and row["storage_key"]):
                     # Can't redact bytes we can't locate. Mark failed
                     # (never applied) so the operator sees it didn't work.
                     log.error("redaction: no storage location for redaction_id=%s", redaction_id)
@@ -862,17 +875,24 @@ class IntelligenceConsumer:
                             WHERE tenant_id = $1::uuid AND id = $2::uuid""",
                         tenant_id, redaction_id,
                     )
-                    await msg.ack()
-                    return
-                regions = row["regions"] or []
-                if isinstance(regions, (str, bytes, bytearray)):
-                    try:
-                        regions = json.loads(regions)
-                    except (TypeError, ValueError):
-                        regions = []
-                entity_types = list(row["entity_types"] or [])
-                version_id = str(row["version_id"]) if row["version_id"] else ""
-                applied_by = str(row["applied_by"]) if row["applied_by"] else ""
+                    outcome = "ack"
+            if outcome == "term":
+                await msg.term()
+                return
+            if outcome == "ack":
+                await msg.ack()
+                return
+            bucket = row["storage_bucket"]
+            key = row["storage_key"]
+            regions = row["regions"] or []
+            if isinstance(regions, (str, bytes, bytearray)):
+                try:
+                    regions = json.loads(regions)
+                except (TypeError, ValueError):
+                    regions = []
+            entity_types = list(row["entity_types"] or [])
+            version_id = str(row["version_id"]) if row["version_id"] else ""
+            applied_by = str(row["applied_by"]) if row["applied_by"] else ""
 
             # Dispatch the REAL burn+verify worker. It owns the status
             # transition — 'applied' only after a verified redacted

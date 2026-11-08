@@ -2,13 +2,13 @@
 //
 // Coverage:
 //   1. Badge renders the correct tone for valid / indeterminate /
-//      tampered / unsigned reports.
+//      tampered / unsigned / not-a-PDF reports.
 //   2. Re-validate fetches the document bytes, POSTs them to
 //      /signatures/verify-bytes and updates the badge in place.
 //   3. LTV-age pill shows the human label.
 //
 // Drives the real SignatureValidityBadge where the app renders it: the
-// document page's Collaboration → Signatures panel, which shows the badge
+// document viewer's Signatures tab, which shows the badge
 // once the document has at least one signature request. (This spec used
 // to inject a hand-built badge <div> into document.body after fetching
 // the mocks itself — it never exercised the component, and the stub sat
@@ -16,11 +16,16 @@
 
 import { test, expect } from '@playwright/test'
 
+import { mockViewerHotPath } from './support/viewerMocks'
+
 const TENANT = 't-1'
 const WORKSPACE = 'w-1'
 const DOC = '00000000-0000-0000-0000-000000000abc'
 
 const baseAuth = async (page: import('@playwright/test').Page) => {
+  // The viewer's hot path, first: the catch-all abort (later routes win), the watermark status and
+  // the signed URL of the file (404: no journey here needs a drawn page).
+  await mockViewerHotPath(page)
   await page.route('**/api/v1/auth/me', (r) =>
     r.fulfill({
       status: 200, contentType: 'application/json',
@@ -101,16 +106,44 @@ test.describe('Journey 54 — PAdES validity badge', () => {
     await expect(page.getByTestId('signature-validity-badge')).toContainText('Tampered')
   })
 
-  test('renders Unsigned with no report', async ({ page }) => {
+  test('renders Unsigned for a PDF with no signature', async ({ page }) => {
+    await page.route('**/api/v1/signatures/verify-bytes', (r) =>
+      r.fulfill({
+        status: 200, contentType: 'application/json',
+        body: JSON.stringify({
+          signature_count: 0, signatures: [], tamper_evident: true, ltv_enabled: false,
+          errors: ['no_signatures'], parsed_at: new Date().toISOString(),
+        }),
+      }))
+    await page.route(`**/api/v1/documents/${DOC}/content`, (r) =>
+      r.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from('%PDF') }))
+
     await mountBadge(page)
     await expect(page.getByTestId('signature-validity-badge')).toHaveAttribute('data-tone', 'unsigned')
     await expect(page.getByTestId('signature-validity-badge')).toContainText('Unsigned')
   })
+
+  test('never reads a non-PDF as tampered', async ({ page }) => {
+    await page.route('**/api/v1/signatures/verify-bytes', (r) =>
+      r.fulfill({
+        status: 200, contentType: 'application/json',
+        body: JSON.stringify({
+          signature_count: 0, signatures: [], tamper_evident: true, ltv_enabled: false,
+          errors: ['not_a_pdf'], parsed_at: new Date().toISOString(),
+        }),
+      }))
+    await page.route(`**/api/v1/documents/${DOC}/content`, (r) =>
+      r.fulfill({ status: 200, contentType: 'image/jpeg', body: Buffer.from('not a pdf') }))
+
+    await mountBadge(page)
+    await expect(page.getByTestId('signature-validity-badge')).toHaveAttribute('data-tone', 'not_pdf')
+    await expect(page.getByTestId('signature-validity-badge')).not.toContainText('Tampered')
+  })
 })
 
-// mountBadge opens the document's Signatures panel with one signature
-// request on file, so the panel renders the badge (tier1 = null →
-// "Unsigned" until Re-validate runs).
+// mountBadge opens the document's Signatures panel with one completed
+// signature request on file, so the panel renders the badge and it
+// validates the document by itself.
 async function mountBadge(page: import('@playwright/test').Page) {
   await page.route(`**/api/v1/documents/${DOC}`, (r) =>
     r.fulfill({
@@ -130,7 +163,6 @@ async function mountBadge(page: import('@playwright/test').Page) {
       }]),
     }))
   await page.goto(`/workspaces/${WORKSPACE}/documents/${DOC}`)
-  await page.getByTestId('tabgroup-collaboration').click()
-  await page.getByTestId('tab-signatures').click()
+  await page.getByRole('tab', { name: 'Signatures' }).click()
   await expect(page.getByTestId('signature-validity-badge')).toBeVisible()
 }

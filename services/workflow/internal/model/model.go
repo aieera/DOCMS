@@ -74,12 +74,16 @@ type Escalation struct {
 
 // WorkflowInstance is a running workflow execution.
 type WorkflowInstance struct {
-	ID            string     `json:"id"`
-	TenantID      string     `json:"tenant_id"`
-	DefinitionID  string     `json:"definition_id"`
-	DocumentID    string     `json:"document_id"`
-	InitiatedBy   string     `json:"initiated_by"`
-	Status        string     `json:"status"` // running | completed | rejected | cancelled
+	ID           string `json:"id"`
+	TenantID     string `json:"tenant_id"`
+	DefinitionID string `json:"definition_id"`
+	DocumentID   string `json:"document_id"`
+	InitiatedBy  string `json:"initiated_by"`
+	Status       string `json:"status"` // pending | running | completed | failed | cancelled
+	// Outcome says how a run that ended ended: approved or rejected (status
+	// completed), recalled or cancelled (status cancelled), failed. Empty
+	// while it runs, and on a run cancelled before this was recorded.
+	Outcome       string     `json:"outcome,omitempty"`
 	CurrentStep   int        `json:"current_step"`
 	TemporalRunID string     `json:"temporal_run_id,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`

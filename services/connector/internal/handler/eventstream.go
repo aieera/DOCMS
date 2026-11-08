@@ -60,7 +60,7 @@ func (h *EventStreamHandler) issueToken(w http.ResponseWriter, r *http.Request) 
 	tenantID := auth.TenantIDString(r)
 	actorID := auth.UserIDString(r)
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "unauthenticated: no tenant on session")
+		writeError(w, http.StatusUnauthorized, "unauthenticated: no tenant on session")
 		return
 	}
 	var body issueTokenBody
@@ -109,7 +109,7 @@ const tailWindow = 60 * time.Second
 func (h *EventStreamHandler) tail(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "unauthenticated: no tenant on session")
+		writeError(w, http.StatusUnauthorized, "unauthenticated: no tenant on session")
 		return
 	}
 	flusher, ok := w.(http.Flusher)

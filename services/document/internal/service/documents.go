@@ -62,6 +62,13 @@ func (s *DocumentService) CreateDocument(ctx context.Context, in *CreateDocument
 	if !model.IsValidDocType(in.DocType) {
 		return nil, errInvalidInput("doc_type", "must be one of file|note|wiki")
 	}
+	// The first updater of a new document is its creator. A caller with no
+	// separate updater (CreateNote) leaves it unset, and
+	// documents_updated_by_fkey rejects the zero UUID.
+	updatedBy := in.UpdatedBy
+	if updatedBy == uuid.Nil {
+		updatedBy = userID
+	}
 
 	doc := &model.Document{
 		TenantID:       tenantID,
@@ -77,7 +84,7 @@ func (s *DocumentService) CreateDocument(ctx context.Context, in *CreateDocument
 		DocType:        in.DocType,
 		CreatedBy:      userID,
 		CreatedAt:      time.Now().UTC(),
-		UpdatedBy:      in.UpdatedBy,
+		UpdatedBy:      updatedBy,
 		UpdatedAt:      time.Now().UTC(),
 	}
 	if doc.CustomMetadata == nil {
@@ -763,12 +770,16 @@ func (s *DocumentService) assertNotHeld(ctx context.Context, tx pgx.Tx, tenantID
 	return nil
 }
 
-// purgeGuard enforces the invariants that block a hard delete:
-// active legal hold and an unelapsed retention window. Shared by the
-// per-document purge, the folder-cohort purge, and Empty Trash so all
-// destructive paths fail closed identically.
+// purgeGuard enforces the invariants that block a hard delete: active
+// legal hold, an unexpired WORM lock and an unelapsed retention window.
+// Shared by the per-document purge, the folder-cohort purge, and Empty
+// Trash so all destructive paths fail closed identically.
 func (s *DocumentService) purgeGuard(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) error {
 	if err := s.assertNotHeld(ctx, tx, tenantID, id, "hard_delete"); err != nil {
+		return err
+	}
+	// The lock endpoint accepts a trashed document, so the trash can hold one.
+	if err := blockedByWORMTx(ctx, tx, tenantID, id); err != nil {
 		return err
 	}
 	// Retention guard (handoff Track 1): never hard-delete a document still
@@ -801,7 +812,10 @@ func (s *DocumentService) PurgeDocument(ctx context.Context, id uuid.UUID) error
 	if err != nil {
 		return err
 	}
-	var released []repository.BlobObject
+	var (
+		released []repository.BlobObject
+		sealed   []uuid.UUID
+	)
 	if err := s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		deletedAt, lErr := repository.LockDocument(ctx, tx, tenantID, id)
 		if lErr != nil {
@@ -813,11 +827,11 @@ func (s *DocumentService) PurgeDocument(ctx context.Context, id uuid.UUID) error
 		if gErr := s.purgeGuard(ctx, tx, tenantID, id); gErr != nil {
 			return gErr
 		}
-		objs, pErr := s.purgeDocumentRowsTx(ctx, tx, tenantID, id)
+		objs, containers, pErr := s.purgeDocumentRowsTx(ctx, tx, tenantID, id, userID)
 		if pErr != nil {
 			return pErr
 		}
-		released = objs
+		released, sealed = objs, containers
 		evt, evtErr := model.NewOutboxEvent(tenantID, "dms.document.purged.v1", "document", id,
 			map[string]any{
 				"document_id": id.String(),
@@ -834,22 +848,28 @@ func (s *DocumentService) PurgeDocument(ctx context.Context, id uuid.UUID) error
 		return err
 	}
 	s.deleteReleasedObjects(ctx, tenantID, released)
+	s.deleteSealedObjects(ctx, tenantID, sealed)
 	return nil
 }
 
 // purgeDocumentRowsTx drops one locked, guard-checked document: version
-// rows, its blob references (ReleaseDocumentBlobs) and the document row.
-// Returns the blobs that are now unreferenced (left at reference_count 0);
-// the caller deletes them after commit.
-func (s *DocumentService) purgeDocumentRowsTx(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) ([]repository.BlobObject, error) {
+// rows, its blob references (ReleaseDocumentBlobs) and the document row, and
+// revokes its protected exports (purgeContainersTx). Returns the blobs that are
+// now unreferenced (left at reference_count 0) and the containers whose sealed
+// objects must go; the caller deletes both after commit.
+func (s *DocumentService) purgeDocumentRowsTx(ctx context.Context, tx pgx.Tx, tenantID, id, userID uuid.UUID) ([]repository.BlobObject, []uuid.UUID, error) {
+	sealed, err := s.purgeContainersTx(ctx, tx, tenantID, id, userID)
+	if err != nil {
+		return nil, nil, err
+	}
 	objs, err := repository.ReleaseDocumentBlobs(ctx, tx, tenantID, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := s.repos.Documents.HardDelete(ctx, tx, tenantID, id); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return objs, nil
+	return objs, sealed, nil
 }
 
 // purgeObjectDeleteBudget bounds how long the post-commit object cleanup
@@ -1100,14 +1120,21 @@ func (s *DocumentService) MoveDocument(ctx context.Context, in *MoveDocumentInpu
 		if err := s.repos.Documents.Update(ctx, tx, cur); err != nil {
 			return err
 		}
+		readableBy, readableUsers, readableGroups, err := s.computeFolderReaders(ctx, tx, tenantID, in.TargetFolderID, targetWS)
+		if err != nil {
+			return err
+		}
 		evt, err := model.NewOutboxEvent(tenantID, "dms.document.moved.v1", "document", cur.ID,
 			model.DocumentMovedPayload{
-				DocumentID:    cur.ID.String(),
-				FromFolderID:  fromFolder.String(),
-				ToFolderID:    in.TargetFolderID.String(),
-				FromWorkspace: fromWorkspace.String(),
-				ToWorkspace:   targetWS.String(),
-				MovedBy:       userID.String(),
+				DocumentID:       cur.ID.String(),
+				FromFolderID:     fromFolder.String(),
+				ToFolderID:       in.TargetFolderID.String(),
+				FromWorkspace:    fromWorkspace.String(),
+				ToWorkspace:      targetWS.String(),
+				MovedBy:          userID.String(),
+				ReadableBy:       readableBy,
+				ReadableByUsers:  readableUsers,
+				ReadableByGroups: readableGroups,
 			})
 		if err != nil {
 			return err
@@ -1272,6 +1299,12 @@ func (s *DocumentService) CopyDocument(ctx context.Context, in *CopyDocumentInpu
 		}
 		if err := s.repos.Outbox.Insert(ctx, tx, evt); err != nil {
 			return err
+		}
+		// copied.v1 names the copy by id, and search needs all of it: emit the
+		// full projection for this new document, as RestoreDocument does, or it
+		// is never indexed. Inside this tx, where the row already exists.
+		if _, _, err := s.reindexBatch(ctx, tx, tenantID, &dst.ID, uuid.UUID{}); err != nil {
+			return fmt.Errorf("queue copy reindex: %w", err)
 		}
 		out = dst
 		return nil
@@ -1514,10 +1547,63 @@ func (s *DocumentService) CreateVersion(ctx context.Context, in *CreateVersionIn
 		if err != nil {
 			return err
 		}
+		if in.SignedFromVersionID != nil {
+			if err := repository.MarkSignedCopy(ctx, tx, tenantID, v.ID, *in.SignedFromVersionID); err != nil {
+				return err
+			}
+		}
+		// doc is still the row from before the append, so this is the head the
+		// seal was made against. A seal of anything older takes the normal path.
+		if in.SignedFromVersionID == nil || doc.CurrentVersionID == nil || *doc.CurrentVersionID != *in.SignedFromVersionID {
+			if err := s.reopenApprovedTx(ctx, tx, tenantID, userID, doc, v); err != nil {
+				return err
+			}
+		}
 		out = v
 		return nil
 	})
 	return out, err
+}
+
+// reopenApprovedTx takes an approved document back to draft when a new head
+// version carries different content: "Approved" must not appear to cover
+// content nobody approved. It runs in the version's own transaction, after
+// the hold, record and WORM gates have let the version through, so a refused
+// upload leaves the approval alone. The caller must not yet have replaced
+// doc.SHA256Hash: bytes equal to the head changed nothing and keep the
+// approval (a re-upload of the approved file). doc is updated to match.
+//
+// Every way a version arrives comes through here: upload, office save-back,
+// intake, restore, the ERP push and bulk import. The one exception is a
+// signed copy of the head (CreateVersionInput.SignedFromVersionID): sealing an
+// approved contract must not un-approve it. A seal of an older version is not
+// that: it brings back content the approval never covered, so it comes here.
+func (s *DocumentService) reopenApprovedTx(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, doc *model.Document, v *model.Version) error {
+	if doc.LifecycleState != model.StateActive || strings.EqualFold(doc.SHA256Hash, v.SHA256Hash) {
+		return nil
+	}
+	from := doc.LifecycleState
+	target, err := model.ValidateTransition(from, model.ActionRevise)
+	if err != nil {
+		return err
+	}
+	if err := repository.TransitionLifecycleState(ctx, tx, tenantID, doc.ID, from, target); err != nil {
+		return err
+	}
+	doc.LifecycleState = target
+	evt, err := model.NewOutboxEvent(tenantID, "dms.document.state_changed.v1", "document", doc.ID,
+		model.DocumentStateChangedPayload{
+			DocumentID: doc.ID.String(),
+			FromState:  string(from),
+			ToState:    string(target),
+			Action:     string(model.ActionRevise),
+			Reason:     fmt.Sprintf("version %d has content the approval did not cover", v.VersionNumber),
+			ChangedBy:  userID.String(),
+		})
+	if err != nil {
+		return err
+	}
+	return s.repos.Outbox.Insert(ctx, tx, evt)
 }
 
 // blobClaimMaxDocs bounds how many referencing documents a blob claim check
@@ -1836,7 +1922,10 @@ func (s *DocumentService) RestoreVersion(ctx context.Context, documentID, versio
 		if err := s.repos.Documents.SetCurrentVersion(ctx, tx, tenantID, doc.ID, v.ID, v.SHA256Hash, v.MimeType, v.SizeBytes); err != nil {
 			return err
 		}
-		evt, err := model.NewOutboxEvent(tenantID, "dms.version.restored.v1", "version", v.ID,
+		// The aggregate is the document, not the new version row: audit files
+		// an event under its aggregate, and a document's own history (Activity,
+		// the visualisation, the Merkle proof) reads document/<id>.
+		evt, err := model.NewOutboxEvent(tenantID, "dms.version.restored.v1", "document", doc.ID,
 			model.VersionCreatedPayload{
 				VersionID:     v.ID.String(),
 				DocumentID:    doc.ID.String(),
@@ -1850,6 +1939,9 @@ func (s *DocumentService) RestoreVersion(ctx context.Context, documentID, versio
 			return err
 		}
 		if err := s.repos.Outbox.Insert(ctx, tx, evt); err != nil {
+			return err
+		}
+		if err := s.reopenApprovedTx(ctx, tx, tenantID, userID, doc, v); err != nil {
 			return err
 		}
 		out = v

@@ -93,9 +93,21 @@ describe('DocumentsAddedChart', () => {
     })
     render(<DocumentsAddedChart />)
     expect(screen.getByText('Last 12 months').parentElement).toHaveTextContent('1,234')
-    expect(screen.getByText('Busiest month').parentElement).toHaveTextContent('Mar')
-    // The subtitle names the window by its first and last month label.
-    expect(screen.getByText('Indexed documents per month, Jan – Dec')).toBeInTheDocument()
+    // QA #15: the busiest month with its year ("Mar 2026"): a 12-month window spans two years.
+    expect(screen.getByText('Busiest month').nextElementSibling).toHaveTextContent(/^Mar 2026$/)
+    // The subtitle names the window by its first and last month, with their years.
+    expect(screen.getByText('Indexed documents per month, Jan 2026 – Dec 2026')).toBeInTheDocument()
+  })
+
+  // QA #17.6: a stat cut off in a narrow card can be read whole in a tooltip.
+  it('puts each stat\'s label and figure in a tooltip', () => {
+    vi.spyOn(metricsHook, 'useDashboardMetrics').mockReturnValue({
+      ...emptyMetrics,
+      activity: series([100, 80, 500, 60, 40, 30, 20, 100, 90, 70, 60, 84]),
+    })
+    render(<DocumentsAddedChart />)
+    expect(screen.getByText('Busiest month')).toHaveAttribute('title', 'Busiest month')
+    expect(screen.getByText('Busiest month').nextElementSibling).toHaveAttribute('title', 'Mar 2026')
   })
 
   it('names the first month when two months tie for the busiest', () => {
@@ -104,7 +116,7 @@ describe('DocumentsAddedChart', () => {
       activity: series([0, 0, 0, 0, 50, 0, 0, 0, 50, 0, 0, 0]),
     })
     render(<DocumentsAddedChart />)
-    expect(screen.getByText('Busiest month').parentElement).toHaveTextContent('May')
+    expect(screen.getByText('Busiest month').parentElement).toHaveTextContent('May 2026')
     expect(screen.getByText('Busiest month').parentElement).not.toHaveTextContent('Sep')
   })
 
@@ -139,7 +151,7 @@ describe('DocumentsAddedChart', () => {
     const activity = series([100, 80, 500, 60, 40, 30, 20, 100, 90, 70, 60, 84])
     vi.spyOn(metricsHook, 'useDashboardMetrics').mockReturnValue({ ...emptyMetrics, activity })
     render(<DocumentsAddedChart />)
-    expect(screen.getByRole('img', { name: '1,234 documents added from Jan to Dec; busiest month Mar' }))
+    expect(screen.getByRole('img', { name: '1,234 documents added from Jan 2026 to Dec 2026; busiest month Mar 2026' }))
       .toBeInTheDocument()
   })
 
@@ -150,7 +162,7 @@ describe('DocumentsAddedChart', () => {
       ...emptyMetrics, activity: series([0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
     })
     render(<DocumentsAddedChart />)
-    expect(screen.getByRole('img', { name: '1 document added from Jan to Dec; busiest month Mar' }))
+    expect(screen.getByRole('img', { name: '1 document added from Jan 2026 to Dec 2026; busiest month Mar 2026' }))
       .toBeInTheDocument()
   })
 
@@ -237,11 +249,11 @@ describe('DocumentsAddedChart', () => {
     // CLDR Arabic: 2 is dual, 3-10 few (plural noun), 11-99 many (singular
     // accusative noun); the total is formatted separately from the count.
     it.each([
-      [2, 'أُضيف مستندان من Jan إلى Dec؛ الشهر الأكثر نشاطًا Mar'],
-      [5, 'أُضيفت 5 مستندات من Jan إلى Dec؛ الشهر الأكثر نشاطًا Mar'],
-      [25, 'أُضيف 25 مستندًا من Jan إلى Dec؛ الشهر الأكثر نشاطًا Mar'],
-      [1, 'أُضيف مستند واحد من Jan إلى Dec؛ الشهر الأكثر نشاطًا Mar'],
-      [100, 'أُضيف 100 مستند من Jan إلى Dec؛ الشهر الأكثر نشاطًا Mar'],
+      [2, 'أُضيف مستندان من يناير 2026 إلى ديسمبر 2026؛ الشهر الأكثر نشاطًا مارس 2026'],
+      [5, 'أُضيفت 5 مستندات من يناير 2026 إلى ديسمبر 2026؛ الشهر الأكثر نشاطًا مارس 2026'],
+      [25, 'أُضيف 25 مستندًا من يناير 2026 إلى ديسمبر 2026؛ الشهر الأكثر نشاطًا مارس 2026'],
+      [1, 'أُضيف مستند واحد من يناير 2026 إلى ديسمبر 2026؛ الشهر الأكثر نشاطًا مارس 2026'],
+      [100, 'أُضيف 100 مستند من يناير 2026 إلى ديسمبر 2026؛ الشهر الأكثر نشاطًا مارس 2026'],
     ])('pluralises the Arabic summary for %i documents', async (total, name) => {
       vi.spyOn(metricsHook, 'useDashboardMetrics').mockReturnValue({
         ...emptyMetrics, activity: series([0, 0, total, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
@@ -264,14 +276,14 @@ describe('DocumentsAddedChart', () => {
       await withLanguage('ar')
       render(<DocumentsAddedChart />)
 
-      expect(screen.getByRole('img', { name: 'أُضيف 1,234 مستندًا من Jan إلى Dec؛ الشهر الأكثر نشاطًا Mar' }))
+      expect(screen.getByRole('img', { name: 'أُضيف 1,234 مستندًا من يناير 2026 إلى ديسمبر 2026؛ الشهر الأكثر نشاطًا مارس 2026' }))
         .toBeInTheDocument()
       const table = screen.getByRole('table', { name: 'المستندات المضافة شهريًا' })
       expect(table.querySelector('thead')).toHaveTextContent('الشهر')
       expect(table.querySelector('thead')).toHaveTextContent('المستندات')
       expect(screen.getByText('آخر 12 شهرًا')).toBeInTheDocument()
       expect(screen.getByText('الشهر الأكثر نشاطًا')).toBeInTheDocument()
-      expect(screen.getByText('المستندات المفهرسة شهريًا، Jan – Dec')).toBeInTheDocument()
+      expect(screen.getByText('المستندات المفهرسة شهريًا، يناير 2026 – ديسمبر 2026')).toBeInTheDocument()
     })
   })
 })

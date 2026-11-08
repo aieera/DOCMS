@@ -33,8 +33,8 @@ type Service struct {
 	log        zerolog.Logger
 	// concurrency bounds the document worker pool (Workstream 7). 0 → default.
 	concurrency int
-	// guard supplies the document service's integrity checks for blob
-	// links (DEC-12 claim, DEC-7 hold). nil → blob linking fails closed.
+	// guard supplies the document service's integrity checks for blob links
+	// (DEC-12 claim, DEC-7 hold, record, WORM). nil → blob linking fails closed.
 	guard IntegrityGuard
 }
 
@@ -44,6 +44,8 @@ type Service struct {
 type IntegrityGuard interface {
 	ClaimBlobTx(ctx context.Context, tx pgx.Tx, tenantID, userID, blobID uuid.UUID) (*repository.ContentBlob, error)
 	AssertNotHeldTx(ctx context.Context, tx pgx.Tx, tenantID, docID uuid.UUID, op string) error
+	AssertNotLockedTx(ctx context.Context, tx pgx.Tx, tenantID, docID uuid.UUID) error
+	ReopenApprovedTx(ctx context.Context, tx pgx.Tx, tenantID, userID, docID uuid.UUID, v *model.Version) error
 }
 
 // SetIntegrityGuard wires the document service's blob-claim and legal-hold
@@ -495,9 +497,9 @@ func (s *Service) linkBlobVersion(ctx context.Context, tx pgx.Tx, tenantID, user
 	}
 	// Same integrity gates as CreateVersion: row lock first so a hold
 	// binding commits either before the check (and is seen) or after this
-	// write (DEC-7), then the hold gate, then the DEC-12 claim on the blob
-	// id the import names — an import must not link bytes the importer did
-	// not upload and cannot otherwise view.
+	// write (DEC-7), then the hold gate, the record and WORM gates, then the
+	// DEC-12 claim on the blob id the import names — an import must not link
+	// bytes the importer did not upload and cannot otherwise view.
 	if _, err := repository.LockDocument(ctx, tx, tenantID, docID); err != nil {
 		return err
 	}
@@ -510,6 +512,10 @@ func (s *Service) linkBlobVersion(ctx context.Context, tx pgx.Tx, tenantID, user
 	}
 	if latest != nil && latest.ContentBlobID == blobID {
 		return nil
+	}
+	// A real new version from here on, so the record and WORM gates apply.
+	if err := s.guard.AssertNotLockedTx(ctx, tx, tenantID, docID); err != nil {
+		return err
 	}
 	blob, err := s.guard.ClaimBlobTx(ctx, tx, tenantID, userID, blobID)
 	if err != nil {
@@ -525,6 +531,9 @@ func (s *Service) linkBlobVersion(ctx context.Context, tx pgx.Tx, tenantID, user
 		CreatedBy: userID, CreatedAt: time.Now().UTC(),
 	}
 	if err := s.repos.Versions.Create(ctx, tx, v); err != nil {
+		return err
+	}
+	if err := s.guard.ReopenApprovedTx(ctx, tx, tenantID, userID, docID, v); err != nil {
 		return err
 	}
 	return s.repos.Documents.SetCurrentVersion(ctx, tx, tenantID, docID, v.ID, blob.SHA256Hash, blob.MimeType, blob.SizeBytes)

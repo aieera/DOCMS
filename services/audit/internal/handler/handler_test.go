@@ -34,8 +34,8 @@ func TestAuditHandler_ListEvents_RejectsWithoutTenant(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/audit/events", nil)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("want 400, got %d", w.Code)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("want 401, got %d", w.Code)
 	}
 	var body map[string]string
 	_ = json.Unmarshal(w.Body.Bytes(), &body)
@@ -49,8 +49,8 @@ func TestAuditHandler_ExportCSV_RejectsWithoutTenant(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/audit/export", nil)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("want 400, got %d", w.Code)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("want 401, got %d", w.Code)
 	}
 }
 
@@ -59,32 +59,32 @@ func TestAuditHandler_VerifyIntegrity_RejectsWithoutTenant(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/audit/verify-integrity", nil)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("want 400, got %d", w.Code)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("want 401, got %d", w.Code)
 	}
 }
 
 func TestAuditHandler_DataSubject_Validation(t *testing.T) {
 	cases := []struct {
-		name   string
-		path   string
-		tenant string
-		body   string
-		want   int
+		name    string
+		path    string
+		session bool
+		body    string
+		want    int
 	}{
-		{"export: no tenant, no body", "/api/v1/audit/data-subject/export", "", "", http.StatusBadRequest},
-		{"export: tenant but empty body", "/api/v1/audit/data-subject/export", "t1", `{}`, http.StatusBadRequest},
-		{"export: malformed JSON", "/api/v1/audit/data-subject/export", "t1", `{bad json`, http.StatusBadRequest},
-		{"export: tenant + empty subject", "/api/v1/audit/data-subject/export", "t1", `{"subject_id":""}`, http.StatusBadRequest},
-		{"anonymize: no tenant", "/api/v1/audit/data-subject/anonymize", "", `{"subject_id":"u1"}`, http.StatusBadRequest},
-		{"anonymize: empty subject", "/api/v1/audit/data-subject/anonymize", "t1", `{"subject_id":""}`, http.StatusBadRequest},
+		{"export: no session, no body", "/api/v1/audit/data-subject/export", false, "", http.StatusUnauthorized},
+		{"export: session but empty body", "/api/v1/audit/data-subject/export", true, `{}`, http.StatusBadRequest},
+		{"export: malformed JSON", "/api/v1/audit/data-subject/export", true, `{bad json`, http.StatusBadRequest},
+		{"export: session + empty subject", "/api/v1/audit/data-subject/export", true, `{"subject_id":""}`, http.StatusBadRequest},
+		{"anonymize: no session", "/api/v1/audit/data-subject/anonymize", false, `{"subject_id":"u1"}`, http.StatusUnauthorized},
+		{"anonymize: empty subject", "/api/v1/audit/data-subject/anonymize", true, `{"subject_id":""}`, http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := newTestMux(t)
 			req := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewBufferString(tc.body))
-			if tc.tenant != "" {
-				req.Header.Set("X-Tenant-ID", tc.tenant)
+			if tc.session {
+				req = req.WithContext(auth.WithUser(req.Context(), auth.UserInfo{TenantID: uuid.New(), Role: "admin"}))
 			}
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, req)

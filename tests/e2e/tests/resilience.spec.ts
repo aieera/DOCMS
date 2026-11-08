@@ -23,12 +23,23 @@ async function composeRestart(service: string) {
   }
 }
 
+// A copy of web/e2e/support/auth.ts `reachPasswordStep` (this is a package of its own, so it can't
+// import it): a change to the sign-in steps changes all three.
 async function login(page: Page) {
   await page.goto('/login')
-  await page.getByRole('textbox', { name: 'Tenant' }).fill('acme')
+  // Passkey first: in a secure context with WebAuthn the page opens on its start step, one click
+  // before the password. The tenant is a chip when this device or the deployment already names one.
+  const card = page.getByTestId('auth-card')
+  await expect(card).toBeVisible()
+  if ((await card.getAttribute('data-step')) === 'start') {
+    await card.getByRole('button', { name: 'Sign in with password', exact: true }).click()
+    await expect(page.getByTestId('auth-card')).toHaveAttribute('data-step', 'password')
+  }
+  const tenant = page.getByRole('textbox', { name: 'Tenant' })
+  if (await tenant.isVisible()) await tenant.fill('acme')
   await page.getByRole('textbox', { name: 'Email' }).fill('admin@acme.local')
   await page.getByRole('textbox', { name: 'Password' }).fill('ChangeMe!Now2026')
-  await page.getByRole('button', { name: 'Sign In' }).click()
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await page.waitForURL('**/')
 }
 

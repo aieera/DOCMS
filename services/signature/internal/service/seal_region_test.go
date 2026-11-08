@@ -62,6 +62,33 @@ func TestSealVersion_PinReachesStorageClient(t *testing.T) {
 	}
 }
 
+// Whichever way a seal is reached, it names the version it sealed.
+func TestSeal_NamesTheVersionItSealed(t *testing.T) {
+	region := func(context.Context, string, string) (string, error) { return "eu-central-1", nil }
+	const tenant = "11111111-1111-1111-1111-111111111111"
+	for name, seal := range map[string]func(*Service) error{
+		"version": func(s *Service) error {
+			_, err := s.SealVersion(context.Background(), tenant, "doc-1", "ver-1", "user-1", "Seal", "test")
+			return err
+		},
+		"ceremony": func(s *Service) error {
+			_, err := s.SealCeremony(context.Background(), tenant, "doc-1", "ver-1", "user-1",
+				[]CeremonySigner{{Name: "A", Email: "a@test.local"}})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeIngestClient{}
+			if err := seal(sealTestService(t, fake, region)); err != nil {
+				t.Fatalf("seal: %v", err)
+			}
+			if fake.lastCreate.SignedFromVersionID != "ver-1" {
+				t.Fatalf("signed from = %q", fake.lastCreate.SignedFromVersionID)
+			}
+		})
+	}
+}
+
 func TestSealCeremony_PinReachesStorageClient(t *testing.T) {
 	fake := &fakeIngestClient{}
 	svc := sealTestService(t, fake, func(context.Context, string, string) (string, error) {

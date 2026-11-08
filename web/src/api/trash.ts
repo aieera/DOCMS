@@ -1,5 +1,15 @@
 import { api } from './client'
 
+/** Client-side only; the request is unchanged. A caller that reports its own result
+ *  (a batched restore or purge) sets `suppressErrorToast` so the client does not also
+ *  raise one toast per failed request. */
+export interface TrashCallOpts {
+  suppressErrorToast?: boolean
+}
+
+// The axios config type carries no custom keys; the interceptor reads this one off it.
+const asConfig = (opts?: TrashCallOpts) => opts as Parameters<typeof api.post>[2]
+
 export interface TrashEntry {
   id: string
   title: string
@@ -32,12 +42,12 @@ export async function listTrash(pageToken?: string, pageSize = 50): Promise<Tras
   return data
 }
 
-export async function restoreFromTrash(documentId: string): Promise<void> {
-  await api.post(`/admin/trash/${documentId}/restore`)
+export async function restoreFromTrash(documentId: string, opts?: TrashCallOpts): Promise<void> {
+  await api.post(`/admin/trash/${documentId}/restore`, undefined, asConfig(opts))
 }
 
-export async function purgeFromTrash(documentId: string): Promise<void> {
-  await api.delete(`/admin/trash/${documentId}`)
+export async function purgeFromTrash(documentId: string, opts?: TrashCallOpts): Promise<void> {
+  await api.delete(`/admin/trash/${documentId}`, asConfig(opts))
 }
 
 // ── Per-user Trash ─────────────────────────────────────────────────────
@@ -54,8 +64,8 @@ export async function listMyTrash(pageToken?: string, pageSize = 50): Promise<Tr
 }
 
 /** Put one of the caller's own deleted documents back. */
-export async function restoreMyTrash(documentId: string): Promise<void> {
-  await api.post(`/trash/${documentId}/restore`)
+export async function restoreMyTrash(documentId: string, opts?: TrashCallOpts): Promise<void> {
+  await api.post(`/trash/${documentId}/restore`, undefined, asConfig(opts))
 }
 
 /** Remove an item from the caller's own Trash.
@@ -63,8 +73,8 @@ export async function restoreMyTrash(documentId: string): Promise<void> {
  *  This does NOT destroy anything: the document and its bytes remain and an
  *  administrator can still restore it from the admin Trash. Word the UI so
  *  the user isn't told the file is unrecoverable when it isn't. */
-export async function clearFromMyTrash(documentId: string): Promise<void> {
-  await api.delete(`/trash/${documentId}`)
+export async function clearFromMyTrash(documentId: string, opts?: TrashCallOpts): Promise<void> {
+  await api.delete(`/trash/${documentId}`, asConfig(opts))
 }
 
 // TrashedFolder — soft-deleted folder row for the Trash page. The
@@ -73,7 +83,8 @@ export async function clearFromMyTrash(documentId: string): Promise<void> {
 // so each row represents a single restorable cascade.
 //
 // `restorable` is false for legacy soft-deletes that have no cohort
-// id (pre-FIX-5). Those rows render with the Restore button hidden.
+// id (pre-FIX-5) and for a folder whose workspace is deleted too. Those
+// rows render with the Restore button hidden.
 export interface TrashedFolder {
   id: string
   name: string
@@ -95,8 +106,8 @@ export async function listTrashedFolders(): Promise<TrashedFolder[]> {
 // added by FIX-5. Returns 204 on success; 404 means the folder is
 // no longer deleted (someone else restored it) or never had a
 // cohort id.
-export async function restoreFolderFromTrash(folderId: string): Promise<void> {
-  await api.post(`/folders/${folderId}/restore`)
+export async function restoreFolderFromTrash(folderId: string, opts?: TrashCallOpts): Promise<void> {
+  await api.post(`/folders/${folderId}/restore`, undefined, asConfig(opts))
 }
 
 // purgeFolderFromTrash permanently deletes a trashed folder cohort:
@@ -110,8 +121,8 @@ export interface FolderPurgeResult {
   documents_deleted: number
 }
 
-export async function purgeFolderFromTrash(folderId: string): Promise<FolderPurgeResult> {
-  const { data } = await api.delete<FolderPurgeResult>(`/admin/trash/folders/${folderId}`)
+export async function purgeFolderFromTrash(folderId: string, opts?: TrashCallOpts): Promise<FolderPurgeResult> {
+  const { data } = await api.delete<FolderPurgeResult>(`/admin/trash/folders/${folderId}`, asConfig(opts))
   return data
 }
 
@@ -131,8 +142,8 @@ export interface EmptyTrashResult {
   skipped: EmptyTrashSkipped[]
 }
 
-export async function emptyTrash(): Promise<EmptyTrashResult> {
-  const { data } = await api.delete<EmptyTrashResult>('/admin/trash')
+export async function emptyTrash(opts?: TrashCallOpts): Promise<EmptyTrashResult> {
+  const { data } = await api.delete<EmptyTrashResult>('/admin/trash', asConfig(opts))
   return data
 }
 
@@ -156,10 +167,21 @@ export interface EmptyFolderScan {
   truncated: boolean
 }
 
+/**
+ * The scan's and the cleanup's options: the request config, plus `olderThanDays`, which leaves alone
+ * folders created more recently (the service's `older_than_days`; 0 or absent = any age). A caller
+ * passes the same value to both, so the count it states is the set the cleanup removes.
+ */
+export type EmptyFolderOpts = TrashCallOpts & { olderThanDays?: number }
+
 // listEmptyFolders is the dry-run: what WOULD be removed.
-export async function listEmptyFolders(limit = 200): Promise<EmptyFolderScan> {
+// `opts.suppressErrorToast`: the Workspaces page scans on load without being asked, so a failed scan
+// must stay silent there (no banner is the whole outcome).
+export async function listEmptyFolders(limit = 200, opts?: EmptyFolderOpts): Promise<EmptyFolderScan> {
+  const { olderThanDays, ...config } = opts ?? {}
   const { data } = await api.get<EmptyFolderScan>('/admin/folders/empty', {
-    params: { limit: String(limit) },
+    params: { limit: String(limit), ...(olderThanDays ? { older_than_days: String(olderThanDays) } : {}) },
+    ...config,
   })
   return data
 }
@@ -170,7 +192,12 @@ export interface EmptyFolderCleanupResult {
   items: EmptyFolder[]
 }
 
-export async function cleanupEmptyFolders(max = 2000): Promise<EmptyFolderCleanupResult> {
-  const { data } = await api.post<EmptyFolderCleanupResult>('/admin/folders/cleanup', { max })
+export async function cleanupEmptyFolders(max = 2000, opts?: EmptyFolderOpts): Promise<EmptyFolderCleanupResult> {
+  const { olderThanDays, ...config } = opts ?? {}
+  const { data } = await api.post<EmptyFolderCleanupResult>(
+    '/admin/folders/cleanup',
+    { max, ...(olderThanDays ? { older_than_days: olderThanDays } : {}) },
+    opts ? asConfig(config) : undefined,
+  )
   return data
 }

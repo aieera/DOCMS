@@ -8,9 +8,9 @@
 //     applies them as a partial update. Name-only diffs are what forced
 //     the old full-replace path that wiped content + readable_by.
 //   - ReindexSearch must rebuild the FULL search projection from source
-//     of truth (documents row + ocr_results text + folder ACL) and emit
-//     it as dms.document.reindexed.v1 through the outbox — the repair
-//     path for already-wiped docs.
+//     of truth (documents row + folder ACL + a reference to the current
+//     version's ocr_results text) and emit it as dms.document.reindexed.v1
+//     through the outbox — the repair path for already-wiped docs.
 package service_test
 
 import (
@@ -114,8 +114,14 @@ func TestReindexSearch_EmitsFullProjectionFromSourceOfTruth(t *testing.T) {
 	payload := outboxPayload(t, h, "dms.document.reindexed.v1", doc.ID)
 	require.Equal(t, "Contract pack", payload["title"])
 	require.ElementsMatch(t, []any{"legal"}, payload["tags"])
-	require.Equal(t, "page one: indemnification clause\npage two: governing law", payload["content"],
-		"content must be rebuilt from ocr_results pages in order")
+	// DEF-18 / ADR 0124: the OCR text is a reference, not a payload field
+	// (up to 1M characters put large documents over the NATS max_payload
+	// and the outbox dead-lettered the row). The search indexer reads the
+	// ocr_results rows above for this version.
+	require.NotContains(t, payload, "content")
+	require.NotContains(t, payload, "content_snippet")
+	require.Equal(t, true, payload["content_in_store"])
+	require.Equal(t, v.ID.String(), payload["version_id"])
 	require.Contains(t, payload["readable_by"], h.user.String(),
 		"readable_by must be recomputed from the folder/workspace ACL")
 	require.Contains(t, payload["readable_by_users"], h.user.String())

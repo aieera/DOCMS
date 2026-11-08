@@ -178,3 +178,70 @@ def test_internal_key_allows_headers(env):
         "X-Internal-Service-Key": INTERNAL, "X-Auth-Tenant-ID": TENANT,
     })
     assert r.status_code == 401
+
+
+# ---- CSRF double-submit on cookie sessions --------------------------------
+# Same rule as pkg/middleware/csrf.go: a mutating request whose identity came
+# from the dms_session cookie must echo dms_csrf in X-CSRF-Token. The Go
+# services enforce it in their session middleware; this API resolves the
+# cookie itself, so it enforces it here.
+
+def _mutating_probe_app() -> TestClient:
+    app = FastAPI()
+
+    @app.post("/probe")
+    def probe(ident: identity.Identity = Depends(identity.require_identity)):
+        return {"source": ident.source}
+
+    @app.get("/probe")
+    def read(ident: identity.Identity = Depends(identity.require_identity)):
+        return {"source": ident.source}
+
+    return TestClient(app)
+
+
+GOOD_SIG = {"X-Gateway-Signature": SIG}
+SESSION = {"dms_session": "good-cookie"}
+
+
+@pytest.mark.parametrize("cookies,header,reason", [
+    ({}, None, "csrf: missing cookie"),
+    ({}, "made-up", "csrf: missing cookie"),
+    ({"dms_csrf": "tok"}, None, "csrf: missing header"),
+    ({"dms_csrf": "tok"}, "made-up", "csrf: token mismatch"),
+])
+def test_cookie_mutation_without_a_matching_pair_is_403(env, cookies, header, reason):
+    c = _mutating_probe_app()
+    headers = dict(GOOD_SIG)
+    if header:
+        headers["X-CSRF-Token"] = header
+    c.cookies.update({**SESSION, **cookies})
+    r = c.post("/probe", headers=headers)
+    assert r.status_code == 403
+    assert r.json()["detail"] == {"type": "FORBIDDEN", "code": "CSRF_FAILED", "message": reason}
+
+
+def test_cookie_mutation_with_a_matching_pair_passes(env):
+    c = _mutating_probe_app()
+    c.cookies.update({**SESSION, "dms_csrf": "tok"})
+    r = c.post("/probe", headers={**GOOD_SIG, "X-CSRF-Token": "tok"})
+    assert r.status_code == 200, r.text
+
+
+def test_cookie_reads_need_no_csrf(env):
+    c = _mutating_probe_app()
+    c.cookies.update(SESSION)
+    assert c.get("/probe", headers=GOOD_SIG).status_code == 200
+
+
+def test_dead_cookie_is_401_not_a_csrf_failure(env):
+    c = _mutating_probe_app()
+    c.cookies.update({"dms_session": "stale"})
+    assert c.post("/probe", headers=GOOD_SIG).status_code == 401
+
+
+def test_internal_callers_have_no_ambient_cookie_to_check(env):
+    c = _mutating_probe_app()
+    r = c.post("/probe", headers={**GOOD_SIG, "X-Internal-Service-Key": INTERNAL,
+                                  "X-Auth-Tenant-ID": TENANT})
+    assert r.status_code == 200, r.text

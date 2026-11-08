@@ -107,6 +107,7 @@ export function UsersPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         title={t('identity.users.title')}
         description={t('identity.users.description')}
         actions={
@@ -130,7 +131,7 @@ export function UsersPage() {
         <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
         <div className="space-y-1">
           <p>
-            <strong className="text-foreground">&ldquo;{t('identity.users.hint_last_login_term')}&rdquo;</strong>{' '}{t('identity.users.hint_last_login')}
+            <strong className="text-foreground">&ldquo;{t('identity.users.hint_last_sign_in_term')}&rdquo;</strong>{' '}{t('identity.users.hint_last_sign_in')}
           </p>
           <p>
             {t('identity.users.hint_workspace_roles')}{' '}
@@ -138,7 +139,7 @@ export function UsersPage() {
                 bg-primary/5 tinted panel, needs 4.5) — text-foreground
                 plus the underline keeps it legible and still reads as
                 a link without relying on the marginal primary token. */}
-            <Link to="/workspaces" className="text-foreground underline underline-offset-2">{t('identity.users.transfer_hint')}</Link>.
+            <Link to="/workspaces" className="text-foreground underline underline-offset-2">{t('identity.users.members_link')}</Link>.
           </p>
         </div>
       </div>

@@ -124,4 +124,71 @@ describe('AnswerMarkdown', () => {
     expect(container.querySelector('img')).toBeNull()
     expect(container.textContent).toContain('hi')
   })
+
+  // QA #2: the Ask answer cites its sources as [n]; each one becomes whatever renderMarker returns.
+  describe('numbered markers', () => {
+    const marker = (n: number) => <button type="button" data-testid={`m${n}`}>[{n}]</button>
+
+    it('swaps each [n], [1][3] and [2, 4] for the marker element', () => {
+      const { getByTestId, container } = render(
+        <AnswerMarkdown text={'Renews yearly [1]. Ends in May [1][3]; see [2, 4].'} renderMarker={marker} />,
+      )
+      for (const n of [2, 3, 4]) expect(getByTestId(`m${n}`)).toHaveTextContent(`[${n}]`)
+      expect(container.querySelectorAll('[data-testid="m1"]')).toHaveLength(2)
+      expect(container.textContent).toBe('Renews yearly [1]. Ends in May [1][3]; see [2][4].')
+    })
+
+    it('keeps [n] as text when renderMarker returns null (a number with no source)', () => {
+      const { container } = render(
+        <AnswerMarkdown text={'Only [9] here.'} renderMarker={(n) => (n === 9 ? null : marker(n))} />,
+      )
+      expect(container.querySelector('button')).toBeNull()
+      expect(container.textContent).toBe('Only [9] here.')
+    })
+
+    it('leaves a Markdown link label, bracketed words and long numbers alone', () => {
+      const { container } = render(
+        <AnswerMarkdown text={'See [5](https://x.example), [note] and [2024].'} renderMarker={marker} />,
+      )
+      expect(container.querySelector('button')).toBeNull()
+      expect(container.querySelector('a')?.getAttribute('href')).toBe('https://x.example')
+      expect(container.textContent).toBe('See 5, [note] and [2024].')
+    })
+
+    // Review M1: markers are read from the parsed text, so code stays code, and a bracket glued to
+    // a word follows the service's rule (rag.py `_glued_marker_ok`).
+    it('leaves brackets in inline code and code blocks as code', () => {
+      const { container } = render(
+        <AnswerMarkdown text={'Read `arr[1]` first [2].\n\n```\nitems[3]\n```'} renderMarker={marker} />,
+      )
+      expect([...container.querySelectorAll('code')].map((c) => c.textContent?.trim())).toEqual(['arr[1]', 'items[3]'])
+      expect(container.textContent).not.toContain('cite-n')
+      expect(container.querySelectorAll('button')).toHaveLength(1)
+      expect(container.querySelector('[data-testid="m2"]')).not.toBeNull()
+    })
+
+    it('makes a marker glued to a word a source button, but not an index or a file name', () => {
+      const { container } = render(
+        <AnswerMarkdown
+          text={'A claim[1] holds. Open scan[2].pdf, my_list[3], obj.items[2] and arr[1]=5.'}
+          renderMarker={marker}
+        />,
+      )
+      expect([...container.querySelectorAll('button')].map((b) => b.getAttribute('data-testid'))).toEqual(['m1'])
+      expect(container.textContent).toBe('A claim[1] holds. Open scan[2].pdf, my_list[3], obj.items[2] and arr[1]=5.')
+    })
+
+    it('does not put a marker button inside a link', () => {
+      const { container } = render(<AnswerMarkdown text={'See [the clause [1]](https://x.example) and [2].'} renderMarker={marker} />)
+      const link = container.querySelector('a')
+      expect(link?.querySelector('button')).toBeNull()
+      expect(container.querySelector('[data-testid="m2"]')).not.toBeNull()
+    })
+
+    it('renders [n] as plain text without renderMarker (the other answer views are unchanged)', () => {
+      const { container } = render(<AnswerMarkdown text={'Cited [1].'} />)
+      expect(container.querySelector('a, button')).toBeNull()
+      expect(container.textContent).toBe('Cited [1].')
+    })
+  })
 })

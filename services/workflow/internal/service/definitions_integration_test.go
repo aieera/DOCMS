@@ -17,7 +17,7 @@ import (
 	"github.com/aieera/sedoc/services/workflow/internal/model"
 )
 
-var reviewSteps = []model.Step{{Name: "review", Type: "approval"}}
+var reviewSteps = []model.Step{{Name: "review", Type: "approval", AssigneeID: uuid.NewString()}}
 
 func createDef(t *testing.T, s *Service, tenant, creator uuid.UUID, visibility string) *model.WorkflowDefinition {
 	t.Helper()
@@ -122,4 +122,63 @@ func TestUpdateDefinition_MissingNotFound(t *testing.T) {
 	require.Truef(t, errors.Is(err, ErrNotFound), "err = %v, want ErrNotFound", err)
 	err = s.DeleteDefinition(as(tenant, member, "admin"), tenant.String(), uuid.NewString())
 	require.Truef(t, errors.Is(err, ErrNotFound), "err = %v, want ErrNotFound", err)
+}
+
+// A soft-deleted template stayed in the list and could still be opened and
+// started: only UpdateDefinition looked at is_active.
+func TestDeletedDefinition_IsGoneFromEveryRead(t *testing.T) {
+	s, _ := newTestService(t)
+	tenant, owner, _ := newIDs()
+	def := createDef(t, s, tenant, owner, model.VisibilityShared)
+	ctx := as(tenant, owner, "member")
+	require.NoError(t, s.DeleteDefinition(ctx, tenant.String(), def.ID))
+
+	list, err := s.ListDefinitions(ctx, tenant.String())
+	require.NoError(t, err)
+	require.Empty(t, list, "a deleted template must leave the list")
+
+	_, err = s.GetDefinition(ctx, tenant.String(), def.ID)
+	require.Truef(t, errors.Is(err, ErrNotFound), "err = %v, want ErrNotFound", err)
+
+	_, err = s.StartInstance(ctx, tenant.String(), def.ID, uuid.NewString(), owner.String())
+	require.Error(t, err, "a deleted template must not start")
+}
+
+func TestCreateDefinition_RefusesAStepWithNoApprover(t *testing.T) {
+	s, _ := newTestService(t)
+	tenant, creator, _ := newIDs()
+	_, err := s.CreateDefinition(as(tenant, creator, "member"), tenant.String(), "tpl", "", creator.String(),
+		model.VisibilityShared, []model.Step{{Name: "Legal", Type: "approval"}})
+	var invalid *model.InvalidDefinitionError
+	require.ErrorAs(t, err, &invalid)
+	require.Empty(t, activeDefinitionIDs(t, tenant), "a refused template must not be stored")
+}
+
+func TestUpdateDefinition_RefusesAStepWithNoApprover(t *testing.T) {
+	s, _ := newTestService(t)
+	tenant, creator, _ := newIDs()
+	def := createDef(t, s, tenant, creator, model.VisibilityShared)
+	_, err := s.UpdateDefinition(as(tenant, creator, "member"), tenant.String(), def.ID, "renamed", "",
+		[]model.Step{{Name: "Legal", Type: "approval"}})
+	var invalid *model.InvalidDefinitionError
+	require.ErrorAs(t, err, &invalid)
+	require.Equal(t, def.Name, readDef(t, s, tenant, def.ID).Name, "a refused update must not change the row")
+}
+
+// A row saved before the server validated steps (every template the editor
+// has ever saved) must be refused at start, not run to ask nobody. The fake
+// Temporal client panics if ExecuteWorkflow is reached.
+func TestStartInstance_RefusesAStoredStepWithNoApprover(t *testing.T) {
+	s, _ := newTestService(t)
+	tenant, creator, _ := newIDs()
+	id := uuid.Must(uuid.NewV7())
+	_, err := testPool.Exec(t.Context(), `
+		INSERT INTO workflow_definitions (tenant_id, id, name, definition, created_by)
+		VALUES ($1, $2, 'legacy', '{"steps":[{"id":"s1","name":"Approval","type":"approval"}]}', $3)`,
+		tenant, id, creator)
+	require.NoError(t, err)
+
+	_, err = s.StartInstance(as(tenant, creator, "member"), tenant.String(), id.String(), uuid.NewString(), creator.String())
+	var invalid *model.InvalidDefinitionError
+	require.ErrorAs(t, err, &invalid)
 }

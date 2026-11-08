@@ -76,7 +76,12 @@ def test_qa_document_scope_readable_allowed(client):
     def _stream(**_kw):
         yield "done", {"full_text": "ok", "citations": []}
 
+    async def _catalogue(**kw):
+        return {"total": len(kw["allowed_doc_ids"]), "not_indexed": 0,
+                "by_type": [], "documents": []}
+
     with mock.patch("app.rag_persist.list_allowed_doc_ids", new=_allowed([DOC])), \
+         mock.patch("app.rag_persist.list_document_catalogue", new=_catalogue), \
          mock.patch("app.api.routes.ensure_conversation", new=_conv), \
          mock.patch("app.api.routes.list_messages", new=_msgs), \
          mock.patch("app.api.routes.append_message", new=_msgs), \

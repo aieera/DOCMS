@@ -1,9 +1,11 @@
+import { useTranslation } from 'react-i18next'
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { Database, CheckCircle2, AlertTriangle, XCircle, Clock } from 'lucide-react'
 
 import { getDBInfo, type Capability, type CapabilityStatus, type DriverInfo } from '@/api/platform'
 import { PageHeader } from '@/components/shared/PageHeader'
+import { routeLabelKey } from '@/lib/routeMeta'
 import { Spinner } from '@/components/ui/Spinner'
 import { requirePlatformBuild } from '@/lib/platformBuild'
 
@@ -17,6 +19,7 @@ export const Route = createFileRoute('/_authenticated/admin/platform/db-info')({
 })
 
 function DBInfoPage() {
+  const { t } = useTranslation('common')
   const { data, isLoading, error } = useQuery({
     queryKey: ['db-info'],
     queryFn: getDBInfo,
@@ -26,7 +29,7 @@ function DBInfoPage() {
   return (
     <div className="mx-auto max-w-5xl p-6">
       <PageHeader
-        title="Database driver info"
+        title={t(routeLabelKey('/admin/platform/db-info'))}
         description="Active driver + live version + capability matrix vs. the alternative-database roadmap. Read-only."
       />
 

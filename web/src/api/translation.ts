@@ -46,24 +46,30 @@ export async function listTranslations(documentId: string) {
   return data.translations
 }
 
-export async function getTranslationText(translationId: string) {
+// `suppressErrorToast` (client-side only; the request is unchanged) on getTranslationText and
+// requestTranslation: the translation panel reports these failures itself, once (PF-14).
+export async function getTranslationText(translationId: string, opts?: { suppressErrorToast?: boolean }) {
   const { data } = await api.get<TranslationText>(
     `/intelligence/translations/${translationId}/text`,
+    opts as Parameters<typeof api.get>[1],
   )
   return data
 }
 
-export async function requestTranslation(input: {
-  document_id: string
-  version_id: string
-  target_language: string
-  model?: string
-}) {
+export async function requestTranslation(
+  input: {
+    document_id: string
+    version_id: string
+    target_language: string
+    model?: string
+  },
+  opts?: { suppressErrorToast?: boolean },
+) {
   const { data } = await api.post<{
     translation_id: string
     status: TranslationStatus
     target_language: string
     deduplicated: boolean
-  }>('/intelligence/translate', input)
+  }>('/intelligence/translate', input, opts as Parameters<typeof api.post>[2])
   return data
 }

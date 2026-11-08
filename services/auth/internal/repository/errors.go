@@ -26,7 +26,7 @@ func mapPgError(err error) error {
 		case "23505":
 			return vdmserr.Wrap(vdmserr.ErrAlreadyExists, err)
 		case "23503":
-			return vdmserr.Wrap(vdmserr.Conflict("foreign key violation"), err)
+			return vdmserr.ForeignKey(pgErr)
 		case "23514":
 			return vdmserr.Wrap(vdmserr.Validation("", pgErr.Message), err)
 		case "23502":

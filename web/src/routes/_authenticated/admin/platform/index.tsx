@@ -1,7 +1,9 @@
+import { useTranslation } from 'react-i18next'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { Activity, Database, ShieldAlert, type LucideIcon } from 'lucide-react'
 
 import { PageHeader } from '@/components/shared/PageHeader'
+import { routeLabelKey } from '@/lib/routeMeta'
 import { Card } from '@/components/ui/card'
 import { cn } from '@/lib/cn'
 import { DirectionalIcon } from '@/components/shared/DirectionalIcon'
@@ -13,25 +15,26 @@ import { requirePlatformBuild } from '@/lib/platformBuild'
 // the three sub-pages 404'd.
 //
 // Cards mirror the PLATFORM_GROUP block from /admin/index.tsx by
-// intention — 3 entries is cheaper than abstracting.
+// intention — 3 entries is cheaper than abstracting. As there, a card's
+// name is its page's name in the route map (QA review X Minor 4).
 interface Section {
   to: string
   icon: LucideIcon
-  label: string
   desc: string
 }
 
 const SECTIONS: Section[] = [
-  { to: '/admin/platform/support-search', icon: ShieldAlert, label: 'Support search', desc: 'Cross-tenant document search — every query audited' },
-  { to: '/admin/platform/db-info',        icon: Database,    label: 'Database driver info', desc: 'Active driver + version + capability matrix' },
-  { to: '/admin/platform/load-tests',     icon: Activity,    label: 'Load test history',    desc: 'Sign-off runs — index built from docs/load-tests at build time' },
+  { to: '/admin/platform/support-search', icon: ShieldAlert, desc: 'Cross-tenant document search — every query audited' },
+  { to: '/admin/platform/db-info',        icon: Database,    desc: 'Active driver + version + capability matrix' },
+  { to: '/admin/platform/load-tests',     icon: Activity,    desc: 'Sign-off runs — index built from docs/load-tests at build time' },
 ]
 
 function PlatformHubPage() {
+  const { t } = useTranslation('common')
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Platform administration"
+        title={t(routeLabelKey('/admin/platform'))}
         description="Cross-tenant tools — every action is audited."
       />
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -43,7 +46,8 @@ function PlatformHubPage() {
   )
 }
 
-function SectionCard({ section: { to, icon: Icon, label, desc } }: { section: Section }) {
+function SectionCard({ section: { to, icon: Icon, desc } }: { section: Section }) {
+  const { t } = useTranslation('common')
   return (
     <Link
       to={to}
@@ -57,7 +61,7 @@ function SectionCard({ section: { to, icon: Icon, label, desc } }: { section: Se
         </span>
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-1 truncate text-sm font-medium">
-            {label}
+            {t(routeLabelKey(to))}
             <DirectionalIcon name="ChevronRight" className="h-3.5 w-3.5 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
           </p>
           <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{desc}</p>

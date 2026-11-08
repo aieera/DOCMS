@@ -71,6 +71,7 @@ export function EDiscoveryPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         noMargin
         title={t('adm.edisc.title')}
         description={t('adm.edisc.description')}

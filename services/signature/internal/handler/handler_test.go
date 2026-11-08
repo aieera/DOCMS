@@ -188,3 +188,13 @@ func TestSignatureRoutes_413OverLimit(t *testing.T) {
 		})
 	}
 }
+
+// GET /signatures/verify/{id} answered valid:true for every completed request
+// without opening the file, and nothing called it. POST /signatures/verify-bytes
+// is the verifier: a route that claims validity unchecked must not come back.
+func TestVerifyByDocumentRouteIsGone(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/signatures/verify/"+uuid.NewString(), http.NoBody)
+	if _, pattern := newMux(t).Handler(r); pattern != "" {
+		t.Fatalf("route still mounted as %q", pattern)
+	}
+}

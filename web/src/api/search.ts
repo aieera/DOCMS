@@ -26,9 +26,12 @@ export interface SuggestResult {
   recent:    { text: string }[]
 }
 
-export async function suggest(q: string, limit = 10): Promise<SuggestResult> {
+// `signal` lets a caller abort a superseded request (the palette passes React
+// Query's, so a keystroke that changes the term cancels the one in flight).
+export async function suggest(q: string, limit = 10, signal?: AbortSignal): Promise<SuggestResult> {
   const { data } = await api.get<SuggestResult>('/search/suggest', {
     params: { q, limit },
+    signal,
   })
   return data
 }

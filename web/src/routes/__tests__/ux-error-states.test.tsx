@@ -8,9 +8,9 @@
 // screen (tasks): on failure, a retry-capable ErrorState must render
 // and the false "all caught up" copy must never appear.
 //
-// Fix round 1 (review finding): MyTasksSection gated its EMPTY branch on
-// `!isError` but left the results branches (TaskTable/TaskKanban/
-// pagination) ungated. React Query keeps the last successful `data`
+// Fix round 1 (review finding): the tasks page gated its EMPTY branch on
+// `!isError` but left the results branches (the list, the board and the
+// pager) ungated. React Query keeps the last successful `data`
 // around across a FAILED background refetch (it does not clear it) —
 // with this app's defaults (staleTime: 60_000, retry: 1,
 // refetchOnWindowFocus: true, see src/main.tsx), a tab regaining focus
@@ -36,6 +36,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
 }))
 
 vi.mock('@/api/tasks', () => ({
+  createTask: vi.fn(),
   taskKeys: {
     all: ['tasks'],
     mine: () => ['tasks', 'mine'],
@@ -58,6 +59,12 @@ vi.mock('@/api/tasks', () => ({
 vi.mock('@/api/workflows', () => ({
   getMyTasks: vi.fn(),
   signalStep: vi.fn(),
+}))
+
+// The page resolves creators and assignees through the user directory.
+vi.mock('@/api/auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/auth')>()),
+  listUserDirectory: vi.fn(async () => []),
 }))
 
 import { Route } from '../_authenticated/tasks'
@@ -96,14 +103,24 @@ describe('tasks — query failure', () => {
 
     renderWithProviders(<Page />)
     await waitFor(() => expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument())
+    // One Retry for the one failed list; the failed stat cards and segment
+    // counts have none of their own.
+    expect(screen.getAllByRole('button', { name: /retry/i })).toHaveLength(1)
     expect(screen.queryByText(/caught up/i)).toBeNull()
+    expect(screen.queryByTestId('tasks-empty')).toBeNull()
   })
 
   it('does not render the stale task list beside the error banner after a failed refetch', async () => {
-    // First fetch succeeds with one task, the second (background) fetch
-    // fails — the exact sequence a >60s-stale, refetch-on-focus tab hits
-    // on a network blip.
-    listTasksMock.mockResolvedValueOnce(stalePage).mockRejectedValue(new Error('boom'))
+    // The page asks for several lists (the 50-row page, the stats, the segment
+    // counts), so the sequence is driven by the request, not by call order:
+    // the 50-row page succeeds once, then the background refetch fails — the
+    // exact sequence a >60s-stale, refetch-on-focus tab hits on a network blip.
+    let failing = false
+    listTasksMock.mockImplementation(async (p) => {
+      if (p?.limit === 50 && !failing) return stalePage
+      if (p?.limit === 50) throw new Error('boom')
+      return { items: [], total: 0, limit: p?.limit ?? 0, offset: 0 }
+    })
     getMyTasksMock.mockRejectedValue(new Error('boom'))
 
     const { client } = renderWithProviders(<Page />)
@@ -112,9 +129,11 @@ describe('tasks — query failure', () => {
     // the follow-up fetch fails.
     await waitFor(() => expect(screen.getByText('Existing task')).toBeInTheDocument())
 
+    failing = true
     await client.refetchQueries({ queryKey: ['tasks', 'list'] })
 
     await waitFor(() => expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument())
+    expect(screen.getAllByRole('button', { name: /retry/i })).toHaveLength(1)
     expect(screen.queryByText('Existing task')).toBeNull()
     expect(screen.queryByTestId('task-table')).toBeNull()
   })

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -28,6 +29,8 @@ type Handler struct {
 	cookieName        string
 	cookieSecure      bool
 	integrationBFFURL string
+	// integrationTransport carries the ERP proxy's requests to the BFF.
+	integrationTransport http.RoundTripper
 	// selfRegistration gates public POST /register (DEF-09). Off by default.
 	selfRegistration bool
 }
@@ -59,12 +62,13 @@ func New(cfg Config) *Handler {
 		bffURL = "http://localhost:8091"
 	}
 	return &Handler{
-		svc:               cfg.Service,
-		log:               cfg.Logger,
-		cookieName:        name,
-		cookieSecure:      cfg.CookieSecure,
-		integrationBFFURL: strings.TrimRight(bffURL, "/"),
-		selfRegistration:  cfg.SelfRegistrationEnabled,
+		svc:                  cfg.Service,
+		log:                  cfg.Logger,
+		cookieName:           name,
+		cookieSecure:         cfg.CookieSecure,
+		integrationBFFURL:    strings.TrimRight(bffURL, "/"),
+		integrationTransport: newIntegrationTransport((&net.Dialer{}).DialContext, integrationDialTimeout),
+		selfRegistration:     cfg.SelfRegistrationEnabled,
 	}
 }
 

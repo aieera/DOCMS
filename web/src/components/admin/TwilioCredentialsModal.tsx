@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { getTwilioConfig, saveTwilioConfig, testTwilio } from '@/api/notif-providers'
 import { Button } from '@/components/ui/shadcn/button'
 import { Input } from '@/components/ui/shadcn/input'
+import { isolateLtr } from '@/lib/bidi'
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
   DialogDescription, DialogFooter,
@@ -58,7 +59,7 @@ export function TwilioCredentialsModal({ open, onOpenChange, onSaved }: Props) {
 
   const testMut = useAppMutation({
     mutationFn: () => testTwilio(testPhone),
-    onSuccess: () => toast.success(t('adm.cred.test_sms_sent', { to: testPhone })),
+    onSuccess: () => toast.success(t('adm.cred.test_sms_sent', { to: isolateLtr(testPhone) })),
     onError: (e: Error) => toast.error(e.message || t('adm.cred.err_test')),
   })
 
@@ -117,6 +118,7 @@ export function TwilioCredentialsModal({ open, onOpenChange, onSaved }: Props) {
               <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">{t('adm.cred.send_test_sms')}</p>
               <div className="flex gap-2">
                 <Input
+                  type="tel"
                   value={testPhone}
                   onChange={(e) => setTestPhone(e.target.value)}
                   placeholder="+14155552671"

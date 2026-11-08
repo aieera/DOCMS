@@ -17,9 +17,8 @@
 // What we deliberately don't do:
 //
 //   - Encrypted PDFs (signed PDFs MUST be visible to validators).
-//   - Object-stream-compressed PDFs (PDF 1.5 /ObjStm). Real-world
-//     signed PDFs are flat by convention; we surface a structured
-//     error rather than misreport.
+//   - Embed LTV material into object-stream PDFs (PDF 1.5 /ObjStm).
+//     Verifying them is supported; see objstreams.go.
 //   - Full PDF rendering. We never paint the page; we just verify.
 //
 // All times are UTC. All lookups have a pluggable HTTPClient so
@@ -30,6 +29,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -71,50 +71,55 @@ const (
 	StatusUnknown       CertStatus = "unknown"
 )
 
-// SignatureInfo is one entry per /Sig dict.
+// SignatureInfo is one entry per /Sig dict. The JSON names are the wire
+// contract of /signatures/verify-bytes (PAdESSignatureInfo in
+// web/src/api/signatures.ts).
 type SignatureInfo struct {
-	FieldName      string
-	SignerName     string
-	SignerEmail    string
-	Issuer         string
-	SerialHex      string
-	SignedAt       time.Time
-	Level          Level
-	CertStatus     CertStatus
-	ChainValid     bool
-	TimestampValid bool
-	TamperEvident  bool
-	Reason         string
-	Location       string
+	FieldName      string     `json:"field_name,omitempty"`
+	SignerName     string     `json:"signer_name"`
+	SignerEmail    string     `json:"signer_email,omitempty"`
+	Issuer         string     `json:"issuer,omitempty"`
+	SerialHex      string     `json:"serial_hex,omitempty"`
+	SignedAt       time.Time  `json:"signed_at,omitzero"`
+	Level          Level      `json:"level"`
+	CertStatus     CertStatus `json:"cert_status"`
+	ChainValid     bool       `json:"chain_valid"`
+	TimestampValid bool       `json:"timestamp_valid"`
+	TamperEvident  bool       `json:"tamper_evident"`
+	Reason         string     `json:"reason,omitempty"`
+	Location       string     `json:"location,omitempty"`
 	// Errors hold per-signature error codes; empty when everything
 	// validates cleanly. Codes use a short stable vocabulary
 	// ("digest_mismatch", "chain_unverifiable", "ocsp_revoked",
 	// "tsa_invalid", ...) so the UI can map to copy.
-	Errors []string
+	Errors []string `json:"errors,omitempty"`
 }
 
-// Report is what Verifier.Validate returns for a whole document.
+// Report is what Verifier.Validate returns for a whole document. The JSON
+// names are the wire contract of /signatures/verify-bytes (PAdESReport in
+// web/src/api/signatures.ts).
 type Report struct {
-	SignatureCount int
-	Signatures     []SignatureInfo
+	SignatureCount int             `json:"signature_count"`
+	Signatures     []SignatureInfo `json:"signatures"`
 	// LTVEnabled is true when /DSS is present AND every signature
 	// has a /VRI entry that resolves to OCSP (or CRL) covering
 	// the cert at sign time.
-	LTVEnabled bool
+	LTVEnabled bool `json:"ltv_enabled"`
 	// LTVAge is now - youngest LTV material in the doc. Surfaced
 	// to the UI so a 3-year-old signature shows "LTV from 30 days
 	// ago" if Adobe's annual re-stamp ran. Zero when no LTV.
-	LTVAge time.Duration
-	// TamperEvident: no incremental update after the last signed
-	// revision touched bytes outside ByteRange. False here is the
-	// "document modified after signing" state.
-	TamperEvident bool
+	LTVAge time.Duration `json:"ltv_age,omitempty"`
+	// TamperEvident: every signature still verifies over the bytes it
+	// covers, and no incremental update after the last signed revision
+	// touched bytes outside ByteRange. False here is the "document
+	// modified after signing" state.
+	TamperEvident bool `json:"tamper_evident"`
 	// Errors are document-level codes; per-sig errors live in each
 	// SignatureInfo.Errors.
-	Errors []string
+	Errors []string `json:"errors,omitempty"`
 	// ParsedAt stamps when the report was generated (used by the
 	// frontend "re-validate" UX).
-	ParsedAt time.Time
+	ParsedAt time.Time `json:"parsed_at"`
 }
 
 // Tier reports which validation tier produced the report. UIs that
@@ -135,7 +140,11 @@ var (
 	ErrNoSignatures         = errors.New("pades: no signatures found")
 	ErrTamperedSignature    = errors.New("pades: bytes outside ByteRange were modified")
 	ErrParse                = errors.New("pades: parse error")
-	ErrTSA                  = errors.New("pades: tsa error")
+	// ErrNotPDF is the ErrParse of a file with no %PDF- header at all. It is
+	// its own case because PAdES exists only for PDFs: such a file was never
+	// sealed, it is not a damaged signed document.
+	ErrNotPDF = fmt.Errorf("%w: not a PDF", ErrParse)
+	ErrTSA    = errors.New("pades: tsa error")
 )
 
 // VerifierOptions tunes what counts as a successful chain walk.

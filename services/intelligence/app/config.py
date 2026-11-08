@@ -129,6 +129,16 @@ class Settings(BaseSettings):
     ocr_max_retries: int = 3
     ocr_retry_base_seconds: float = 5.0
     ocr_retry_jitter: float = 0.2
+    # dms.version.ocr_completed.v1 is a reference by default: ids +
+    # `text_in_store: true`, and every consumer reads ocr_results. Document
+    # text must not leave the store: the event is copied verbatim into the
+    # hash-chained audit log, tenant webhooks/event streams and JetStream,
+    # none of which crypto-shredding can erase. An operator may opt back in
+    # to carrying the text once, as `content`, while its JSON-encoded form
+    # fits in this many bytes (clamped to
+    # app.ocr_text.INLINE_TEXT_HARD_CAP_BYTES so the event stays far below
+    # the NATS max_payload of 1 MiB). 0 = never inline (default).
+    ocr_event_inline_text_max_bytes: int = 0
     chunk_size_tokens: int = 512
     chunk_overlap_tokens: int = 64
 
@@ -139,7 +149,26 @@ class Settings(BaseSettings):
     # trimmed by the context budget.
     rag_top_k: int = 8
     rag_rerank_candidates: int = 20
+    # Load the embedder and re-ranker when the API comes up instead of on the
+    # first question: measured at 65 of that question's 68 seconds, on a
+    # container that had to fetch them from Hugging Face. Set false to
+    # restore lazy loading.
+    rag_preload_models: bool = True
     rag_context_max_tokens: int = 6000
+    # Ask's document catalogue (QA finding #2): the permission-filtered list
+    # of documents in scope (title, file type, folder, created date) that
+    # answers "which documents are PDFs / how many / newest". At most
+    # `rag_catalogue_max_rows` rows are read from the DB, newest first.
+    # Whole-scope totals (count, per-type counts, not-indexed count) always
+    # go into the prompt; per-document rows only when the scope has at most
+    # `rag_catalogue_rows_max_scope` documents or retrieval found nothing.
+    # The catalogue's tokens come OUT OF rag_context_max_tokens: next to
+    # excerpts it may use `rag_catalogue_context_share` of it, with no
+    # excerpts all of it. 25 rows of realistic length (~55 tokens each)
+    # fit the 1500-token share, so a small scope is listed in full.
+    rag_catalogue_max_rows: int = 200
+    rag_catalogue_rows_max_scope: int = 25
+    rag_catalogue_context_share: float = 0.25
 
     # Structured field extraction (Workstream "Activate structured field
     # extraction"). When the per-field regex coverage for a document falls

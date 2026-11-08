@@ -8,7 +8,7 @@ export function BillingPage() {
   const { t } = useTranslation('common')
   return (
     <div className="space-y-6">
-      <PageHeader title={t('adm.bill.title')} description={t('adm.bill.description')} />
+      <PageHeader variant="section" title={t('adm.bill.title')} description={t('adm.bill.description')} />
       <EmptyState
         icon={<CreditCard className="h-6 w-6" />}
         title={t('adm.bill.empty')}

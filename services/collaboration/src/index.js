@@ -26,7 +26,8 @@ const redisYjsSub = createClient();
 // Redis doc-room broadcast path. Non-fatal if it fails; WS service
 // still serves connections even without the bridge.
 startAnnotationBridge(redisPub, config.natsUrl, randomUUID())
-  .then(() => console.log(`annotation bridge subscribed to NATS ${config.natsUrl}`))
+  // Log the connected server, never config.natsUrl: it carries the password.
+  .then((nc) => console.log(`annotation bridge subscribed to NATS ${nc.getServer()}`))
   .catch((err) => console.error('annotation bridge failed to start:', err));
 
 const server = createCollabServer({ port: config.port, redisPub, redisSub, redisStore, redisYjsSub });

@@ -7,8 +7,10 @@ Emits:        dms.compliance.completed.v1   (always)
 
 Three detection sources fan in:
   ner       — entities table rows mapped via PII_RISK_MAP / PHI_RISK_MAP
-  pattern   — built-in regex pass over raw OCR text for entities NER
-              under-recalls (SSN, credit-card, IP, DOB markers)
+  pattern   — built-in pass over raw OCR text: regexes for what NER
+              under-recalls (SSN, credit-card, IP, DOB markers), and the
+              validated detectors (phone, IBAN, TRN, Emirates ID), which also
+              let a rescan find them on a version NER saw before they existed
   custom    — tenant-defined regex patterns from compliance_config
 
 Per ADR 0054:
@@ -33,6 +35,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.error_classifier import classify_error_reason
+from app.pii_detectors import detect_pii, luhn_ok
 from app.intel_dedupe import (
     already_completed,
     mark_completed,
@@ -60,7 +63,21 @@ PII_RISK_MAP: dict[str, str] = {
     "PHONE":           "medium",
     "ADDRESS":         "medium",
     "IP_ADDRESS":      "low",
+    # An Emirates ID identifies a person. IBANs and TRNs are printed on every
+    # UAE invoice by design, so they sit below notify_on_high's threshold:
+    # a tenant that wants more sets pii_entity_risk_overrides.
+    "EMIRATES_ID":     "critical",
+    "NATIONAL_ID":     "critical",
+    "IBAN":            "medium",
+    "TRN":             "medium",
+    # What NER calls an account number is any 6 to 18 digits after "Account",
+    # and an invoice prints one as it prints an IBAN. BANK_ACCOUNT above has no
+    # producer today.
+    "ACCOUNT_NUMBER":  "medium",
 }
+
+# NER and the regex pass name the same value differently (see _dedup_against).
+_NER_NAME_FOR_PATTERN = {"NATIONAL_ID": "SSN"}
 
 PHI_RISK_MAP: dict[str, str] = {
     "MEDICAL_RECORD":  "critical",
@@ -77,7 +94,6 @@ REGEX_PATTERNS: dict[str, str] = {
     "SSN":         r"\b\d{3}-\d{2}-\d{4}\b",
     "CREDIT_CARD": r"\b(?:\d{4}[-\s]?){3}\d{4}\b",
     "EMAIL":       r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
-    "PHONE":       r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b",
     "IP_ADDRESS":  r"\b(?:\d{1,3}\.){3}\d{1,3}\b",
     "DOB":         r"\b(?:DOB|Date of Birth|Born)[\s:]+\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}\b",
 }
@@ -150,7 +166,10 @@ async def _run_async(
         # Source 1: NER → mapped entity types.
         ner_findings = _findings_from_ner(entities, cfg)
         # Source 2: built-in regex pass.
-        pattern_findings = _findings_from_regex(ocr_text, REGEX_PATTERNS, cfg, "pattern")
+        pattern_findings = (
+            _findings_from_regex(ocr_text, REGEX_PATTERNS, cfg, "pattern")
+            + _findings_from_detectors(ocr_text, cfg)
+        )
         # Source 3: tenant custom patterns.
         custom_patterns = _validate_custom_patterns(cfg.get("custom_patterns", []))
         custom_findings = _findings_from_regex(ocr_text, custom_patterns, cfg, "custom")
@@ -296,7 +315,8 @@ async def _fetch_ner_entities(tenant_id: str, version_id: str) -> list[dict]:
         {
             "entity_type": (r["entity_type"] or "").upper(),
             "entity_value": r["entity_value"] or "",
-            "confidence": float(r["confidence"] or 0.0),
+            # NULL is a real answer: spaCy gives no score.
+            "confidence": None if r["confidence"] is None else float(r["confidence"]),
             "page_number": 0,
         }
         for r in rows
@@ -362,7 +382,8 @@ def _findings_from_ner(entities: list[dict], cfg: dict) -> list[dict]:
         rec["values"].append(e["entity_value"])
         if e["page_number"]:
             rec["pages"].add(e["page_number"])
-        rec["confidences"].append(e["confidence"])
+        if e["confidence"] is not None:
+            rec["confidences"].append(e["confidence"])
 
     out = []
     for etype, rec in by_type.items():
@@ -375,7 +396,9 @@ def _findings_from_ner(entities: list[dict], cfg: dict) -> list[dict]:
             "entity_category": category,
             "occurrence_count": len(rec["values"]),
             "page_numbers": sorted(rec["pages"]),
-            "confidence": sum(rec["confidences"]) / max(1, len(rec["confidences"])),
+            # None when nothing behind the finding has a score: spaCy gives none.
+            "confidence": (sum(rec["confidences"]) / len(rec["confidences"])
+                           if rec["confidences"] else None),
             "risk_level": risk_level,
             "sample_context": _redacted_sample(rec["values"][0]),
             "detection_source": "ner",
@@ -395,6 +418,8 @@ def _findings_from_regex(text: str, patterns: dict[str, str], cfg: dict,
         except re.error:
             continue
         matches = list(compiled.finditer(text))
+        if source == "pattern" and etype == "CREDIT_CARD":
+            matches = _real_cards(text, matches)
         if not matches:
             continue
         risk = _resolve_risk(etype, cfg)
@@ -419,6 +444,48 @@ def _findings_from_regex(text: str, patterns: dict[str, str], cfg: dict,
             "sample_context": sample,
             "detection_source": source,
             "_values": values,
+        })
+    return out
+
+
+def _real_cards(text: str, matches: list[re.Match]) -> list[re.Match]:
+    """Four groups of four digits run through a spaced IBAN too, and one in ten
+    of those passes Luhn, so a card also has to be outside what detect_pii
+    recognised."""
+    if not matches:
+        return []
+    claimed = [(d.start, d.end) for d in detect_pii(text)]
+    return [
+        m for m in matches
+        if luhn_ok(re.sub(r"\D", "", m.group()))
+        and not any(m.start() < end and m.end() > start for start, end in claimed)
+    ]
+
+
+def _findings_from_detectors(text: str, cfg: dict) -> list[dict]:
+    """One finding per type from the validated detectors. Unlike a regex
+    match these carry their own confidence, from the evidence behind each."""
+    if not text:
+        return []
+    by_type: dict[str, list] = defaultdict(list)
+    for d in detect_pii(text):
+        by_type[d.entity_type.upper()].append(d)
+    out = []
+    for etype, hits in by_type.items():
+        risk = _resolve_risk(etype, cfg)
+        if risk is None:
+            continue
+        risk_level, category = risk
+        out.append({
+            "entity_type": etype,
+            "entity_category": category,
+            "occurrence_count": len(hits),
+            "page_numbers": [],  # full_text, no page resolution
+            "confidence": sum(d.confidence for d in hits) / len(hits),
+            "risk_level": risk_level,
+            "sample_context": _redact_span(text, hits[0].start, hits[0].end),
+            "detection_source": "pattern",
+            "_values": [d.value for d in hits],
         })
     return out
 
@@ -449,8 +516,9 @@ def _dedup_against(patterns: list[dict], ner: list[dict]) -> list[dict]:
     in NER. Avoids double-counting EMAIL etc."""
     ner_pairs = set()
     for f in ner:
+        entity_type = _NER_NAME_FOR_PATTERN.get(f["entity_type"], f["entity_type"])
         for v in f.get("_values", []):
-            ner_pairs.add((f["entity_type"], v))
+            ner_pairs.add((entity_type, v))
     out = []
     for f in patterns:
         kept = [v for v in f.get("_values", []) if (f["entity_type"], v) not in ner_pairs]
@@ -470,7 +538,10 @@ def _redacted_sample(value: str) -> str:
 
 
 def _redact_match(text: str, m: re.Match) -> str:
-    start, end = m.span()
+    return _redact_span(text, *m.span())
+
+
+def _redact_span(text: str, start: int, end: int) -> str:
     lo = max(0, start - SAMPLE_RADIUS)
     hi = min(len(text), end + SAMPLE_RADIUS)
     masked = "▓" * (end - start)
@@ -547,7 +618,8 @@ async def _persist(
                     """,
                     tenant_id, document_id, version_id, f["entity_type"],
                     f["entity_category"], f["occurrence_count"], f["page_numbers"],
-                    float(f["confidence"]), f["risk_level"], f.get("sample_context") or "",
+                    None if f["confidence"] is None else float(f["confidence"]),
+                    f["risk_level"], f.get("sample_context") or "",
                     f.get("detection_source", "ner"),
                 )
 

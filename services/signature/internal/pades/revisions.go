@@ -26,12 +26,20 @@ import (
 // An appended region passes when all of these hold:
 //
 //   - it ends with %%EOF (whitespace after it is tolerated);
-//   - it has at least one classic xref table, every xref table in it
-//     parses, every startxref in it points at one, and it contains no
-//     cross-reference stream (those cannot be checked without decoding);
+//   - it has at least one xref section, classic or stream, every one
+//     parses, and every startxref in it points at one of its own; a
+//     cross-reference stream no startxref reaches, a hybrid /XRefStm or an
+//     object stream is refused, and so is an object that does not parse
+//     (objstreams.go);
+//   - each section's trailer parses, and its /Prev names the section before
+//     it, the first one the section the signed revision's last startxref
+//     names: a reader follows that chain, so a gap in it would drop a signed
+//     revision. No trailer may add /Encrypt or shrink /Size;
 //   - every in-use xref entry points at a header of that object inside
-//     the region, and no entry frees an object that existed before;
-//   - every /Root in it names the catalog object in use before;
+//     the region, no entry frees an object that existed before, and none
+//     places an object in an object stream;
+//   - every /Root in it names the catalog the signed revision's trailer
+//     names;
 //   - every object it defines is either new, or a redefinition of one of
 //     the objects below, identified by where the previous revision
 //     references it — never by the keys it happens to carry:
@@ -49,7 +57,16 @@ import (
 //
 // New objects are not inspected: they can only change the document if an
 // existing object is changed to reference them, and those changes are
-// exactly what the rules above restrict.
+// exactly what the rules above restrict. That needs the number to be truly
+// new, so a number the earlier revisions already reference is refused: it
+// would give a dangling reference content after signing.
+//
+// All of that compares the update with what the signer saw, which only the
+// signed revision's own cross-reference chain says. So the chain is walked
+// the way a reader walks it (readSignedXref), and any of it this package
+// cannot follow fails the check: an unreadable section, or an entry that
+// does not land on a definition it can read. The file scan alone would miss
+// what an author hides from it, and a hidden object looks new.
 
 // gapIsContents reports whether the signed ranges start at byte 0 and the
 // unsigned gap between them is exactly this signature's /Contents hex
@@ -66,6 +83,11 @@ const (
 	maxIndexedObjects = 1 << 20
 	maxXrefEntries    = 1 << 20
 	maxValueDepth     = 32
+	// maxLexed caps what the value lexer reads over one document. One value
+	// may run to maxDictWalk and values may overlap, so the file size does
+	// not bound the sum. An honest document reads each object about once,
+	// plus its decoded object streams.
+	maxLexed = 4 * maxStreamInflate
 )
 
 // The whole-file scans below use bytes.Index on a literal and then check
@@ -76,6 +98,7 @@ var (
 	startxrefRE = regexp.MustCompile(`startxref\s+(\d+)`)
 	rootRefRE2  = regexp.MustCompile(`/Root\s+(\d+)\s+(\d+)\s+R`)
 	infoRefRE   = regexp.MustCompile(`/Info\s+(\d+)\s+(\d+)\s+R`)
+	trailerRE   = regexp.MustCompile(`trailer\s*(?:<<|%)`)
 )
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
@@ -176,39 +199,76 @@ func scanXRefNames(raw []byte) []int {
 type objDef struct{ num, off int }
 
 type xrefEntry struct {
-	num  int
-	off  int64
-	free bool
-	at   int // offset of the section's "xref" keyword
+	num    int
+	off    int64
+	free   bool
+	packed bool // a cross-reference stream's type 2 entry: lives in an object stream
+	box    int  // packed: the number of that object stream
+	index  int  // packed: the object's place in it
+	at     int  // offset of the section's "xref" keyword, or of its stream object
 }
 
 type posRef struct{ at, val int }
 
 // revIndex is built once per document and shared by every signature.
 type revIndex struct {
+	ctx       context.Context // the running validation: read stops with it
+	lexed     int             // bytes read: see maxLexed
 	tooBig    bool
 	defs      []objDef      // every "N G obj" header, by offset
-	byNum     map[int][]int // object number → header offsets, ascending
+	byNum     map[int][]int // object number → header offsets, ascending; a compressed definition counts at its object stream's header
 	sections  []int         // offsets of parsed xref tables
 	isSection map[int]bool
 	badXref   []int // offsets of xref tables that did not parse
 	entries   []xrefEntry
 	startxref []posRef // at → target offset
-	roots     []posRef // at → catalog object number
+	roots     []posRef // at → catalog object number, by text scan
 	infos     []posRef // at → document-info object number
 	xrefStrm  []int
 	dicts     map[int]*pdfValue // header offset → parsed dict (nil: not a dict)
+	trailers  map[int]*pdfValue // section offset → its trailer, or stream dict; absent when unreadable
+	ownTrail  map[int]bool      // offsets of the "trailer" keywords that close a section
+	unread    map[int]bool      // header offsets of objects that did not parse
+
+	// Object streams and their decode budget (objstreams.go). packed is
+	// filled by indexObjectStreams, which every later-revision check runs
+	// first; until then byNum holds only plain objects.
+	packed     map[packKey]*packedObj
+	firstRef   map[int]int // object number → offset of the first definition referencing it
+	inflated   int
+	packedDone bool
+	packedErr  error
 }
 
-func (d *parsedDoc) revisions() *revIndex {
+func (d *parsedDoc) revisions(ctx context.Context) *revIndex {
 	if d.rev == nil {
-		d.rev = buildRevIndex(d.Bytes)
+		d.rev = buildRevIndex(ctx, d.Bytes)
 	}
+	d.rev.ctx = ctx
 	return d.rev
 }
 
-func buildRevIndex(raw []byte) *revIndex {
-	ix := &revIndex{byNum: map[int][]int{}, isSection: map[int]bool{}, dicts: map[int]*pdfValue{}}
+// read lexes one value, within the validation's deadline and the document's
+// budget. Everything this file reads from the input goes through here, so an
+// object reached from any loop stops with the rest: failing to read it fails
+// the check.
+func (ix *revIndex) read(lx *pdfLexer) (pdfValue, error) {
+	if err := ix.ctx.Err(); err != nil {
+		return pdfValue{}, err
+	}
+	if ix.lexed > maxLexed {
+		return pdfValue{}, errTooMuchToRead
+	}
+	start := lx.i
+	v, err := lx.value()
+	ix.lexed += lx.i - start
+	return v, err
+}
+
+func buildRevIndex(ctx context.Context, raw []byte) *revIndex {
+	ix := &revIndex{ctx: ctx, byNum: map[int][]int{}, isSection: map[int]bool{}, dicts: map[int]*pdfValue{},
+		packed: map[packKey]*packedObj{}, firstRef: map[int]int{},
+		trailers: map[int]*pdfValue{}, ownTrail: map[int]bool{}, unread: map[int]bool{}}
 	ix.defs = scanObjHeaders(raw, maxIndexedObjects)
 	if len(ix.defs) > maxIndexedObjects {
 		ix.tooBig = true
@@ -218,7 +278,7 @@ func buildRevIndex(raw []byte) *revIndex {
 		ix.byNum[d.num] = append(ix.byNum[d.num], d.off)
 	}
 	for _, at := range scanKeyword(raw, "xref") {
-		entries, ok := parseXrefSection(raw, at, maxXrefEntries-len(ix.entries))
+		entries, trailerAt, ok := parseXrefSection(raw, at, maxXrefEntries-len(ix.entries))
 		if !ok {
 			ix.badXref = append(ix.badXref, at)
 			continue
@@ -226,6 +286,10 @@ func buildRevIndex(raw []byte) *revIndex {
 		ix.sections = append(ix.sections, at)
 		ix.isSection[at] = true
 		ix.entries = append(ix.entries, entries...)
+		ix.ownTrail[trailerAt] = true
+		if t, err := ix.read(newLexer(raw, trailerAt+len("trailer"))); err == nil && t.kind == 'd' {
+			ix.trailers[at] = &t
+		}
 	}
 	for _, m := range startxrefRE.FindAllSubmatchIndex(raw, -1) {
 		v, err := strconv.ParseInt(string(raw[m[2]:m[3]]), 10, 64)
@@ -247,12 +311,14 @@ func buildRevIndex(raw []byte) *revIndex {
 		}
 	}
 	ix.xrefStrm = scanXRefNames(raw)
+	ix.indexXrefStreams(raw)
 	return ix
 }
 
 // parseXrefSection parses a classic cross-reference table starting at the
-// "xref" keyword at offset at, up to its "trailer" keyword.
-func parseXrefSection(raw []byte, at, budget int) ([]xrefEntry, bool) {
+// "xref" keyword at offset at, up to its "trailer" keyword, and returns that
+// keyword's offset.
+func parseXrefSection(raw []byte, at, budget int) (entries []xrefEntry, trailerAt int, ok bool) {
 	i := at + len("xref")
 	var out []xrefEntry
 	skip := func() {
@@ -275,30 +341,30 @@ func parseXrefSection(raw []byte, at, budget int) ([]xrefEntry, bool) {
 	for {
 		skip()
 		if bytes.HasPrefix(raw[i:], []byte("trailer")) {
-			return out, true
+			return out, i, true
 		}
 		first, ok := digits(0)
 		if !ok {
-			return nil, false
+			return nil, 0, false
 		}
 		skip()
 		count, ok := digits(0)
 		if !ok || count > int64(budget-len(out)) {
-			return nil, false
+			return nil, 0, false
 		}
 		for k := int64(0); k < count; k++ {
 			skip()
 			off, ok := digits(10)
 			if !ok {
-				return nil, false
+				return nil, 0, false
 			}
 			skip()
 			if _, ok := digits(5); !ok {
-				return nil, false
+				return nil, 0, false
 			}
 			skip()
 			if i >= len(raw) || (raw[i] != 'n' && raw[i] != 'f') {
-				return nil, false
+				return nil, 0, false
 			}
 			out = append(out, xrefEntry{num: int(first + k), off: off, free: raw[i] == 'f', at: at})
 			i++
@@ -323,7 +389,7 @@ func (ix *revIndex) latestDict(raw []byte, num int) *pdfValue {
 	if !ok {
 		return nil
 	}
-	return ix.dictAt(raw, off)
+	return ix.dictAt(raw, num, off)
 }
 
 // headerAt reports whether an "num G obj" header starts at off.
@@ -343,23 +409,18 @@ func headerAt(raw []byte, off int64, num int) bool {
 	return err == nil && n == num
 }
 
-// dictAt parses the top-level value of the object whose header starts at
-// off; nil when it is not a dictionary or does not parse.
-func (ix *revIndex) dictAt(raw []byte, off int) *pdfValue {
+// dictAt returns the definition of object num found at off in byNum, as a
+// dictionary; nil when it is not one or does not parse.
+func (ix *revIndex) dictAt(raw []byte, num, off int) *pdfValue {
+	if p, ok := ix.packed[packKey{num, off}]; ok {
+		return p.dict
+	}
 	if v, ok := ix.dicts[off]; ok {
 		return v
 	}
 	var out *pdfValue
-	end := off + 48
-	if end > len(raw) {
-		end = len(raw)
-	}
-	if m := objHeadRE.FindIndex(raw[off:end]); m != nil {
-		lx := newLexer(raw, off+m[1])
-		if v, err := lx.value(); err == nil && v.kind == 'd' {
-			readStreamSpan(raw, off+m[1], lx.i, &v)
-			out = &v
-		}
+	if v, ok := ix.objAt(raw, off); ok && v.kind == 'd' {
+		out = v
 	}
 	ix.dicts[off] = out
 	return out
@@ -372,12 +433,13 @@ func (ix *revIndex) dictAt(raw []byte, off int) *pdfValue {
 // (spanOK) only when the stream is unambiguous (see landedStream); there
 // is no fallback scan for `endstream`.
 func readStreamSpan(raw []byte, start, i int, v *pdfValue) {
-	isStream, _, end, ok := landedStream(raw, i, v)
+	isStream, body, end, ok := landedStream(raw, i, v)
 	if !isStream {
 		return
 	}
 	v.stream = true
 	if ok {
+		v.body = body
 		v.span, v.spanOK = bytes.TrimFunc(raw[start:end], isPDFWhiteRune), true
 	}
 }
@@ -392,9 +454,9 @@ func isPDFWhiteRune(r rune) bool { return r < 0x80 && isPDFWhite(byte(r)) } // #
 // /Length is ambiguous: readers that honor /Length and readers that scan
 // for `endstream` can see different bodies, so callers must fail closed.
 func landedStream(raw []byte, i int, v *pdfValue) (isStream bool, body []byte, end int, ok bool) {
-	for i < len(raw) && isPDFWhite(raw[i]) {
-		i++
-	}
+	lx := &pdfLexer{b: raw, i: i, limit: len(raw)}
+	lx.skipWS() // comments too: a reader's tokenizer takes those between the dict and the keyword
+	i = lx.i
 	if !bytes.HasPrefix(raw[i:], []byte("stream")) {
 		return false, nil, 0, false
 	}
@@ -404,12 +466,8 @@ func landedStream(raw []byte, i int, v *pdfValue) (isStream bool, body []byte, e
 	} else if p < len(raw) && (raw[p] == '\n' || raw[p] == '\r') {
 		p++
 	}
-	l, has := v.dict["/Length"]
-	if !has || l.kind != 'N' {
-		return true, nil, 0, false
-	}
-	n, err := strconv.Atoi(l.canon)
-	if err != nil || n < 0 || n > len(raw)-p {
+	n, has := intOf(v.dict["/Length"])
+	if !has || n > len(raw)-p {
 		return true, nil, 0, false
 	}
 	q := p + n
@@ -530,11 +588,11 @@ func (ix *revIndex) collectDSS(raw []byte, cat *pdfValue, limit int, rc *revCtx)
 // catalog in force before it (DSS reuses known certificate, OCSP and CRL
 // objects when it writes a new /DSS). Pointing a /DSS at any other signed
 // object is refused, whether or not that object is rewritten.
-func (ix *revIndex) dssRefsAllowed(raw []byte, rc *revCtx, root, from int) error {
+func (ix *revIndex) dssRefsAllowed(ctx context.Context, raw []byte, rc *revCtx, root, from int) error {
 	var cats []*pdfValue
 	for _, off := range ix.byNum[root] {
 		if off >= from {
-			if d := ix.dictAt(raw, off); d != nil {
+			if d := ix.dictAt(raw, root, off); d != nil {
 				cats = append(cats, d)
 			}
 		}
@@ -543,6 +601,9 @@ func (ix *revIndex) dssRefsAllowed(raw []byte, rc *revCtx, root, from int) error
 		cats = append(cats, d)
 	}
 	for _, cat := range cats {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		reach := newRevCtx(root)
 		ix.collectDSS(raw, cat, len(raw)+1, reach)
 		var bad []int
@@ -572,7 +633,7 @@ func laterRevisionsAllowed(ctx context.Context, doc *parsedDoc, from int) error 
 	if from >= len(raw) {
 		return nil
 	}
-	ix := doc.revisions()
+	ix := doc.revisions(ctx)
 	if ix.tooBig {
 		return errors.New("too many objects to check the later revisions")
 	}
@@ -580,10 +641,11 @@ func laterRevisionsAllowed(ctx context.Context, doc *parsedDoc, from int) error 
 	if !bytes.HasSuffix(trimmed, []byte("%%EOF")) || len(trimmed)-len("%%EOF") < from {
 		return errors.New("appended bytes are not a complete incremental update")
 	}
-	for _, p := range ix.xrefStrm {
-		if p >= from {
-			return errors.New("later revision uses a cross-reference stream")
-		}
+	if err := ix.indexObjectStreams(ctx, raw); err != nil {
+		return err
+	}
+	if err := ix.tailStructureAllowed(ctx, raw, from); err != nil {
+		return err
 	}
 	for _, p := range ix.badXref {
 		if p >= from {
@@ -605,15 +667,14 @@ func laterRevisionsAllowed(ctx context.Context, doc *parsedDoc, from int) error 
 		}
 	}
 
-	root := -1
-	for _, r := range ix.roots {
-		if r.at < from {
-			root = r.val
-		}
+	sx, err := ix.readSignedXref(raw, from)
+	if err != nil {
+		return err
 	}
-	if root < 0 {
-		return errors.New("no catalog reference before the later revisions")
+	if err := ix.tailChainAllowed(raw, from, sections, sx); err != nil {
+		return err
 	}
+	root := sx.root
 	for _, r := range ix.roots {
 		if r.at >= from && r.val != root {
 			return fmt.Errorf("later revision replaces the catalog (object %d → %d)", root, r.val)
@@ -632,6 +693,9 @@ func laterRevisionsAllowed(ctx context.Context, doc *parsedDoc, from int) error 
 			}
 			continue
 		}
+		if e.packed {
+			return fmt.Errorf("later revision places object %d in an object stream", e.num)
+		}
 		if e.off < int64(from) || !headerAt(raw, e.off, e.num) {
 			return fmt.Errorf("later xref entry for object %d does not point at it inside the update", e.num)
 		}
@@ -641,7 +705,7 @@ func laterRevisionsAllowed(ctx context.Context, doc *parsedDoc, from int) error 
 		tail = append(tail, def{ix.defs[k].num, ix.defs[k].off})
 	}
 	rc := ix.buildRevCtx(raw, root, from)
-	if err := ix.dssRefsAllowed(raw, rc, root, from); err != nil {
+	if err := ix.dssRefsAllowed(ctx, raw, rc, root, from); err != nil {
 		return err
 	}
 	seen := map[int]bool{}
@@ -655,7 +719,13 @@ func laterRevisionsAllowed(ctx context.Context, doc *parsedDoc, from int) error 
 		}
 		prevOff, existed := ix.lastDefBefore(d.num, from)
 		if !existed {
+			if at, seen := ix.firstRef[d.num]; seen && at < from {
+				return fmt.Errorf("later revision defines object %d, which the signed revision already references", d.num)
+			}
 			continue // a new object
+		}
+		if at, listed := sx.where[d.num]; !listed || at != prevOff {
+			return fmt.Errorf("later revision redefines object %d, and the signed cross-reference does not name its last definition", d.num)
 		}
 		if err := ix.redefinitionAllowed(raw, rc, d.num, prevOff, d.off, from); err != nil {
 			return err
@@ -664,11 +734,205 @@ func laterRevisionsAllowed(ctx context.Context, doc *parsedDoc, from int) error 
 	return nil
 }
 
+// signedXref is what a reader resolved in the signed revision.
+type signedXref struct {
+	head  int         // the section its last startxref names
+	root  int         // the catalog that section's trailer names
+	size  int         // that trailer's /Size
+	where map[int]int // object number → header offset in force; a compressed object's is its object stream's
+}
+
+// readSignedXref walks the cross-reference chain in force before from and
+// resolves every in-use entry, or says why it cannot.
+func (ix *revIndex) readSignedXref(raw []byte, from int) (*signedXref, error) {
+	sx := &signedXref{head: -1, where: map[int]int{}}
+	for _, s := range ix.startxref {
+		if s.at < from {
+			sx.head = s.val
+		}
+	}
+	chain, err := ix.signedChain(sx.head, from)
+	if err != nil {
+		return nil, err
+	}
+	trailer := ix.trailers[sx.head]
+	r := trailer.dict["/Root"]
+	if r.kind != 'r' {
+		return nil, errors.New("no catalog reference before the later revisions")
+	}
+	sx.root = r.ref
+	sx.size, _ = intOf(trailer.dict["/Size"])
+	inForce := ix.entriesInForce(chain)
+	for num, e := range inForce {
+		if err := ix.ctx.Err(); err != nil {
+			return nil, err
+		}
+		// A reader takes an in-use entry at offset 0 for a free one.
+		if e.free || num == 0 || (!e.packed && e.off == 0) {
+			continue
+		}
+		at, err := ix.resolveEntry(raw, e, inForce)
+		if err != nil {
+			return nil, err
+		}
+		sx.where[num] = at
+	}
+	return sx, nil
+}
+
+// signedChain returns the sections a reader consults from head, in its order:
+// each section, then its /XRefStm, then its /Prev (ISO 32000-1 7.5.8.4). A
+// section reached twice is skipped, as a reader does.
+func (ix *revIndex) signedChain(head, from int) ([]int, error) {
+	var chain []int
+	seen := map[int]bool{}
+	for queue := []int{head}; len(queue) > 0; queue = queue[1:] {
+		at := queue[0]
+		if seen[at] {
+			continue
+		}
+		seen[at] = true
+		t := ix.trailers[at]
+		if at >= from || t == nil {
+			return nil, fmt.Errorf("the signed revision's cross-reference at %d cannot be read", at)
+		}
+		chain = append(chain, at)
+		for _, key := range []string{"/XRefStm", "/Prev"} {
+			v, has := t.dict[key]
+			if !has {
+				continue
+			}
+			n, ok := intOf(v)
+			if !ok {
+				return nil, fmt.Errorf("the signed revision's cross-reference at %d has an unreadable %s", at, key)
+			}
+			queue = append(queue, n)
+		}
+	}
+	return chain, nil
+}
+
+// entriesInForce keeps, for each object, the entry a reader meets first.
+func (ix *revIndex) entriesInForce(chain []int) map[int]xrefEntry {
+	rank := make(map[int]int, len(chain))
+	for i, at := range chain {
+		rank[at] = i
+	}
+	inForce := map[int]xrefEntry{}
+	for _, e := range ix.entries {
+		r, onChain := rank[e.at]
+		if !onChain {
+			continue
+		}
+		if have, ok := inForce[e.num]; !ok || r < rank[have.at] {
+			inForce[e.num] = e
+		}
+	}
+	return inForce
+}
+
+// resolveEntry returns the header offset of what e names. A compressed object
+// is matched by its place in the stream as well as its number: a reader goes
+// by the place the entry gives and does not compare the number.
+func (ix *revIndex) resolveEntry(raw []byte, e xrefEntry, inForce map[int]xrefEntry) (int, error) {
+	if !e.packed {
+		at, ok := ix.defAt(raw, e.off, e.num)
+		if !ok {
+			return 0, fmt.Errorf("signed object %d cannot be read where the cross-reference puts it", e.num)
+		}
+		return at, nil
+	}
+	box, inUse := inForce[e.box]
+	if !inUse || box.free || box.packed {
+		return 0, fmt.Errorf("signed object %d names object stream %d, which is not in use", e.num, e.box)
+	}
+	at, ok := ix.defAt(raw, box.off, e.box)
+	if !ok {
+		return 0, fmt.Errorf("signed object %d lives in object stream %d, which cannot be read", e.num, e.box)
+	}
+	if p := ix.packed[packKey{e.num, at}]; p == nil || p.index != e.index || p.unread {
+		return 0, fmt.Errorf("signed object %d cannot be read at place %d of object stream %d", e.num, e.index, e.box)
+	}
+	return at, nil
+}
+
+// defAt returns the header an entry's offset lands on, past any white space
+// the writer left before it; false unless that is a readable definition of num.
+func (ix *revIndex) defAt(raw []byte, off int64, num int) (int, bool) {
+	if off <= 0 || off >= int64(len(raw)) {
+		return 0, false
+	}
+	at := int(off)
+	for at < len(raw) && isPDFWhite(raw[at]) {
+		at++
+	}
+	k := sort.Search(len(ix.defs), func(i int) bool { return ix.defs[i].off >= at })
+	if k == len(ix.defs) || ix.defs[k].off != at || ix.defs[k].num != num || ix.unread[at] {
+		return 0, false
+	}
+	return at, true
+}
+
+// tailChainAllowed checks the update's trailers. A startxref is what a reader
+// follows, so each one must name a section of the update that continues the
+// chain, and nothing may stand beside that chain: a section no startxref
+// reaches, a startxref too odd for the scan to read, or a trailer no section
+// owns, which a reader recovering a damaged file would still pick up.
+func (ix *revIndex) tailChainAllowed(raw []byte, from, sections int, sx *signedXref) error {
+	prev, size, reached := sx.head, sx.size, 0
+	for _, s := range ix.startxref {
+		if s.at < from {
+			continue
+		}
+		t := ix.trailers[s.val]
+		if s.val < from || t == nil {
+			return errors.New("later startxref does not name a readable section of the update")
+		}
+		if err := trailerAllowed(t, sx.root, prev, size); err != nil {
+			return err
+		}
+		prev = s.val
+		size, _ = intOf(t.dict["/Size"])
+		reached++
+	}
+	if reached != sections || bytes.Count(raw[from:], []byte("startxref")) != reached {
+		return errors.New("later revision has a cross-reference section no startxref reaches")
+	}
+	for _, m := range trailerRE.FindAllIndex(raw[from:], -1) {
+		if !ix.ownTrail[from+m[0]] {
+			return errors.New("later revision has a trailer that closes no cross-reference section")
+		}
+	}
+	return nil
+}
+
+// trailerAllowed checks one trailer of an update (or a cross-reference
+// stream's dict, which is one) by its parsed keys, so a name escape cannot
+// slip past. /Encrypt would decrypt the signed bytes into something else.
+func trailerAllowed(t *pdfValue, root, prev, size int) error {
+	if r := t.dict["/Root"]; r.kind != 'r' || r.ref != root {
+		return fmt.Errorf("later revision replaces the catalog (object %d → %q)", root, r.canon)
+	}
+	if _, has := t.dict["/XRefStm"]; has {
+		return errors.New("later revision uses a hybrid cross-reference")
+	}
+	if _, has := t.dict["/Encrypt"]; has {
+		return errors.New("later revision encrypts the document")
+	}
+	if p, ok := intOf(t.dict["/Prev"]); !ok || p != prev {
+		return fmt.Errorf("later revision does not chain to the section at %d", prev)
+	}
+	if n, ok := intOf(t.dict["/Size"]); !ok || n < size {
+		return errors.New("later revision shrinks the object table")
+	}
+	return nil
+}
+
 // redefinitionAllowed checks one object that a later revision redefines.
 // Which rule applies is decided by where the previous revision references
 // the object (rc), not by the keys the object carries.
 func (ix *revIndex) redefinitionAllowed(raw []byte, rc *revCtx, num, prevOff, curOff, from int) error {
-	prev, cur := ix.dictAt(raw, prevOff), ix.dictAt(raw, curOff)
+	prev, cur := ix.dictAt(raw, num, prevOff), ix.dictAt(raw, num, curOff)
 	if prev == nil || cur == nil {
 		return fmt.Errorf("later revision rewrites object %d", num)
 	}
@@ -712,6 +976,12 @@ func (ix *revIndex) redefinitionAllowed(raw []byte, rc *revCtx, num, prevOff, cu
 			// A signed field may only be re-emitted unchanged: a new
 			// /AP, /Rect or /F would paint over the signed page.
 			return fmt.Errorf("later revision changes signed field %d", num)
+		}
+		// Not signed yet: the keys signing writes (PDFBox writes these), no
+		// others. /FT /Sig is the author's to put on any dict, a page or a
+		// page tree included, so it may not allow more than that.
+		if !equalExcept(prev, cur, "/V", "/AP", "/Rect", "/F", "/P") {
+			return fmt.Errorf("later revision changes signature field %d beyond signing it", num)
 		}
 		return nil
 	case pt == "/Page" && ct == "/Page":
@@ -878,7 +1148,7 @@ func (ix *revIndex) resolveDict(raw []byte, v pdfValue, limit int) *pdfValue { /
 		if !ok {
 			return nil
 		}
-		return ix.dictAt(raw, off)
+		return ix.dictAt(raw, v.ref, off)
 	}
 	return nil
 }
@@ -1003,6 +1273,7 @@ type pdfValue struct {
 	dict  map[string]pdfValue
 	// Set by dictAt for a top-level object followed by `stream`.
 	stream bool
+	body   []byte // the raw stream body; set with spanOK
 	span   []byte // see readStreamSpan
 	spanOK bool
 }
@@ -1014,7 +1285,10 @@ func (v *pdfValue) nameOf(key string) string {
 	return ""
 }
 
-var errValue = errors.New("pades: malformed PDF value")
+var (
+	errValue         = errors.New("pades: malformed PDF value")
+	errTooMuchToRead = errors.New("pades: document needs too much parsing to check")
+)
 
 type pdfLexer struct {
 	b     []byte

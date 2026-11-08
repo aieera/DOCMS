@@ -30,8 +30,19 @@ describe('AskCard', () => {
     expect(screen.getByText('Get answers from the documents you can see')).toBeInTheDocument()
     expect(box()).toHaveAttribute('placeholder', 'e.g. Which documents are still in draft?')
     expect(box()).toHaveAttribute('rows', '3')
-    expect(screen.getByText('Press Enter to ask')).toBeInTheDocument()
+    // QA #6: the same keyboard hint as the Ask page's composer.
+    expect(screen.getByTestId('composer-hint')).toHaveTextContent('Enter to send · Shift+Enter for a new line')
+    expect(box()).toHaveAttribute('aria-describedby', screen.getByTestId('composer-hint').id)
     expect(screen.getByRole('button', { name: 'Ask' })).toBeInTheDocument()
+  })
+
+  it('a press anywhere on the composer (the hint, the gaps) focuses the box; the Ask button keeps its click', async () => {
+    const user = userEvent.setup()
+    render(<AskCard />)
+    await user.click(screen.getByTestId('composer-hint'))
+    expect(box()).toHaveFocus()
+    await user.click(screen.getByTestId('ask-card-composer'))
+    expect(box()).toHaveFocus()
   })
 
   it('shows a visible label tied to the box, not a hidden one', () => {
@@ -58,7 +69,7 @@ describe('AskCard', () => {
   it('lets the browser pick the text direction and pins the footer to the card bottom', () => {
     render(<AskCard />)
     expect(box()).toHaveAttribute('dir', 'auto')
-    expect(screen.getByText('Press Enter to ask').parentElement).toHaveClass('mt-auto')
+    expect(screen.getByTestId('composer-hint').parentElement).toHaveClass('mt-auto')
   })
 
   it('caps the box at the Ask page limit', () => {
@@ -146,7 +157,7 @@ describe('AskCard', () => {
     expect(screen.getByRole('textbox', { name: 'سؤالك' })).toHaveAttribute(
       'placeholder', 'مثال: ما المستندات التي لا تزال مسودة؟',
     )
-    expect(screen.getByText('اضغط Enter للسؤال')).toBeInTheDocument()
+    expect(screen.getByTestId('composer-hint')).toHaveTextContent('Enter للإرسال · Shift+Enter لسطر جديد')
     expect(screen.getByRole('button', { name: 'اسأل' })).toBeInTheDocument()
   })
 })

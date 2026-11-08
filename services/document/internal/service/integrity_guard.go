@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/aieera/sedoc/services/document/internal/model"
 	"github.com/aieera/sedoc/services/document/internal/repository"
 )
 
@@ -25,6 +26,27 @@ func (s *DocumentService) ClaimBlobTx(ctx context.Context, tx pgx.Tx, tenantID, 
 // (repository.LockDocument) so a hold committed concurrently is seen.
 func (s *DocumentService) AssertNotHeldTx(ctx context.Context, tx pgx.Tx, tenantID, docID uuid.UUID, op string) error {
 	return s.assertNotHeld(ctx, tx, tenantID, docID, op)
+}
+
+// AssertNotLockedTx exposes the immutability gates CreateVersion applies after
+// the hold gate: a declared record and an unexpired WORM lock take no new
+// version.
+func (s *DocumentService) AssertNotLockedTx(ctx context.Context, tx pgx.Tx, tenantID, docID uuid.UUID) error {
+	if err := s.blockedByRecord(ctx, tenantID, docID); err != nil {
+		return err
+	}
+	return blockedByWORMTx(ctx, tx, tenantID, docID)
+}
+
+// ReopenApprovedTx exposes reopenApprovedTx to sibling write paths that link a
+// version themselves (bulk import). Call it before moving the head, and after
+// locking the document.
+func (s *DocumentService) ReopenApprovedTx(ctx context.Context, tx pgx.Tx, tenantID, userID, docID uuid.UUID, v *model.Version) error {
+	doc, err := s.repos.Documents.GetByID(ctx, tx, tenantID, docID)
+	if err != nil {
+		return err
+	}
+	return s.reopenApprovedTx(ctx, tx, tenantID, userID, doc, v)
 }
 
 // lockDocumentTx row-locks a document (repository.LockDocument) for write

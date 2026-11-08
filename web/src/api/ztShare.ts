@@ -1,5 +1,6 @@
 // Zero-trust view-only share — ADR 0098 §18 F2.
 import { api } from './client'
+import { csrfHeaders } from '@/lib/csrf'
 
 export interface ZTCreateRequest {
   document_id: string
@@ -89,7 +90,7 @@ export async function postZTTelemetry(
 ) {
   await fetch(`/api/v1/zt/${tokenId}/telemetry`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
     body: JSON.stringify(body),
     // best-effort; don't fail the viewer if telemetry can't reach the server
     keepalive: true,

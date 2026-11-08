@@ -32,7 +32,15 @@ export interface CompareRequest {
   granularity?: 'paragraph' | 'word' | 'semantic'
 }
 
-export async function compareDocuments(req: CompareRequest) {
-  const { data } = await api.post<CompareResponse>('/compare', req)
+/** The 422 of `POST /compare`: one side has no extracted text to diff (`side` is `a` or `b`). */
+export interface CompareRefusal {
+  side?: 'a' | 'b'
+  reason?: 'no_canonical_text'
+}
+
+// `suppressErrorToast` (client-side only): the dialog says why in place, so the client's own toast
+// would be a second message for it. The request is unchanged.
+export async function compareDocuments(req: CompareRequest, opts?: { suppressErrorToast?: boolean }) {
+  const { data } = await api.post<CompareResponse>('/compare', req, opts as Parameters<typeof api.post>[2])
   return data
 }

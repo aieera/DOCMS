@@ -1,5 +1,6 @@
 import type { FacetBucket } from '@/types/api'
 import type { Task } from '@/api/tasks'
+import { intlLocale } from '@/lib/formatters'
 
 export interface Point { label: string; iso: string; value: number }
 export interface Slice { key: string; label: string; value: number; share: number }
@@ -8,9 +9,38 @@ export interface Slice { key: string; label: string; value: number; share: numbe
 // 1st, and without it any viewer west of UTC (all of the Americas) sees
 // the instant roll back to the previous local day, mislabelling every
 // bar one month early.
-const MONTH_LABEL = new Intl.DateTimeFormat(undefined, { month: 'short', timeZone: 'UTC' })
+//
+// The locale is intlLocale() (the UI language, Latin digits), read per call:
+// a formatter built once at import would keep the language the page loaded
+// in. Constructing one is expensive, so keep one per locale.
+const monthFmts = new Map<string, Intl.DateTimeFormat>()
+function monthLabel(d: Date): string {
+  const locale = intlLocale()
+  let f = monthFmts.get(locale)
+  if (!f) {
+    f = new Intl.DateTimeFormat(locale, { month: 'short', timeZone: 'UTC' })
+    monthFmts.set(locale, f)
+  }
+  return f.format(d)
+}
 
 const monthKey = (d: Date) => `${d.getUTCFullYear()}-${d.getUTCMonth()}`
+
+const monthYearFmts = new Map<string, Intl.DateTimeFormat>()
+/**
+ * A point's month with its year, "Sep 2026" (QA #15): what the busiest month and the window's ends
+ * are named by, since a 12-month window spans two years. Read from the point's `iso`, in the UI
+ * language, UTC like `monthLabel`.
+ */
+export function monthYearLabel(iso: string): string {
+  const locale = intlLocale()
+  let f = monthYearFmts.get(locale)
+  if (!f) {
+    f = new Intl.DateTimeFormat(locale, { month: 'short', year: 'numeric', timeZone: 'UTC' })
+    monthYearFmts.set(locale, f)
+  }
+  return f.format(new Date(iso))
+}
 
 /**
  * Turns the `created_at` date_histogram facet into the last `months`
@@ -48,7 +78,7 @@ export function monthSeries(
     // Date.UTC rolls a negative month back into the previous year.
     const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - back, 1))
     points.push({
-      label: MONTH_LABEL.format(start),
+      label: monthLabel(start),
       iso: start.toISOString(),
       value: counts.get(monthKey(start)) ?? 0,
     })
@@ -64,6 +94,24 @@ export function monthSeries(
  * widgets translate it.
  */
 export const FACETS_UNAVAILABLE_KEY = 'dashboard.widgets.facets_unavailable'
+
+/**
+ * The documents the workspaces hold: the sum of their `document_count`, which is
+ * Postgres-authoritative (unlike the search index, which lags ingestion).
+ *
+ * `document_count` is a proto3 int64, which the gateway's protojson marshaller emits as a
+ * JSON STRING ("4"); types/api.ts says `number`, and it lies. A bare `+` concatenated
+ * "0"+"4"+"12" into "0412", so each count is coerced. A missing count counts as 0. If any
+ * count is not a finite number the total is `undefined` (unavailable, rendered as the
+ * failed tile), never a confident 0 or a NaN; so is `undefined` workspaces (not loaded).
+ */
+export function sumDocumentCounts(
+  workspaces: ReadonlyArray<{ document_count?: number | string | null }> | undefined,
+): number | undefined {
+  if (!workspaces) return undefined
+  const total = workspaces.reduce<number>((sum, w) => sum + Number(w.document_count ?? 0), 0)
+  return Number.isFinite(total) ? total : undefined
+}
 
 /** Sum of the positive bucket counts — the documents a facet accounts for. */
 export function bucketTotal(buckets: FacetBucket[] | undefined): number {

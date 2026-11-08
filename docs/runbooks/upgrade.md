@@ -85,7 +85,7 @@ The full chain must be applied before the new binaries start. Never apply a subs
 
 | Track | Up to | Notable |
 |---|---|---|
-| document | **000114** | 000104 outbox drain definer; 000106 legal holds; **000107 `upload_sessions.storage_bucket/storage_key` — must precede the storage binary**, because every upload fails without these columns; 000108 FORCE RLS; 000111–000113 definers; **000114 `_sedoc.source` backfill** (data only; holds row locks on the marked rows until it commits) |
+| document | **000121** | 000104 outbox drain definer; 000106 legal holds; **000107 `upload_sessions.storage_bucket/storage_key` — must precede the storage binary**, because every upload fails without these columns; 000108 FORCE RLS; 000111–000113 definers; **000114 `_sedoc.source` backfill** (data only; holds row locks on the marked rows until it commits); **000115 `document_entities.confidence` nullable — must precede the intelligence binary**, because every NER task writes NULL for spaCy entities and the old constraint refuses it; **000116 `tenant_upload_policies.max_file_size_bytes` — must precede the storage binary**, which reads it on every upload and refuses the upload when it cannot; **000117 `workflow_instances` run end columns and 000118 IRM sealed-object purge state — must precede the workflow and document binaries**; 000119 data backfill (the constant 0.9 confidence, per tenant, holds row locks until it commits); **000120 `document_versions` signed-from link — must precede the document binary**. Deploy signature with or before document: a new document service with the old signature service reopens every sealed approved document; **000121 `compliance_findings.confidence` nullable — must precede the intelligence and document binaries**: the scan writes NULL for a finding with no score, which the old constraint refuses, and only the new document binary can read one |
 | auth | 000004 | 000003 `auth_session_identity` — every non-auth service answers 503 on session validation without it |
 | audit | 000006 | partition RLS + definers |
 | notification | 000004 | push devices / prefs RLS |
@@ -117,6 +117,16 @@ How the migrations run on each path:
   docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
   ```
+
+## 6a. Reconcile the search index
+
+Do this after the rollout, once per tenant. New search durables replay only the 7 days their streams hold, so lifecycle changes, moves and copies from before that are repaired by nothing else, and the Reports counts stay wrong without it.
+
+1. Wait for the replay to drain: every search durable at 0 pending.
+2. Run the whole-tenant pass.
+3. Check the lifecycle facet against Postgres.
+
+The commands and what a pass does not do are in `docs/runbooks/search-reindex.md`, under "Lifecycle, folder and copies".
 
 ## Dev box (host-mode `make run-all`)
 

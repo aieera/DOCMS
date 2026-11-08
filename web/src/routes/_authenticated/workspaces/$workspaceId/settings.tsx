@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
+import { Trans, useTranslation } from 'react-i18next'
 import { Settings as SettingsIcon, HardDrive, Users, ShieldAlert, UserCog, UserPlus, UserMinus, Search, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -14,6 +15,7 @@ import {
 } from '@/hooks/useWorkspaces'
 import { useCurrentUser } from '@/hooks/useAuth'
 import { readErrorMessage } from '@/api/client'
+import { routeLabelKey } from '@/lib/routeMeta'
 
 import { PageHeader } from '@/components/shared/PageHeader'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -74,11 +76,16 @@ function SettingsPage() {
 // Shared settings body — rendered both by this page route and by the
 // WorkspaceSettingsDialog modal (browser header → Settings). Owns the
 // role gating and the section composition, including the AI section.
+//
+// `focusSection="members"` (the Workspaces page's "Share…") scrolls the Members
+// card into view and moves focus into it once the workspace has loaded; see
+// MembersSection.
 export function WorkspaceSettingsSections({
-  workspaceId, onDeleted,
+  workspaceId, onDeleted, focusSection,
 }: {
   workspaceId: string
   onDeleted: () => void
+  focusSection?: 'members'
 }) {
   const user = useCurrentUser()
   const wsQ = useQuery({
@@ -122,6 +129,7 @@ export function WorkspaceSettingsSections({
         workspaceId={workspaceId}
         workspaceCreatedBy={wsQ.data.created_by ?? ''}
         canManage={canEditDetails}
+        focusOnMount={focusSection === 'members'}
       />
       {isTenantAdmin && <AISection workspaceId={workspaceId} />}
       <StorageSection />
@@ -158,23 +166,40 @@ function AISection({ workspaceId }: { workspaceId: string }) {
 // ---- Sections --------------------------------------------------------------
 
 function SectionCard({
-  icon, title, description, children, danger,
+  icon, title, description, children, danger, testId, sectionRef, headingRef,
 }: {
   icon: React.ReactNode
   title: string
   description?: string
   children: React.ReactNode
   danger?: boolean
+  testId?: string
+  sectionRef?: Ref<HTMLElement>
+  // Passing a ref makes the heading programmatically focusable (tabIndex -1,
+  // not in the tab order) so a caller can move focus to the card.
+  headingRef?: Ref<HTMLHeadingElement>
 }) {
   return (
     <section
+      ref={sectionRef}
+      data-testid={testId}
       className={[
         'rounded-lg border bg-card p-5',
         danger ? 'border-destructive/40' : 'border-border',
       ].join(' ')}
     >
       <header className="mb-4">
-        <h2 className={`flex items-center gap-2 text-base font-semibold ${danger ? 'text-destructive' : ''}`}>
+        <h2
+          ref={headingRef}
+          tabIndex={headingRef ? -1 : undefined}
+          className={[
+            'flex items-center gap-2 text-base font-semibold',
+            danger ? 'text-destructive' : '',
+            headingRef
+              ? 'rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:shadow-focus-halo'
+              : '',
+          ].filter(Boolean).join(' ')}
+        >
           {icon}
           {title}
         </h2>
@@ -269,16 +294,37 @@ function MembersSection({
   workspaceId,
   workspaceCreatedBy,
   canManage,
+  focusOnMount,
 }: {
   workspaceId: string
   workspaceCreatedBy: string
   canManage: boolean
+  // Scroll this card into view and move focus into it, once.
+  focusOnMount?: boolean
 }) {
+  const { t } = useTranslation('common')
   const membersQ = useWorkspaceMembers(workspaceId)
   const add = useAddWorkspaceMember()
   const updateRole = useUpdateWorkspaceMemberRole()
   const remove = useRemoveWorkspaceMember()
   const [pendingRemoveId, setPendingRemoveId] = useState<string | null>(null)
+
+  // MembersSection only mounts once the workspace has loaded, so by the time
+  // this runs the card (and, for managers, the search box) is in the DOM.
+  // Managers land on the search ("Share" means "add someone"); everyone else
+  // on the heading. The ref guard keeps it to one scroll even if canManage
+  // flips after the first render (the current user hydrating late).
+  const sectionRef = useRef<HTMLElement>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const pickerInputRef = useRef<HTMLInputElement>(null)
+  const focusedRef = useRef(false)
+  useEffect(() => {
+    if (!focusOnMount || focusedRef.current) return
+    focusedRef.current = true
+    sectionRef.current?.scrollIntoView({ block: 'start' })
+    // preventScroll: scrollIntoView above already positioned the card.
+    ;(canManage ? pickerInputRef.current : headingRef.current)?.focus({ preventScroll: true })
+  }, [focusOnMount, canManage])
 
   const memberIds = useMemo(
     () => new Set((membersQ.data ?? []).map((m) => m.user_id)),
@@ -291,10 +337,14 @@ function MembersSection({
       icon={<Users className="h-4 w-4" />}
       title="Members"
       description="Add or remove people, change their workspace role."
+      testId="ws-settings-members"
+      sectionRef={sectionRef}
+      headingRef={focusOnMount ? headingRef : undefined}
     >
       {canManage && (
         <div className="mb-4">
           <MemberPicker
+            inputRef={pickerInputRef}
             excludeIds={memberIds}
             isPending={add.isPending}
             onPick={(userId) =>
@@ -414,9 +464,14 @@ function MembersSection({
         }}
       />
 
+      {/* The identity page by the name its card, crumb and heading use (the route map's). */}
       <p className="mt-3 text-xs text-muted-foreground">
-        Manage users &amp; groups tenant-wide under{' '}
-        <a className="underline" href="/admin/identity">Identity &amp; Access</a>.
+        <Trans
+          i18nKey="workspaces.settings_identity_hint"
+          ns="common"
+          values={{ page: t(routeLabelKey('/admin/identity')) }}
+          components={{ 1: <a className="underline" href="/admin/identity" /> }}
+        />
       </p>
       <span id={`workspace-members-${workspaceId}`} className="sr-only">members</span>
     </SectionCard>
@@ -430,10 +485,12 @@ function MemberPicker({
   excludeIds,
   isPending,
   onPick,
+  inputRef,
 }: {
   excludeIds: Set<string>
   isPending: boolean
   onPick: (userId: string) => void
+  inputRef?: Ref<HTMLInputElement>
 }) {
   const [q, setQ] = useState('')
   const [open, setOpen] = useState(false)
@@ -471,6 +528,7 @@ function MemberPicker({
       <div className="relative">
         <Search className="pointer-events-none absolute start-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
         <Input
+          ref={inputRef}
           placeholder="Search by name or email to add a member…"
           value={q}
           onChange={(e) => setQ(e.target.value)}

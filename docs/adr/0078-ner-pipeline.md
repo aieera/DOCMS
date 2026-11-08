@@ -120,3 +120,25 @@ through novel-type cases.
 - ICD-10 closed-vocab validation. The regex matches the *shape*; a
   follow-up should join against an ICD-10 table to filter false
   positives like "M00.00" inside a measurement.
+
+## Amendment (2026-11-07) — validators, and no invented confidence (QA2 finding #1)
+
+On an invoice, which is a column of short lines, `en_core_web_sm` tagged
+`AED`, `SUBTOTAL` and `TRN` as organisations and a postcode as a date, and every
+entity read 90%.
+
+  * **Confidence is the producer's own, or NULL.** spaCy's transition-based NER
+    scores no entity. The 0.9 was a constant in the wrapper, and its beam mode
+    is not a way out: on this kind of text it returns different, worse spans
+    scored 1.0. `document_entities.confidence` is nullable (document 000115) and
+    the API returns null. Regex confidences are the fixed evidence scale in
+    `app/pii_detectors.py`; LLM ones are the model's own.
+  * **Proposals are validated** (`app/ner_validators.py`, spaCy and LLM alike): a
+    date has to parse to a real date; a name cannot consist only of currency
+    codes, table headings, document labels or legal suffixes; a span across lines
+    is judged line by line.
+  * **New types** `phone` (rewritten), `iban`, `trn`, `emirates_id`
+    (`app/pii_detectors.py`): validated by numbering plan, mod-97 and registry
+    length, and check digit, shared by NER and the compliance scan. A value the
+    document labels as one of these but which fails validation is kept at 0.5 or
+    0.6 for a person to judge, because one misread character fails a checksum.

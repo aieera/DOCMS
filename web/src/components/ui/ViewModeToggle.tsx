@@ -1,33 +1,54 @@
 import { LayoutGrid, List } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { cn } from '@/lib/cn'
+
+import { SegmentedControl, type SegmentOption } from '@/components/ui/SegmentedControl'
 
 export type ViewMode = 'grid' | 'list'
 
-// Single-button grid/list switch: shows the view you'll switch TO
-// (Drive-style) and flips on every click.
+interface ViewModeToggleProps {
+  value: ViewMode
+  onChange: (mode: ViewMode) => void
+  className?: string
+  /** Replaces "Grid view" / "List view", e.g. Tiles / Details. */
+  labels?: { grid: string; list: string }
+  size?: 'md' | 'sm'
+  order?: 'grid-first' | 'list-first'
+  'data-testid'?: string
+}
+
+// Two icon-only buttons, the current mode pressed: a SegmentedControl, so it
+// reads as a switch between two views rather than a button that flips.
 export function ViewModeToggle({
-  value, onChange, className,
-}: { value: ViewMode; onChange: (mode: ViewMode) => void; className?: string }) {
+  value,
+  onChange,
+  className,
+  labels,
+  size = 'md',
+  order = 'grid-first',
+  'data-testid': testId = 'view-mode-toggle',
+}: ViewModeToggleProps) {
   const { t } = useTranslation('common')
-  const next: ViewMode = value === 'grid' ? 'list' : 'grid'
-  const label = next === 'list' ? t('actions.switch_list') : t('actions.switch_grid')
+  const grid: SegmentOption<ViewMode> = {
+    value: 'grid',
+    label: labels?.grid ?? t('actions.view_grid'),
+    icon: LayoutGrid,
+    iconOnly: true,
+  }
+  const list: SegmentOption<ViewMode> = {
+    value: 'list',
+    label: labels?.list ?? t('actions.view_list'),
+    icon: List,
+    iconOnly: true,
+  }
   return (
-    <button
-      type="button"
-      onClick={() => onChange(next)}
-      className={cn(
-        'inline-flex items-center justify-center rounded-xl bg-muted p-1 text-muted-foreground transition-colors',
-        'hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-        className,
-      )}
-      aria-label={label}
-      title={label}
-      data-testid="view-mode-toggle"
-    >
-      <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-background text-primary shadow-xs">
-        {next === 'list' ? <List className="h-4 w-4" /> : <LayoutGrid className="h-4 w-4" />}
-      </span>
-    </button>
+    <SegmentedControl<ViewMode>
+      aria-label={t('actions.view_mode')}
+      value={value}
+      onValueChange={onChange}
+      options={order === 'list-first' ? [list, grid] : [grid, list]}
+      size={size}
+      className={className}
+      data-testid={testId}
+    />
   )
 }

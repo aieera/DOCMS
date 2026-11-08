@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { FACETS_UNAVAILABLE_KEY, monthSeries, toSlices, taskStats, trendSummary } from '../metrics'
+import { act } from '@testing-library/react'
+import i18n from 'i18next'
+import {
+  FACETS_UNAVAILABLE_KEY, monthSeries, monthYearLabel, sumDocumentCounts, toSlices, taskStats, trendSummary,
+} from '../metrics'
 import enCommon from '../../../../public/locales/en/common.json'
 import arCommon from '../../../../public/locales/ar/common.json'
 import type { Task } from '@/api/tasks'
@@ -90,18 +94,62 @@ describe('monthSeries', () => {
   // (America/New_York reads 2026-01-01T00:00Z as Dec 31). A behavioural
   // assertion can't catch a regression on a UTC host — and CI is UTC — so
   // guard the formatter's construction instead: it must pin timeZone UTC,
-  // whatever the host zone.
-  describe('month label time zone', () => {
-    afterEach(() => {
+  // whatever the host zone, and follow the UI language through intlLocale()
+  // (never the browser locale: `undefined`).
+  //
+  // The formatter is built lazily and cached per locale, so the module is
+  // re-imported to start from an empty cache and let the spy see the miss.
+  describe('month label formatter', () => {
+    afterEach(async () => {
       vi.restoreAllMocks()
+      await act(async () => { await i18n.changeLanguage('en') })
     })
 
-    it('builds the month formatter with timeZone UTC, independent of the host zone', async () => {
+    const march = [{ value: '2026-03-01T00:00:00.000Z', count: 4 }]
+    const mid = new Date('2026-03-15T00:00:00.000Z')
+
+    it('is built on intlLocale() with timeZone UTC, independent of the host zone', async () => {
       vi.resetModules()
-      const ctor = vi.spyOn(Intl, 'DateTimeFormat')
-      await import('../metrics')
-      expect(ctor).toHaveBeenCalledWith(undefined, expect.objectContaining({ month: 'short', timeZone: 'UTC' }))
+      // Call through: vitest 4 builds a spied constructor's instances from the
+      // mock, so without this the formatter has no `format`.
+      const Real = Intl.DateTimeFormat
+      const ctor = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(
+        function (...args: ConstructorParameters<typeof Intl.DateTimeFormat>) { return new Real(...args) } as never,
+      )
+      const fresh = await import('../metrics')
+      fresh.monthSeries(march, 1, mid)
+      expect(ctor).toHaveBeenCalledWith(
+        'en-u-nu-latn',
+        expect.objectContaining({ month: 'short', timeZone: 'UTC' }),
+      )
+      expect(ctor).not.toHaveBeenCalledWith(undefined, expect.anything())
     })
+
+    it('labels the month in Arabic when the UI is Arabic, and back in English after', async () => {
+      i18n.addResourceBundle('ar', 'common', arCommon, true, true)
+      await act(async () => { await i18n.changeLanguage('ar') })
+      expect(monthSeries(march, 1, mid)[0].label).toBe('مارس')
+      await act(async () => { await i18n.changeLanguage('en') })
+      expect(monthSeries(march, 1, mid)[0].label).toBe('Mar')
+    })
+  })
+})
+
+// QA #15: "Busiest month Sep 2026": a 12-month window spans two years, so the month carries its year.
+describe('monthYearLabel', () => {
+  afterEach(async () => {
+    await act(async () => { await i18n.changeLanguage('en') })
+  })
+
+  it('names a bucket\'s month and year in UTC, whatever the viewer\'s zone', () => {
+    expect(monthYearLabel('2026-09-01T00:00:00.000Z')).toBe('Sep 2026')
+    expect(monthYearLabel('2025-12-01T00:00:00.000Z')).toBe('Dec 2025')
+  })
+
+  it('speaks the UI language, with Latin digits', async () => {
+    i18n.addResourceBundle('ar', 'common', arCommon, true, true)
+    await act(async () => { await i18n.changeLanguage('ar') })
+    expect(monthYearLabel('2026-03-01T00:00:00.000Z')).toBe('مارس 2026')
   })
 })
 
@@ -238,5 +286,34 @@ describe('FACETS_UNAVAILABLE_KEY', () => {
     expect(lookup(enCommon)).toBe('Too many documents to chart')
     expect(lookup(arCommon)).toEqual(expect.any(String))
     expect(lookup(arCommon)).not.toBe(lookup(enCommon))
+  })
+})
+
+// C1: `document_count` is a proto3 int64, which the gateway sends as a JSON string.
+describe('sumDocumentCounts', () => {
+  it('adds the counts as numbers, never as strings', () => {
+    expect(sumDocumentCounts([{ document_count: '4' }, { document_count: '12' }])).toBe(16)
+    expect(sumDocumentCounts([{ document_count: '0' }, { document_count: '4' }, { document_count: '12' }])).toBe(16)
+  })
+
+  it('adds plain numbers and a mix of the two', () => {
+    expect(sumDocumentCounts([{ document_count: 3 }, { document_count: '4' }])).toBe(7)
+  })
+
+  it('is undefined while there is nothing to sum yet', () => {
+    expect(sumDocumentCounts(undefined)).toBeUndefined()
+  })
+
+  it('is undefined, not a confident figure, when any count is not a number', () => {
+    expect(sumDocumentCounts([{ document_count: '4' }, { document_count: 'abc' }])).toBeUndefined()
+    expect(sumDocumentCounts([{ document_count: Number.NaN }])).toBeUndefined()
+  })
+
+  it('counts a missing count as 0', () => {
+    expect(sumDocumentCounts([{}, { document_count: null }, { document_count: undefined }, { document_count: '5' }])).toBe(5)
+  })
+
+  it('is 0 for no workspaces', () => {
+    expect(sumDocumentCounts([])).toBe(0)
   })
 })

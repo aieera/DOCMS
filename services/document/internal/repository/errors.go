@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	zlog "github.com/rs/zerolog/log"
+
 	vdmserr "github.com/aieera/sedoc/pkg/errors"
 )
 
@@ -24,7 +26,11 @@ func mapPgError(err error) error {
 		case "23505": // unique_violation
 			return vdmserr.Wrap(vdmserr.ErrAlreadyExists, err)
 		case "23503": // foreign_key_violation
-			return vdmserr.Wrap(vdmserr.Conflict("foreign key violation"), err)
+			// The caller only ever sees a sentence, and a 4xx is not logged
+			// on the way out, so this line is what names the constraint.
+			zlog.Warn().Str("constraint", pgErr.ConstraintName).Str("table", pgErr.TableName).
+				Msg("foreign key violation")
+			return vdmserr.ForeignKey(pgErr)
 		case "23514": // check_violation
 			return vdmserr.Wrap(vdmserr.Validation("", pgErr.Message), err)
 		case "23502": // not_null_violation

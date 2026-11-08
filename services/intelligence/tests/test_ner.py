@@ -117,6 +117,15 @@ def test_amount_emits_currency_separately():
     assert "currency" in by_type
 
 
+def test_iban_digits_that_pass_luhn_are_not_a_credit_card():
+    # 0331234567890129 is Luhn-valid. As a card it won the offset collision
+    # with the IBAN, and came back at critical risk from the compliance scan.
+    ents = _regex_pass("Pay to AE87 0331 2345 6789 0129 000 by Friday")
+    by_type = [e["entity_type"] for e in ents]
+    assert "credit_card" not in by_type
+    assert "iban" in by_type
+
+
 def test_account_number_requires_context():
     # Bare 12345678 should NOT match without account context.
     plain = _regex_pass("Order 12345678 shipped today.")
@@ -280,3 +289,127 @@ async def test_extract_via_llm_parses_and_validates():
     assert out[0]["entity_type"] == "governing_law"
     assert out[0]["entity_value"] == "Delaware"
     assert out[0]["source"] == "llm"
+
+
+# ---- QA2: the tester's quote and the UAE formats ------------------------
+
+def test_spacy_pass_reports_no_confidence_it_does_not_have():
+    fake = [{"entity_type": "ORG", "entity_value": "Acme Corp",
+             "start_offset": 0, "end_offset": 9, "is_pii": False}]
+    with mock.patch("app.models.ner_model.extract_entities", return_value=fake):
+        out = _spacy_pass("Acme Corp")
+    assert [e["confidence"] for e in out] == [None]
+
+
+def test_spacy_wrapper_does_not_invent_a_confidence():
+    pytest.importorskip("spacy")
+    from app.models.ner_model import extract_entities
+    fake_doc = mock.Mock(ents=[mock.Mock(
+        label_="ORG", text="Acme", start_char=0, end_char=4)])
+    with mock.patch("app.models.ner_model._load", return_value=mock.Mock(return_value=fake_doc)):
+        out = extract_entities("Acme")
+    assert "confidence" not in out[0]
+
+
+def test_spacy_pass_drops_noise_and_invalid_dates():
+    fake = [
+        {"entity_type": "ORG", "entity_value": "AED", "start_offset": 0, "end_offset": 3},
+        {"entity_type": "DATE", "entity_value": "00000", "start_offset": 4, "end_offset": 9},
+        {"entity_type": "ORG", "entity_value": "Acme Corp", "start_offset": 10, "end_offset": 19},
+    ]
+    with mock.patch("app.models.ner_model.extract_entities", return_value=fake):
+        out = _spacy_pass("AED 00000 Acme Corp")
+    assert [e["entity_value"] for e in out] == ["Acme Corp"]
+
+
+def test_real_spacy_model_on_the_tester_quote():
+    """The real model on the real text: the false positives the tester
+    reported are gone and the real parties survive."""
+    spacy = pytest.importorskip("spacy")
+    if not spacy.util.is_package("en_core_web_sm"):
+        pytest.skip("en_core_web_sm not installed")
+    from app.models import ner_model
+    from tests.test_pii_detectors import TESTER_QUOTE
+    with mock.patch.object(ner_model, "_nlp", None):
+        out = _spacy_pass(TESTER_QUOTE)
+    parties = {e["entity_value"] for e in out if e["entity_type"] == "party_name"}
+    assert parties >= {"Arabian Construction Company", "ADCB"}
+    assert not parties & {"AED", "TAX", "SUBTOTAL", "TRN", "BANK", "IBAN", "k120", "TA L"}
+    assert not any("\n" in p for p in parties)
+    assert [e for e in out if e["entity_type"] == "effective_date"] == []
+    assert {e["confidence"] for e in out} == {None}
+    for e in out:
+        assert TESTER_QUOTE[e["start_offset"]:e["end_offset"]] == e["entity_value"]
+
+
+@pytest.mark.parametrize("text, entity_type, value, confidence", [
+    ("Call +971558086462 today", "phone", "+971558086462", 0.95),
+    ("Pay AE070331234567890123456 now", "iban", "AE070331234567890123456", 0.99),
+    ("TRN 100123456700003", "trn", "100123456700003", 0.95),
+    ("ID 784-1990-1234567-6", "emirates_id", "784-1990-1234567-6", 0.97),
+])
+def test_regex_pass_carries_the_validated_detectors(text, entity_type, value, confidence):
+    hits = [e for e in _regex_pass(text) if e["entity_type"] == entity_type]
+    assert len(hits) == 1
+    assert hits[0]["entity_value"] == value
+    assert hits[0]["confidence"] == confidence
+    assert hits[0]["is_pii"] is True
+    assert hits[0]["source"] == "regex"
+    assert text[hits[0]["start_offset"]:hits[0]["end_offset"]] == value
+
+
+def test_regex_pass_no_longer_reads_a_ten_digit_order_number_as_a_phone():
+    assert [e for e in _regex_pass("Order 5551234567 shipped") if e["entity_type"] == "phone"] == []
+
+
+def test_regex_pass_on_the_tester_quote():
+    from tests.test_pii_detectors import TESTER_QUOTE
+    by_type: dict[str, list] = {}
+    for e in _regex_pass(TESTER_QUOTE):
+        by_type.setdefault(e["entity_type"], []).append(e)
+    assert [e["entity_value"] for e in by_type["phone"]] == ["+971558086462"]
+    assert [e["entity_value"] for e in by_type["iban"]] == ["ae6t82786847927r79279"]
+    assert [e["entity_value"] for e in by_type["trn"]] == ["12345678901234"]
+    assert [e["entity_value"] for e in by_type["amount"]] == ["AED30.00", "AED1.50", "AED31.50"]
+    assert {e["entity_value"] for e in by_type["currency"]} == {"AED"}
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Total SAR 1,200.00", "SAR1,200.00"),
+    ("QAR 50", "QAR50"),
+])
+def test_gulf_currencies_are_amounts(text, expected):
+    assert [e["entity_value"] for e in _regex_pass(text) if e["entity_type"] == "amount"] == [expected]
+
+
+def test_currency_code_inside_a_word_is_not_a_currency():
+    assert [e for e in _regex_pass("PAED 20 units") if e["entity_type"] == "amount"] == []
+
+
+def test_regex_wins_the_span_over_spacys_guess():
+    from app.tasks.ner import _dedupe as dedupe
+    text = "TRN 100123456700003"
+    spacy_guess = {"entity_type": "effective_date", "entity_value": "100123456700003",
+                   "start_offset": 4, "end_offset": 19, "confidence": None,
+                   "is_pii": False, "source": "spacy"}
+    out = dedupe(_regex_pass(text) + [spacy_guess])
+    assert [e["entity_type"] for e in out] == ["trn"]
+
+
+@pytest.mark.asyncio
+async def test_llm_entities_are_held_to_the_same_validators():
+    from app.tasks import ner
+    from app.tasks.ner_llm import NERConfig
+    llm_hits = [
+        {"entity_type": "party_name", "entity_value": "AED", "start_offset": 0,
+         "end_offset": 3, "confidence": 0.8, "is_pii": False, "source": "llm"},
+        {"entity_type": "party_name", "entity_value": "Acme Corp", "start_offset": 4,
+         "end_offset": 13, "confidence": 0.8, "is_pii": False, "source": "llm"},
+    ]
+    with mock.patch.object(ner, "_spacy_pass", return_value=[]), \
+         mock.patch.object(ner, "load_ner_config", new=mock.AsyncMock(
+             return_value=NERConfig.from_dict({"llm_enabled": True}))), \
+         mock.patch.object(ner, "extract_via_llm", new=mock.AsyncMock(return_value=llm_hits)):
+        out = await ner._run_async(
+            tenant_id="t", document_id="d", version_id="v", text="AED Acme Corp")
+    assert [(e["entity_value"], e["confidence"]) for e in out] == [("Acme Corp", 0.8)]

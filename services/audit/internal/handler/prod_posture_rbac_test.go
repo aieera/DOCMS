@@ -129,6 +129,9 @@ func TestProdPosture_AuditRBACAndChain(t *testing.T) {
 			{http.MethodGet, "/api/v1/audit/events"},
 			{http.MethodGet, "/api/v1/audit/export"},
 			{http.MethodPost, "/api/v1/audit/data-subject/anonymize"},
+			{http.MethodPost, "/api/v1/audit/verify-integrity"},
+			{http.MethodPost, "/api/v1/audit/checkpoint"},
+			{http.MethodGet, "/api/v1/audit/checkpoints"},
 		} {
 			rec := do(req(tc.method, tc.path, tenantA, memberID, "member"))
 			require.Equal(t, http.StatusForbidden, rec.Code,

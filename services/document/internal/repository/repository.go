@@ -96,6 +96,9 @@ type FolderRepository interface {
 	// limit is clamped to [1, FolderPageMaxLimit]. Child/document counts are
 	// filled with O(1) aggregates, not per-row subqueries (Workstream 6).
 	ListByParent(ctx context.Context, tx pgx.Tx, tenantID, workspaceID uuid.UUID, parent *uuid.UUID, cursorName string, cursorID uuid.UUID, limit int) ([]model.Folder, error)
+	// ListGranted returns one keyset page of the workspace's folders the caller
+	// owns or holds a grant on, at any depth, ordered and counted as ListByParent.
+	ListGranted(ctx context.Context, tx pgx.Tx, tenantID, workspaceID, userID uuid.UUID, userGroups []uuid.UUID, cursorName string, cursorID uuid.UUID, limit int) ([]model.Folder, error)
 	UpdateName(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, name string) error
 	Move(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, oldPath, newParentPath string, newDepth int) error
 	SoftDelete(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) error
@@ -117,8 +120,11 @@ type FolderRepository interface {
 	HasChildren(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (bool, error)
 	// ListEmptyFolders returns live leaf folders with no live child
 	// folders and no live documents — the orphaned empties that
-	// accumulate from aborted ingests. workspaceID == uuid.Nil scopes to
-	// the whole tenant; a zero olderThan disables the age filter.
+	// accumulate from aborted ingests. Parentless folders (a workspace's
+	// auto-created Root and any other top-level folder) are never
+	// returned: the Root is the explorer's landing folder and upload
+	// target. workspaceID == uuid.Nil scopes to the whole tenant; a zero
+	// olderThan disables the age filter.
 	// Ordered deepest-first so deleting within a single tx collapses
 	// nested empties on the next pass.
 	ListEmptyFolders(ctx context.Context, tx pgx.Tx, tenantID, workspaceID uuid.UUID, olderThan time.Time, limit int) ([]model.Folder, error)

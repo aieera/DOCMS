@@ -18,7 +18,3 @@ export function finalizeLoginResult(user: User | undefined | null): FinalizeResu
   if (!user.tenant_id) return { ok: false, reason: 'missing_tenant' }
   return { ok: true, user, tenantId: user.tenant_id }
 }
-
-// Stable copy so the route + tests agree on the failure surface.
-export const FINALIZE_TENANT_MISSING_MESSAGE =
-  'Sign-in succeeded but no tenant was assigned. Contact your administrator.'

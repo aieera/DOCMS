@@ -23,10 +23,12 @@ type Entity struct {
 	EntityValue string
 	StartOffset int32
 	EndOffset   int32
-	Confidence  float32
-	IsPII       bool
-	Source      string // 'spacy'|'llm'|'regex'|'manual'
-	DetectedAt  time.Time
+	// Confidence is the producer's own score. nil means it has none: spaCy
+	// scores no entity, and a constant would read as a measurement.
+	Confidence *float32
+	IsPII      bool
+	Source     string // 'spacy'|'llm'|'regex'|'manual'
+	DetectedAt time.Time
 }
 
 type EntityCorrection struct {

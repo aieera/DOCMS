@@ -197,6 +197,28 @@ describe('AttentionList', () => {
     expect(detail).toHaveClass('truncate')
   })
 
+  // QA #14: a task title is the user's own text; in an Arabic UI a Latin title must keep its own
+  // direction (its punctuation at its end). QA #17.6: the clamped title and the truncated sub-line
+  // carry the whole text as a tooltip.
+  it('gives a task title its own direction, and the clamped title and the sub-line their full text as a tooltip', async () => {
+    vi.mocked(listMyTasks).mockResolvedValue([mkTask({ id: 't-1', title: 'Review the NDA!', priority: 'high' })])
+    renderWithProviders(<AttentionList />)
+    const title = await screen.findByText('Review the NDA!')
+    expect(title).toHaveAttribute('dir', 'auto')
+    expect(title).toHaveAttribute('title', 'Review the NDA!')
+    const detail = title.nextElementSibling as HTMLElement
+    expect(detail).toHaveAttribute('title', 'High · No due date')
+  })
+
+  // QA #17.5: "View all" sat lower than the card title (a 32px button top-aligned with a 20px line)
+  // and its text 12px inside the card's edge. It is centred on the title's line, its text at the edge.
+  it('centres "View all" on the title\'s line and puts its text at the card\'s content edge', async () => {
+    renderWithProviders(<AttentionList />)
+    const viewAll = await screen.findByRole('link', { name: 'View all' })
+    expect(viewAll.parentElement).toHaveClass('flex', 'h-5', 'items-center')
+    expect(viewAll).toHaveClass('-me-3')
+  })
+
   it('ranks an overdue task above an urgent one', async () => {
     vi.mocked(listMyTasks).mockResolvedValue([
       mkTask({ id: 't-urgent', title: 'Urgent task', priority: 'urgent' }),
@@ -396,6 +418,28 @@ describe('AttentionList', () => {
       i18n.addResourceBundle('ar', 'common', arCommon, true, true)
       await act(async () => { await i18n.changeLanguage('ar') })
     }
+
+    // QA #14: a `document.uploaded` notification read «مستند uploaded»: the domain was translated,
+    // the action word was the raw English of the type code.
+    it.each([
+      ['document.uploaded', 'تم رفع مستند'],
+      ['document.shared', 'تمت مشاركة مستند معك'],
+      ['task.assigned', 'تم إسناد مهمة إليك'],
+      ['task.overdue', 'مهمة متأخرة'],
+      ['task.completed', 'اكتملت مهمة'],
+      ['signature.requested', 'طلب توقيع'],
+      ['saved_search_match', 'نتائج جديدة لبحث محفوظ'],
+      ['report_ready', 'التقرير جاهز'],
+    ])('names a %s notification in Arabic, with no English word left in it', async (type, label) => {
+      await withArabic()
+      vi.mocked(getUnreadCount).mockResolvedValue(1)
+      vi.mocked(getNotifications).mockResolvedValue(inbox([mkNote({ id: 'n-1', type })]))
+      renderWithProviders(<AttentionList />)
+      const row = (await screen.findByText('1 إشعار غير مقروء')).closest('li') as HTMLElement
+      const detail = row.querySelector('.truncate') as HTMLElement
+      expect(detail.textContent).toContain(label)
+      expect(detail.textContent).not.toMatch(/[A-Za-z]/)
+    })
 
     it('translates the card chrome, the row actions and the task details', async () => {
       await withArabic()

@@ -2,12 +2,9 @@ import { useTranslation } from 'react-i18next'
 import { Cell, Pie, PieChart } from 'recharts'
 
 import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion'
+import { formatNumber } from '@/lib/formatters'
 import { lifecycleColor } from './chartTheme'
 import type { Slice } from './metrics'
-
-// Compact: the figure sits in the 60px hole of an 88px ring, and a library
-// can run to seven digits.
-const COMPACT = new Intl.NumberFormat(undefined, { notation: 'compact' })
 
 /**
  * The lifecycle ring on its own: 88px, no legend, no card. LibraryBreakdown
@@ -52,7 +49,8 @@ export function LifecycleRing({ slices, total }: { slices: Slice[]; total: numbe
           </Pie>
         </PieChart>
         <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm font-semibold tabular-nums text-foreground">
-          {COMPACT.format(total)}
+          {/* Compact: the figure sits in the 60px hole of an 88px ring, and a library can run to seven digits. */}
+          {formatNumber(total, { notation: 'compact' })}
         </span>
       </div>
     </div>

@@ -193,7 +193,7 @@ async def load_ner_config(tenant_id: str) -> NERConfig:
     except ImportError:
         return NERConfig.from_dict({})
     pool = await get_pool()
-    async with pool.acquire() as conn:
+    async with pool.acquire() as conn, conn.transaction():
         await conn.execute("SELECT set_config('app.current_tenant', $1, true)", tenant_id)
         row = await conn.fetchrow(
             """SELECT llm_enabled, llm_model, llm_entity_types,

@@ -95,6 +95,7 @@ export function LDAPAdminPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         title={t('identity.ldap.title')}
         description={t('identity.ldap.description')}
       />

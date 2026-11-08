@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 import { useAppMutation } from '@/hooks/useAppMutation'
 import { toast } from 'sonner'
 import { ShieldCheck, Lock, Info } from 'lucide-react'
@@ -11,6 +12,7 @@ import { Button } from '@/components/ui/shadcn/button'
 import { Spinner } from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/shadcn/badge'
 import { readErrorMessage } from '@/api/client'
+import { routeLabelKey } from '@/lib/routeMeta'
 import { useAuthStore } from '@/store/authStore'
 import { getMFAPolicy, saveMFAPolicy, type MFAMode, type TenantMFAPolicy } from '@/api/mfaPolicy'
 
@@ -36,6 +38,7 @@ const METHOD_OPTIONS: { id: string; label: string; description: string }[] = [
 ]
 
 function MFAPolicyPage() {
+  const { t } = useTranslation('common')
   const qc = useQueryClient()
   const role = useAuthStore((s) => s.user?.role)
   const canManage = role === 'owner' || role === 'admin'
@@ -60,18 +63,27 @@ function MFAPolicyPage() {
     onError: (e: unknown) => toast.error(readErrorMessage(e) ?? 'Save failed'),
   })
 
+  // The page's name is the route map's (the tab and the crumb say it too), in every branch: a page
+  // is never without its h1, and an Arabic admin reads it in Arabic (QA review X Minor 5).
+  const title = t(routeLabelKey('/admin/mfa-policy'))
+  const description = t('adm.mfapol.description')
   if (!canManage) {
     return (
       <div>
-        <PageHeader title="MFA policy" description="Multi-factor authentication enforcement for this tenant" />
+        <PageHeader title={title} description={description} />
         <Card className="p-8 text-center text-sm text-muted-foreground">
-          MFA policy is an administrator surface.
+          {t('adm.mfapol.admin_only')}
         </Card>
       </div>
     )
   }
   if (isLoading || draft === null) {
-    return <div className="flex justify-center py-12"><Spinner className="h-6 w-6" /></div>
+    return (
+      <div>
+        <PageHeader title={title} description={description} />
+        <div className="flex justify-center py-12"><Spinner className="h-6 w-6" /></div>
+      </div>
+    )
   }
 
   const toggleMethod = (id: string) => {
@@ -89,8 +101,8 @@ function MFAPolicyPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="MFA policy"
-        description="Tenant-wide multi-factor authentication enforcement. New sessions consult the policy immediately; in-flight sessions keep their current state."
+        title={title}
+        description={description}
         actions={
           <div className="flex items-center gap-2">
             <Badge variant={draft.mode === 'required' ? 'active' : draft.mode === 'conditional' ? 'in_review' : 'draft'}>

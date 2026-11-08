@@ -13,12 +13,17 @@ import { toast } from 'sonner'
 
 import { annotationsApi, type Annotation, type VideoTimestampData } from '@/api/annotations'
 import { readErrorMessage } from '@/api/client'
-import { useAuthBlob } from '@/lib/useAuthBlob'
 import { AnnotationToolbar } from './AnnotationToolbar'
 
 interface Props {
   documentId: string
   versionId: string
+  /**
+   * A URL the browser can play straight from: the version's signed URL (a presigned object-store
+   * URL, or the same-origin decrypt-stream route, which the session cookie reaches). The player
+   * streams it, so a long recording starts before it has downloaded; never the download alias,
+   * which answers JSON (DEF-12).
+   */
   videoUrl: string
   canCreate: boolean
 }
@@ -28,8 +33,6 @@ export function VideoAnnotationLayer({ documentId, versionId, videoUrl, canCreat
   const [annotations, setAnnotations] = useState<Annotation[]>([])
   const [visible, setVisible] = useState(true)
   const [duration, setDuration] = useState(0)
-  // Fetched via the axios client into a blob URL (see useAuthBlob).
-  const blobUrl = useAuthBlob(videoUrl)
 
   // Load on mount + on doc/version change. useEffect (not useMemo)
   // because this is a side effect, not a memoized value.
@@ -41,13 +44,8 @@ export function VideoAnnotationLayer({ documentId, versionId, videoUrl, canCreat
     return () => { cancelled = true }
   }, [documentId, versionId])
 
-  // Depend on blobUrl: the <video> is only mounted once the authed blob
-  // resolves (`{blobUrl && <video …>}`), which happens AFTER first render.
-  // With empty deps this effect ran while videoRef.current was still null,
-  // bailed, and never re-ran — so loadedmetadata was never observed and
-  // duration stayed 0, hiding the pin track forever. Re-running on blobUrl
-  // attaches the listener to the real element; the immediate apply() covers
-  // the case where a cached blob already fired loadedmetadata.
+  // Depend on the URL: a new source loads new metadata (and duration).
+  // The immediate apply() covers metadata that has already loaded.
   useEffect(() => {
     const v = videoRef.current
     if (!v) return
@@ -55,7 +53,7 @@ export function VideoAnnotationLayer({ documentId, versionId, videoUrl, canCreat
     v.addEventListener('loadedmetadata', apply)
     apply()
     return () => v.removeEventListener('loadedmetadata', apply)
-  }, [blobUrl])
+  }, [videoUrl])
 
   const dropPin = async () => {
     const v = videoRef.current
@@ -65,9 +63,10 @@ export function VideoAnnotationLayer({ documentId, versionId, videoUrl, canCreat
     if (!body) return
     try {
       const data: VideoTimestampData = { at_seconds: at, body }
+      // Quiet: a refusal is reported here, once.
       const created = await annotationsApi.create(documentId, versionId, {
         page: 1, type: 'video_timestamp', data: data as unknown as Record<string, unknown>,
-      })
+      }, { suppressErrorToast: true })
       setAnnotations((a) => [...a, created])
     } catch (e: unknown) {
       toast.error(readErrorMessage(e) ?? 'Failed to save pin')
@@ -91,7 +90,7 @@ export function VideoAnnotationLayer({ documentId, versionId, videoUrl, canCreat
         visible={visible} onToggleVisible={setVisible} canCreate={canCreate}
       />
       <div className="relative inline-block">
-        {blobUrl && <video ref={videoRef} src={blobUrl} controls className="block max-w-full" data-testid="video-element" />}
+        <video ref={videoRef} src={videoUrl} preload="metadata" controls className="block max-w-full" data-testid="video-element" />
         {visible && duration > 0 && (
           <div
             className="absolute bottom-12 start-0 end-0 h-1 bg-transparent"

@@ -2,6 +2,7 @@ package pades
 
 import (
 	"bytes"
+	"encoding/asn1"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -26,10 +27,14 @@ type signatureBlock struct {
 	// /Contents hex string's `<` and one past its `>`: the only bytes
 	// the ByteRange gap may leave unsigned.
 	ContentsStart, ContentsEnd int
+	// Unreadable is set when the dict is a signature but its ByteRange or
+	// /Contents could not be decoded. Such a signature is still reported:
+	// dropping it would let a corrupted signed PDF read as unsigned.
+	Unreadable error
 	// Reason / Location / Name / SubFilter from the /Sig dict.
-	Reason   string
-	Location string
-	Name     string
+	Reason    string
+	Location  string
+	Name      string
 	SubFilter string
 	// SignedAt is the /M field, decoded from PDF "D:YYYYMMDDHHMMSS"
 	// format. Optional — falls back to TSA timestamp if missing.
@@ -114,7 +119,12 @@ func (d *parsedDoc) stream(objNum int) []byte {
 // fail closed or proceed Tier-1-only.
 func parsePDF(raw []byte) (*parsedDoc, error) {
 	if len(raw) < 8 || !bytes.HasPrefix(raw, []byte("%PDF-")) {
-		return nil, fmt.Errorf("%w: missing %%PDF- header", ErrParse)
+		// Readers accept a header within the first 1024 bytes, so junk
+		// before it is a damaged PDF, not some other kind of file.
+		if bytes.Contains(raw[:min(len(raw), 1024)], []byte("%PDF-")) {
+			return nil, fmt.Errorf("%w: %%PDF- header is not at byte 0", ErrParse)
+		}
+		return nil, fmt.Errorf("%w: missing %%PDF- header", ErrNotPDF)
 	}
 	doc := &parsedDoc{Bytes: raw, Objects: map[int]int64{}, Signatures: nil}
 
@@ -125,12 +135,10 @@ func parsePDF(raw []byte) (*parsedDoc, error) {
 		doc.Encrypted = true
 		return doc, ErrUnsupportedEncrypted
 	}
-	// Object-stream-compressed PDFs use /ObjStm. Real-world signed
-	// PDFs stay flat by convention; bail with a structured error.
-	if bytes.Contains(raw, []byte("/Type /ObjStm")) || bytes.Contains(raw, []byte("/Type/ObjStm")) {
-		doc.HasObjStm = true
-		return doc, ErrUnsupportedObjStream
-	}
+	// Object-stream-compressed PDFs use /ObjStm. The signature and
+	// ByteRange reading below does not care; the revision checker
+	// decodes them (objstreams.go), and the DSS embedder refuses them.
+	doc.HasObjStm = bytes.Contains(raw, []byte("/Type /ObjStm")) || bytes.Contains(raw, []byte("/Type/ObjStm"))
 
 	// Walk the xref entries from every revision. We don't need a
 	// fully reconstructed object graph — finding `N G obj` headers
@@ -154,7 +162,10 @@ func parsePDF(raw []byte) (*parsedDoc, error) {
 	for _, span := range spans {
 		blk, err := parseSigDict(raw, span[0], span[1])
 		if err != nil {
-			continue
+			if !sigPayloadRE.Match(raw[span[0]:span[1]]) {
+				continue // a /Sig dict with neither key was never signed
+			}
+			blk = &signatureBlock{Unreadable: err}
 		}
 		doc.Signatures = append(doc.Signatures, *blk)
 	}
@@ -213,21 +224,10 @@ func parseSigDict(raw []byte, dictStart, dictEnd int) (*signatureBlock, error) {
 	if cm == nil {
 		return nil, errors.New("sig dict: Contents missing")
 	}
-	// Strip the trailing zero padding PAdES adds to keep ByteRange
-	// length stable. CMS is ASN.1 — extra zeros at the end aren't
-	// part of any DER structure.
-	hexBytes := bytes.TrimRight(dict[cm[2]:cm[3]], "0 \t\n\r")
-	if len(hexBytes)%2 != 0 {
-		// Hex strings can have an odd-trailing zero we just trimmed.
-		// PDF allows whitespace inside hex strings; restore one zero.
-		hexBytes = append(hexBytes, '0')
-	}
-	contents := make([]byte, hex.DecodedLen(len(hexBytes)))
-	n, err := hex.Decode(contents, hexBytes)
+	contents, err := decodeContents(dict[cm[2]:cm[3]])
 	if err != nil {
-		return nil, fmt.Errorf("contents hex decode: %w", err)
+		return nil, err
 	}
-	contents = contents[:n]
 
 	blk := &signatureBlock{
 		ByteRange: rng, Contents: contents,
@@ -241,6 +241,32 @@ func parseSigDict(raw []byte, dictStart, dictEnd int) (*signatureBlock, error) {
 	blk.SignedAtRaw = stringValue(dict, "M")
 
 	return blk, nil
+}
+
+// decodeContents decodes a /Contents hex string and cuts the zero padding
+// PAdES adds to keep the ByteRange layout stable. The cut is made where the
+// DER value ends, never by trimming zeros: a CMS can itself end in a zero
+// byte (a raw RSA signature does once in 256), and trimming that truncates
+// the DER. Input that is not DER keeps the zero trim.
+func decodeContents(digits []byte) ([]byte, error) {
+	clean := make([]byte, 0, len(digits)+1)
+	for _, c := range digits {
+		if !isPDFWhite(c) {
+			clean = append(clean, c)
+		}
+	}
+	if len(clean)%2 != 0 {
+		clean = append(clean, '0') // ISO 32000 7.3.4.3: a missing last digit is 0
+	}
+	out := make([]byte, hex.DecodedLen(len(clean)))
+	if _, err := hex.Decode(out, clean); err != nil {
+		return nil, fmt.Errorf("contents hex decode: %w", err)
+	}
+	var der asn1.RawValue
+	if rest, err := asn1.Unmarshal(out, &der); err == nil {
+		return out[:len(out)-len(rest)], nil
+	}
+	return bytes.TrimRight(out, "\x00"), nil
 }
 
 // parseDSSDict extracts cert / OCSP / CRL object numbers + the
@@ -311,10 +337,12 @@ func refArray(in []byte, name string) []int {
 var (
 	byteRangeRE = regexp.MustCompile(`/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]`)
 	contentsRE  = regexp.MustCompile(`/Contents\s*<([0-9A-Fa-f\s]+)>`)
-	refTokenRE  = regexp.MustCompile(`(\d+)\s+\d+\s+R`)
-	vriEntryRE  = regexp.MustCompile(`/([0-9A-Fa-f]{40,})\s*<<([^>]*)>>`)
-	dssTypeRE   = regexp.MustCompile(`/Type\s*/DSS\b`)
-	sigTypeRE   = regexp.MustCompile(`/Type\s*/Sig\b`)
+	// sigPayloadRE: the keys that make a /Sig dict an applied signature.
+	sigPayloadRE = regexp.MustCompile(`/(ByteRange|Contents)\b`)
+	refTokenRE   = regexp.MustCompile(`(\d+)\s+\d+\s+R`)
+	vriEntryRE   = regexp.MustCompile(`/([0-9A-Fa-f]{40,})\s*<<([^>]*)>>`)
+	dssTypeRE    = regexp.MustCompile(`/Type\s*/DSS\b`)
+	sigTypeRE    = regexp.MustCompile(`/Type\s*/Sig\b`)
 )
 
 // findSigDicts locates each `<< ... /Type /Sig ... >>` dict and

@@ -898,6 +898,7 @@ func (s *Service) ingestSignedDocument(ctx context.Context, tenantID, requestID,
 			TenantID: tenantID, UserID: existing.CreatedBy,
 			Filename: filename, MimeType: "application/pdf",
 			Bytes: got.SignedPDF, RegionPin: region,
+			SourceVersionID: existing.VersionID,
 		}, existing.DocumentID, existing.CreatedBy, change)
 		if err != nil {
 			s.log.Error().Err(err).Str("request_id", requestID).Msg("esign ingest: signed PDF hand-off failed")
@@ -947,14 +948,19 @@ func (s *Service) ingestSignedDocument(ctx context.Context, tenantID, requestID,
 		"signed_version_id":   versionID,
 		"content_blob_id":     contentBlobID,
 		"coc_content_blob_id": cocBlobID,
+		"resource_type":       "document",
+		"resource_id":         existing.DocumentID,
 	})
 	err = database.WithTenantTx(ctx, s.pool, tenantUUID, func(tx pgx.Tx) error {
 		if err := s.repo.CompleteTx(ctx, tx, tenantID, requestID); err != nil {
 			return err
 		}
-		evt := database.NewOutboxEvent(tenantUUID, "dms.signature.completed.v1",
+		evt := database.NewOutboxEvent(tenantUUID, subjectSignatureCompleted,
 			"signature_request", reqUUID, completedPayload)
-		return s.outbox.Insert(ctx, tx, evt)
+		if err := s.outbox.Insert(ctx, tx, evt); err != nil {
+			return err
+		}
+		return s.insertCompletionNotice(ctx, tx, tenantUUID, reqUUID, existing)
 	})
 	if errors.Is(err, repository.ErrStateConflict) {
 		// The request closed (or another delivery completed it) between the

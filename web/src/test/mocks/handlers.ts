@@ -44,6 +44,26 @@ export const handlers = [
   http.post(`${API}/auth/mfa/verify`, () =>
     HttpResponse.json({ user: fixtures.user, session_token: 'test-session-token', tenant_id: fixtures.tenantId }),
   ),
+  // The reads of My settings' Security section, in the auth service's shapes: this session alone
+  // (model/session.go:27-35), no passkeys (a bare `[]`, handler/webauthn.go:199) and no other
+  // methods (`null`, a nil slice).
+  http.get(`${API}/auth/sessions`, () =>
+    HttpResponse.json({
+      sessions: [
+        {
+          id: '0192f3a1-6c2e-7b4d-9a10-3f5e8d2c1b00',
+          ip_address: '',
+          user_agent: '',
+          created_at: '2026-04-17T00:00:00Z',
+          last_activity_at: '2026-04-17T00:00:00Z',
+          expires_at: '2026-04-18T00:00:00Z',
+          is_current: true,
+        },
+      ],
+    }),
+  ),
+  http.get(`${API}/auth/webauthn/credentials`, () => HttpResponse.json([])),
+  http.get(`${API}/auth/mfa/methods`, () => HttpResponse.json({ methods: null })),
 
   // ---- Admin ------------------------------------------------------------
   http.get(`${API}/admin/users`, () =>

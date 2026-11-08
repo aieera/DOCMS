@@ -38,6 +38,10 @@ const (
 	ActionApplyHold       LifecycleAction = "apply_hold"
 	ActionReleaseHold     LifecycleAction = "release_hold"
 	ActionRestore         LifecycleAction = "restore"
+	// ActionRevise is a new version's side effect on an approved document
+	// (lifecycle.go). The API has no such action: lifecycleActionFromProto
+	// cannot produce it.
+	ActionRevise LifecycleAction = "revise"
 )
 
 // ---- Domain types ----------------------------------------------------------
@@ -98,6 +102,10 @@ type Document struct {
 	// this model — never written back.
 	VersionCount           int32
 	MimeType               string
+	// WORMRetainUntil mirrors documents.worm_retain_until, set by the WORM
+	// handler. Read-only on this model: nil when never locked; a past date
+	// is an expired lock (the rule is blockedByWORM).
+	WORMRetainUntil *time.Time
 	// DocType marks notes/wikis as a first-class document type. A note is
 	// a normal document (versioning/ACL/search/audit) whose content is a
 	// markdown version; the tree, search, and the collaborative editor key

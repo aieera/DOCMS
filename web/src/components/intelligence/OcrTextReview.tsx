@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Check, Pencil } from 'lucide-react'
 
 import { getOCR, correctOCRPage, parseOCRBoxes, type OCRPage, type OCRBox } from '@/api/ocr'
@@ -156,6 +157,7 @@ interface Props {
 }
 
 export function OcrTextReview({ documentId, versionId, canCorrect = false, canRerun = false }: Props) {
+  const { t } = useTranslation('documents')
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['ocr', documentId, versionId],
     queryFn: () => getOCR(documentId, versionId),
@@ -191,13 +193,13 @@ export function OcrTextReview({ documentId, versionId, canCorrect = false, canRe
           <span className="inline-block h-3 w-6 rounded" style={{ background: confColor(0.95, 0.7) }} /> high
         </span>
         {canRerun && (
-          <RerunOcrButton documentId={documentId} versionId={versionId} canRerun={canRerun} label="Re-run" />
+          <RerunOcrButton documentId={documentId} versionId={versionId} canRerun={canRerun} label={t('viewer.ocr.rerun_short')} />
         )}
       </div>
 
       {pages.length === 0 ? (
         <p className="rounded border border-dashed border-border p-4 text-sm text-muted-foreground">
-          No recognised text yet. {canRerun && 'Use “Re-run” to OCR this version (pick Handwriting for ink).'}
+          {t('viewer.ocr.review_empty')}
         </p>
       ) : (
         pages.map((p) => (

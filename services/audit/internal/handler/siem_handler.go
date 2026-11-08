@@ -47,7 +47,7 @@ func mask(s *siem.Sink) *siem.Sink {
 func (h *SIEMHandler) tenant(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	t := auth.TenantIDString(r)
 	if t == "" {
-		writeError(w, http.StatusBadRequest, "unauthenticated: no tenant on session")
+		writeError(w, http.StatusUnauthorized, "unauthenticated: no tenant on session")
 		return uuid.Nil, false
 	}
 	// Admin/owner only — the gateway's `auth: admin` class documents the

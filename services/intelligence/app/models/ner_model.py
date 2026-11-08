@@ -41,6 +41,9 @@ def _load():
     return _nlp
 
 def extract_entities(text: str, max_chars: int = 100_000) -> list[dict]:
+    """The model's entities. There is no confidence: spaCy's transition-based
+    NER assigns no score to an entity, and the 0.9 this used to return was a
+    constant the UI showed as a measurement."""
     nlp = _load()
     doc = nlp(text[:max_chars])
     results = []
@@ -50,7 +53,6 @@ def extract_entities(text: str, max_chars: int = 100_000) -> list[dict]:
             "entity_value": ent.text,
             "start_offset": ent.start_char,
             "end_offset": ent.end_char,
-            "confidence": 0.9,
             "is_pii": ent.label_ in ("PERSON", "GPE", "DATE", "CARDINAL"),
         })
     return results

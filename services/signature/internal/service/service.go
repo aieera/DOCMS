@@ -143,6 +143,9 @@ func (s *Service) CreateRequest(ctx context.Context, tenantID, documentID, versi
 		if err := s.repo.CreateTx(ctx, tx, req); err != nil {
 			return err
 		}
+		if err := s.outbox.Insert(ctx, tx, buildSignatureRequestedEvent(tenantUUID, reqUUID, req)); err != nil {
+			return err
+		}
 		for _, signer := range req.Signers {
 			if signer.Role == "cc" {
 				continue
@@ -302,6 +305,9 @@ func (s *Service) RecordSignature(ctx context.Context, in RecordSignatureInput) 
 			}
 			return err
 		}
+		if err := s.outbox.Insert(ctx, tx, buildSignerSignedEvent(tenantUUID, reqUUID, req, signer)); err != nil {
+			return err
+		}
 
 		// Both signer + witness count as required for completion;
 		// approver/cc do not gate the request.
@@ -321,22 +327,10 @@ func (s *Service) RecordSignature(ctx context.Context, in RecordSignatureInput) 
 				return err
 			}
 		}
-		// Flat payload — the outbox publisher wraps it as the CloudEvent `data`.
-		// A second envelope here double-nests fields at data.data.* (broke
-		// external webhook consumers reading data.document_id).
-		payload, _ := json.Marshal(map[string]string{
-			"tenant_id":   req.TenantID,
-			"document_id": req.DocumentID,
-			"version_id":  req.VersionID,
-			"request_id":  req.ID,
-			// The seal consumer signs AS this user — storage rejects an
-			// upload with a nil user_id. The field was never emitted, so
-			// every auto-seal failed "user_id: required" and the consumer
-			// Nak'd it back into an endless redelivery loop.
-			"initiated_by": req.CreatedBy,
-		})
-		evt := database.NewOutboxEvent(tenantUUID, "dms.signature.completed.v1", "signature_request", reqUUID, payload)
-		return s.outbox.Insert(ctx, tx, evt)
+		if err := s.outbox.Insert(ctx, tx, buildSignatureCompletedEvent(tenantUUID, reqUUID, req)); err != nil {
+			return err
+		}
+		return s.insertCompletionNotice(ctx, tx, tenantUUID, reqUUID, req)
 	})
 }
 
@@ -366,6 +360,10 @@ func buildSignatureAppliedEvent(tenantUUID, aggID uuid.UUID, documentID, version
 		"level":             level,
 		"fingerprint":       fingerprint,
 		"sealed_by_user_id": userID,
+		// Filed under the document, not the version aggregate: see
+		// lifecycle_events.go.
+		"resource_type": "document",
+		"resource_id":   documentID,
 	})
 	return database.NewOutboxEvent(tenantUUID, "dms.signature.applied.v1", "version", aggID, payload)
 }
@@ -450,42 +448,13 @@ func (s *Service) CancelRequest(ctx context.Context, tenantID, id, callerUserID 
 }
 
 // VerifyPDF runs the full PAdES-LTV validator (ADR 0072) against
-// the bytes the caller supplies. Used by the new /signatures/verify-bytes
-// route + the "Re-validate" UX. The legacy Verify method below
-// remains for back-compat — it answered "is there a completed
-// signature_request for this document?" without ever reading the
-// PDF.
+// the bytes the caller supplies. Used by the /signatures/verify-bytes
+// route + the "Re-validate" UX.
 func (s *Service) VerifyPDF(ctx context.Context, pdf []byte) (*pades.Report, error) {
 	if s.padesVerifier == nil {
 		s.padesVerifier = pades.NewVerifier(pades.VerifierOptions{})
 	}
 	return s.padesVerifier.Validate(ctx, pdf)
-}
-
-// Verify checks signatures on a document (stub — real impl uses PDF library).
-func (s *Service) Verify(ctx context.Context, tenantID, documentID string) (*model.VerificationResult, error) {
-	reqs, err := s.repo.ListByDocument(ctx, tenantID, documentID)
-	if err != nil {
-		return nil, err
-	}
-	result := &model.VerificationResult{DocumentID: documentID, TamperEvident: true}
-	for _, req := range reqs {
-		if req.Status != "completed" {
-			continue
-		}
-		result.Signed = true
-		for _, signer := range req.Signers {
-			if signer.SignedAt != nil {
-				result.SignatureCount++
-				result.Signatures = append(result.Signatures, model.SigInfo{
-					SignerName: signer.Name,
-					SignedAt:   *signer.SignedAt,
-					Valid:      true,
-				})
-			}
-		}
-	}
-	return result, nil
 }
 
 // extractSigningToken pulls the ?token=<value> out of a stored signing URL

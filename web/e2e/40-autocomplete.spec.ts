@@ -11,17 +11,12 @@
 
 import { test, expect } from '@playwright/test'
 
+import { signInWithPassword } from './support/auth'
+
 const TENANT_ID = '00000000-0000-0000-0000-000000000100'
 const USER_ID   = '00000000-0000-0000-0000-000000000001'
 
-// OBSOLETE (UI changed): src/components/ui/CommandPalette.tsx — the only
-// consumer of /search/suggest and the owner of every command-palette /
-// suggest-* test id below — is not mounted anywhere in the app. Ctrl/Cmd+K
-// now focuses the topbar search input, whose dropdown lists recent and
-// saved searches only (components/search/SearchDropdown.tsx, no /suggest
-// call). The journey is kept as fixme so the expectations survive until
-// grouped autocomplete is wired into the topbar again.
-test.describe.fixme('Journey 40 — Global autocomplete', () => {
+test.describe('Journey 40 — Global autocomplete', () => {
   test.beforeEach(async ({ page }) => {
     await page.route('**/api/v1/auth/login', (route) =>
       route.fulfill({
@@ -49,9 +44,7 @@ test.describe.fixme('Journey 40 — Global autocomplete', () => {
     )
 
     await page.goto('/login')
-    await page.getByLabel(/email/i).fill('alice@example.com')
-    await page.getByLabel('Password', { exact: true }).fill('correct-horse-battery-staple')
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await signInWithPassword(page, { email: 'alice@example.com', password: 'correct-horse-battery-staple' })
     // Land on dashboard so Cmd+K is available globally.
     await page.waitForURL((url) => !url.pathname.includes('/login'))
   })
@@ -62,7 +55,9 @@ test.describe.fixme('Journey 40 — Global autocomplete', () => {
     await expect(page.getByTestId('suggest-group-nav')).toBeVisible()
     // Search-driven groups absent before the user types.
     await expect(page.getByTestId('suggest-group-documents')).toHaveCount(0)
-    // Esc closes.
+    // Esc closes, on the first press: the palette handles Escape itself, once
+    // focus is in it (the dialog moves focus to the input as it opens).
+    await expect(page.getByTestId('command-palette-input')).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('command-palette')).toHaveCount(0)
   })
@@ -99,13 +94,14 @@ test.describe.fixme('Journey 40 — Global autocomplete', () => {
     await expect(page.getByTestId('suggest-doc-d1')).toContainText('Acme MSA')
     await expect(page.getByTestId('suggest-doc-d2')).toContainText('Acme Invoice')
 
-    // Tags carry a "(count) docs" badge.
-    await expect(page.getByTestId('suggest-tag-acme-billing')).toContainText('7 docs')
+    // Tags carry a pluralised document count.
+    await expect(page.getByTestId('suggest-tag-acme-billing')).toContainText('7 documents')
 
     // People too.
-    await expect(page.getByTestId('suggest-person-Alice Acme')).toContainText('12 docs')
+    await expect(page.getByTestId('suggest-person-Alice Acme')).toContainText('12 documents')
 
-    // 1-char input does NOT fire — debounce gate is at 2 chars.
+    // The 3-character term did reach /suggest (the 1-character gate has its
+    // own test below).
     expect(fetchCount).toBeGreaterThan(0)
   })
 
@@ -127,6 +123,18 @@ test.describe.fixme('Journey 40 — Global autocomplete', () => {
   })
 
   test('clicking a Tags suggestion navigates to /search with the tag pre-applied', async ({ page }) => {
+    // Playwright tries the LAST registered route first, and `search**` also
+    // matches `/search/suggest`: register the broad one first.
+    await page.route('**/api/v1/search**', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          results: [], total_count: 0, latency_ms: 5, search_mode: 'lexical',
+          facets: { tag: [] },
+        }),
+      }),
+    )
     await page.route('**/api/v1/search/suggest**', (route) =>
       route.fulfill({
         status: 200,
@@ -138,22 +146,20 @@ test.describe.fixme('Journey 40 — Global autocomplete', () => {
         }),
       }),
     )
-    await page.route('**/api/v1/search**', (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          results: [], total_count: 0, latency_ms: 5, search_mode: 'lexical',
-          facets: { tag: [] },
-        }),
-      }),
-    )
 
     await page.keyboard.press('Control+k')
     await page.getByTestId('command-palette-input').fill('urg')
     await page.getByTestId('suggest-tag-urgent').click()
 
-    await expect(page).toHaveURL(/\/search\?.*tag=urgent/)
+    // The router serialises an array search param as JSON (tag=["urgent"]).
+    await expect(page).toHaveURL((url) => {
+      if (url.pathname !== '/search') return false
+      try {
+        return JSON.parse(url.searchParams.get('tag') ?? 'null')?.[0] === 'urgent'
+      } catch {
+        return false
+      }
+    })
   })
 
   test('empty state appears only AFTER fetch settles, not during typing flicker', async ({ page }) => {

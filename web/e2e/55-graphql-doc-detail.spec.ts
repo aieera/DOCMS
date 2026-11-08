@@ -16,6 +16,7 @@ import { test, expect } from '@playwright/test'
 // (web/scripts/build-graphql-manifest.mjs — `npm run build` regenerates
 // it), so the spec follows query edits instead of pinning a stale hash.
 import { ActivityForDocumentQuery, DocumentDetailQuery } from '../src/lib/graphql-operations'
+import { mockViewerHotPath } from './support/viewerMocks'
 
 const TENANT = 't-1'
 const USER = 'u-1'
@@ -32,6 +33,9 @@ interface GraphQLPost {
 }
 
 const restStubs = async (page: import('@playwright/test').Page) => {
+  // The viewer's hot path, first: the catch-all abort (later routes win), the watermark status and
+  // the signed URL of the file (404: no journey here needs a drawn page).
+  await mockViewerHotPath(page)
   await page.route('**/api/v1/auth/me', (r) =>
     r.fulfill({
       status: 200, contentType: 'application/json',
@@ -177,9 +181,8 @@ test.describe('Journey 55 — GraphQL doc detail', () => {
     await page.goto(`/workspaces/${WS}/documents/${DOC}`)
     await expect(page.locator('h1', { hasText: 'Acme Q1 Report.pdf' })).toBeVisible()
 
-    // Open Activity. The document views are grouped into top-level
-    // section tabs; History is a single-view group that opens Activity.
-    await page.getByTestId('tabgroup-history').click()
+    // Open the viewer inspector's Activity tab (comments, then the history feed).
+    await page.getByRole('tab', { name: 'Activity' }).click()
     await expect(page.getByTestId('activity-feed')).toBeVisible()
     await expect(page.getByTestId('activity-feed').locator('li')).toHaveCount(2)
     expect(activityCalls).toBe(1)

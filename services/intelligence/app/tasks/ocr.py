@@ -48,6 +48,7 @@ from app.models.ocr_model import (
 )
 from app.worker import WorkerLossBoundedTask, celery_app
 from app.events.subjects import OCR_COMPLETED_SUBJECT
+from app.ocr_text import MAX_OCR_TEXT_BYTES, join_page_texts, should_inline
 
 log = logging.getLogger(__name__)
 
@@ -111,9 +112,10 @@ def _resolve_engine(tenant_id: str, doc_type: str, force_engine: str) -> str:
 OCR_MIMES = _mime_gate.OCR_MIMES
 
 
-# Cap the full_text payload to 10 MiB so a single pathological PDF cannot
-# blow up the NATS message or the downstream search index doc.
-MAX_FULL_TEXT_BYTES = 10 * 1024 * 1024
+# Cap the full_text to 10 MiB so a single pathological PDF cannot blow up the
+# downstream stages or the search index doc. The NATS event no longer carries
+# text of that size: see app.ocr_text (claim check).
+MAX_FULL_TEXT_BYTES = MAX_OCR_TEXT_BYTES
 
 
 def _s3():
@@ -613,6 +615,22 @@ def _build_ocr_completed_envelope(
     engine: str,
     correlation_id: str,
 ) -> dict:
+    """Build dms.version.ocr_completed.v1.
+
+    The pages are already committed to ocr_results, so the event is a
+    reference: ids + `text_in_store: true`, and every consumer reads
+    ocr_results (app.ocr_text, ADR 0124). The text rides along (once, as
+    `content`) only when an operator opted in with
+    SEDOC_OCR_EVENT_INLINE_TEXT_MAX_BYTES and its encoded size fits. The
+    event used to carry the text three times (content/full_text/text), so a
+    ~340k-character document exceeded the NATS max_payload (1 MiB), the
+    publish failed and every stage after OCR was skipped.
+    """
+    if should_inline(full_text):
+        text_fields = {"content": full_text, "text_in_store": False}
+    else:
+        text_fields = {"text_in_store": True}
+    text_fields["text_length"] = len(full_text)
     return {
         "specversion": "1.0",
         "id": str(uuid.uuid4()),
@@ -630,13 +648,8 @@ def _build_ocr_completed_envelope(
             "page_count": page_count,
             "language": language,
             "confidence_avg": avg_conf,
-            # `content` is the key the search indexer reads; `full_text`
-            # and `text` are kept as aliases for intelligence consumers
-            # that still use the older names.
-            "content": full_text,
-            "full_text": full_text,
-            "text": full_text,
             "engine": engine,
+            **text_fields,
         },
     }
 
@@ -715,9 +728,11 @@ def ocr_file(src: str, mime_type: str, language: str = "en",
     else:
         engine = "none"
 
-    total_text = "\n\n".join(p["text"] for p in pages if p["text"])
-    if len(total_text.encode("utf-8")) > MAX_FULL_TEXT_BYTES:
-        total_text = total_text.encode("utf-8")[:MAX_FULL_TEXT_BYTES].decode("utf-8", errors="ignore")
+    # Same shape the store-side rebuild (app.ocr_text.load_ocr_text) produces,
+    # blank pages included, so NER offsets map back to pages the way the
+    # chunker and the redaction page index assume; capped at
+    # MAX_FULL_TEXT_BYTES.
+    total_text = join_page_texts(p["text"] for p in pages)
     avg_conf = mean_confidence(p["confidence"] for p in pages)
     return pages, total_text, engine, avg_conf
 
@@ -909,6 +924,7 @@ def process_ocr(
                 "total_chars": total_chars,
                 "engine": engine,
                 "published": published,
+                "text_in_store": envelope["data"]["text_in_store"],
                 "attempt": self.request.retries + 1,
             },
         )

@@ -96,7 +96,6 @@ describe('no stale identity-header guidance in source (DEC-3)', () => {
     const { resolve } = await import('node:path')
     for (const f of [
       'lib/useAuthBlob.ts',
-      'components/viewer/VideoPlayer.tsx',
       'components/viewer/VideoAnnotationLayer.tsx',
       'components/viewer/ImageAnnotationLayer.tsx',
     ]) {

@@ -19,6 +19,24 @@ interface ThemeContextValue {
 const STORAGE_KEY = 'vaultdms-theme'
 const ThemeContext = createContext<ThemeContextValue | null>(null)
 
+// A browser that refuses site data throws on any storage access, and this provider sits above the
+// router: unguarded, the whole app would fail to start. Then the theme simply isn't remembered.
+function readStored(): ThemeMode | null {
+  try {
+    return window.localStorage.getItem(STORAGE_KEY) as ThemeMode | null
+  } catch {
+    return null
+  }
+}
+
+function store(mode: ThemeMode) {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, mode)
+  } catch {
+    // Not stored: the choice holds for this page only.
+  }
+}
+
 function applyClass(theme: 'light' | 'dark') {
   const root = document.documentElement
   root.classList.toggle('dark', theme === 'dark')
@@ -31,8 +49,7 @@ function applyClass(theme: 'light' | 'dark') {
 export function ThemeProvider({ children, defaultMode = 'system' }: { children: ReactNode; defaultMode?: ThemeMode }) {
   const [mode, setModeState] = useState<ThemeMode>(() => {
     if (typeof window === 'undefined') return defaultMode
-    const stored = window.localStorage.getItem(STORAGE_KEY) as ThemeMode | null
-    return stored ?? defaultMode
+    return readStored() ?? defaultMode
   })
   const [resolved, setResolved] = useState<'light' | 'dark'>('light')
 
@@ -41,7 +58,7 @@ export function ThemeProvider({ children, defaultMode = 'system' }: { children: 
     const compute = (): 'light' | 'dark' => (mode === 'system' ? (mql.matches ? 'dark' : 'light') : mode)
     const apply = () => { const r = compute(); setResolved(r); applyClass(r) }
     apply()
-    window.localStorage.setItem(STORAGE_KEY, mode)
+    store(mode)
     if (mode === 'system') {
       mql.addEventListener('change', apply)
       return () => mql.removeEventListener('change', apply)

@@ -19,8 +19,11 @@ export async function getPermissions(resourceType: string, resourceId: string) {
 
 // The caller's own active grants — direct + via group membership.
 // Self-scoped (no admin needed); powers the "shared with me" surfaces.
-export async function getMyGrants() {
-  const { data } = await api.get<Permission[]>('/permissions/mine')
+// `suppressErrorToast` is for a caller that reports a failure itself (Shared with me shows
+// a banner with Retry), so it is not also raised as a generic toast. Client-side only: the
+// request is unchanged.
+export async function getMyGrants(opts?: { suppressErrorToast?: boolean }) {
+  const { data } = await api.get<Permission[]>('/permissions/mine', opts as Parameters<typeof api.get>[1])
   return Array.isArray(data) ? data : []
 }
 

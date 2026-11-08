@@ -24,8 +24,29 @@ import LanguageDetector from 'i18next-browser-languagedetector'
 import { initReactI18next } from 'react-i18next'
 
 export type SupportedLocale = 'en' | 'ar'
+export type Locale = SupportedLocale
 
 export const SUPPORTED_LOCALES: SupportedLocale[] = ['en', 'ar']
+
+// QA SD-07 (retest): the Arabic catalogue covers navigation only — ~180
+// page-content strings across Dashboard/Reports/Clauses/Workspaces/Tasks/Trash
+// are still English. A switcher that promises Arabic and delivers a mixed page
+// is worse than no switcher, so incomplete locales hide behind
+// VITE_INCOMPLETE_LOCALES=true (translation-QA builds) until the catalogue is
+// finished. A user already ON such a locale keeps it listed — hiding their
+// current language would strand the picker.
+const INCOMPLETE_LOCALES: ReadonlySet<string> = new Set<Locale>(['ar'])
+
+// visibleLocales lists the locales the language picker offers, in picker order
+// (English first). `current` is the active language tag and may carry a region
+// ('ar-EG'). The flag is read at call time so a test can stub it.
+export function visibleLocales(current: string): Locale[] {
+  const showIncomplete = import.meta.env.VITE_INCOMPLETE_LOCALES === 'true'
+  const base = (current ?? '').split('-')[0].toLowerCase()
+  return SUPPORTED_LOCALES.filter(
+    (l) => showIncomplete || !INCOMPLETE_LOCALES.has(l) || l === base,
+  )
+}
 
 // Namespaces match the eight modules the audit identified. Adding a
 // new namespace means a new bundle in web/public/locales/{lng}/{ns}.json

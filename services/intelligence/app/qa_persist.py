@@ -162,9 +162,61 @@ async def list_conversations(
     ]
 
 
+def canonical_uuid(value: object) -> str | None:
+    """The canonical spelling of a UUID, or None when `value` is not one.
+
+    `uuid.UUID()` accepts spellings ("{...}", "urn:uuid:...", upper case,
+    no dashes) that asyncpg's string codec rejects with a ValueError — an
+    unhandled 500. Canonicalise a caller-supplied id once, here, and pass
+    the result to every query."""
+    try:
+        return str(uuid.UUID(str(value)))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+async def conversation_owned_by(
+    *, tenant_id: str, user_id: str, conversation_id: str,
+) -> bool:
+    """DEF-19 — True only when `conversation_id` is a conversation of
+    `user_id` in `tenant_id`: the same ownership rule `ensure_conversation`
+    applies before continuing a thread. The history routes call this
+    before returning a thread's messages, so a conversation UUID alone is
+    not enough to read someone else's Q&A. A malformed id is simply not
+    owned (no DB round trip, no 500); an unusual spelling of a valid id is
+    canonicalised first."""
+    conversation_id = canonical_uuid(conversation_id) if conversation_id else None
+    if not user_id or not conversation_id:
+        return False
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                "SELECT set_config('app.current_tenant', $1, true)", tenant_id
+            )
+            row = await conn.fetchrow(
+                """
+                SELECT 1 FROM qa_conversations
+                 WHERE tenant_id = $1 AND id = $2::uuid AND user_id = $3
+                """,
+                tenant_id, conversation_id, user_id,
+            )
+    return row is not None
+
+
 async def list_messages(
-    *, tenant_id: str, conversation_id: str,
+    *, tenant_id: str, user_id: str, conversation_id: str,
 ) -> list[dict]:
+    """The messages of `user_id`'s conversation, oldest first.
+
+    Owner-scoped by construction: the query joins `qa_conversations` on
+    the caller's user id, so a conversation that belongs to someone else
+    (or to another tenant) yields no rows even for a caller that skipped
+    the ownership check. `user_id` has no default. A malformed id or an
+    empty user id is an empty thread (no DB round trip, no 500)."""
+    conversation_id = canonical_uuid(conversation_id) if conversation_id else None
+    if not user_id or not conversation_id:
+        return []
     pool = await get_pool()
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -173,15 +225,18 @@ async def list_messages(
             )
             rows = await conn.fetch(
                 """
-                SELECT id::text, role, content, citations,
-                       COALESCE(model_used, '') AS model_used,
-                       COALESCE(tokens_used, 0) AS tokens_used,
-                       created_at
-                  FROM qa_messages
-                 WHERE tenant_id = $1 AND conversation_id = $2
-                 ORDER BY created_at ASC
+                SELECT m.id::text AS id, m.role, m.content, m.citations,
+                       COALESCE(m.model_used, '') AS model_used,
+                       COALESCE(m.tokens_used, 0) AS tokens_used,
+                       m.created_at
+                  FROM qa_messages m
+                  JOIN qa_conversations c
+                    ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id
+                 WHERE m.tenant_id = $1 AND m.conversation_id = $2::uuid
+                   AND c.user_id = $3
+                 ORDER BY m.created_at ASC
                 """,
-                tenant_id, conversation_id,
+                tenant_id, conversation_id, user_id,
             )
     out = []
     for r in rows:

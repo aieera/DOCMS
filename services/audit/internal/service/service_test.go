@@ -98,3 +98,53 @@ func TestNewID_ReturnsValidUUID(t *testing.T) {
 		seen[id] = struct{}{}
 	}
 }
+
+// Every decision on a workflow step arrives on one subject, so the action
+// column would read "Workflow step transition" whatever happened. The trail
+// has to say approved or rejected (QA finding 5).
+func TestAuditAction_NamesTheStepDecision(t *testing.T) {
+	const subject = "dms.workflow.step_transition.v1"
+	cases := []struct {
+		outcome string
+		want    string
+	}{
+		{"approve", "dms.workflow.step_approved.v1"},
+		{"reject", "dms.workflow.step_rejected.v1"},
+		{"delegate", "dms.workflow.step_delegated.v1"},
+		{"escalate", "dms.workflow.step_escalated.v1"},
+		{"recall", "dms.workflow.step_recalled.v1"},
+		{"expire", "dms.workflow.step_expired.v1"},
+		{"cancel", "dms.workflow.step_cancelled.v1"},
+		{"", subject},
+		{"something-new", subject},
+	}
+	for _, tc := range cases {
+		if got := auditAction(subject, map[string]any{"outcome": tc.outcome}); got != tc.want {
+			t.Errorf("outcome %q: action = %q, want %q", tc.outcome, got, tc.want)
+		}
+	}
+	if got := auditAction("dms.document.created.v1", map[string]any{"outcome": "approve"}); got != "dms.document.created.v1" {
+		t.Errorf("another event's action changed: %q", got)
+	}
+}
+
+// One completion, one row on the document. dms.signature.completed.v1 is the
+// record; the notify event beside it carries the document only so the
+// notification can link to it, and the row it leaves stays with the request.
+func TestEventResource_CompletionNoticeStaysOffTheDocumentTrail(t *testing.T) {
+	envelope := map[string]any{"subject": "signature_request/req-1"}
+	data := map[string]any{"resource_type": "document", "resource_id": "doc-1"}
+
+	rt, rid := eventResource("dms.notify.signature_completed.v1", envelope, data)
+	if rt != "signature_request" || rid != "req-1" {
+		t.Fatalf("notice filed under %s/%s, want its request", rt, rid)
+	}
+	rt, rid = eventResource("dms.signature.completed.v1", envelope, data)
+	if rt != "document" || rid != "doc-1" {
+		t.Fatalf("completion filed under %s/%s, want the document", rt, rid)
+	}
+	rt, rid = eventResource("dms.notify.document.uploaded.v1", map[string]any{"subject": "document/doc-1"}, data)
+	if rt != "document" || rid != "doc-1" {
+		t.Fatalf("other notices keep their resource, got %s/%s", rt, rid)
+	}
+}

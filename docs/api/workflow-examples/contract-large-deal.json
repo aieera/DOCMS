@@ -8,7 +8,7 @@
       "id": "legal-review",
       "type": "approval",
       "name": "Legal review",
-      "assignee": { "type": "group", "value": "00000000-0000-0000-0000-000000000001" },
+      "assignee_id": "00000000-0000-0000-0000-000000000001",
       "sla_hours": 48,
       "on_expire": "escalate",
       "escalation": { "strategy": "manager", "max_steps": 2 }
@@ -25,7 +25,7 @@
       "id": "vp-approval",
       "type": "approval",
       "name": "VP Finance approval",
-      "assignee": { "type": "user", "value": "00000000-0000-0000-0000-000000000002" },
+      "assignee_id": "00000000-0000-0000-0000-000000000002",
       "sla_hours": 24,
       "on_expire": "auto_reject",
       "allow_delegate": false
@@ -34,7 +34,7 @@
       "id": "ceo-sign",
       "type": "signature",
       "name": "CEO countersign",
-      "assignee": { "type": "user", "value": "00000000-0000-0000-0000-000000000003" },
+      "assignee_id": "00000000-0000-0000-0000-000000000003",
       "sla_hours": 72,
       "on_expire": "escalate",
       "escalation": { "strategy": "fixed", "fixed_to": "00000000-0000-0000-0000-000000000004" }

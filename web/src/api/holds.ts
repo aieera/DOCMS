@@ -38,3 +38,16 @@ export async function releaseHold(id: string, input: { reason: string; approver_
   const { data } = await api.post<LegalHold>(`/compliance/holds/${id}/release`, input)
   return data
 }
+
+// The active holds placed on one document through the compliance API (`legal_hold_documents`): a
+// hold of this kind never changes the document's lifecycle state, so the viewer reads it here to
+// lock redaction (B-I1). Owners, admins and compliance officers only: the server refuses anyone
+// else, since knowing a document is held is privileged e-discovery information.
+// `suppressErrorToast`: the caller treats a failed read as "could not check" and says so itself.
+export async function listActiveHolds(documentId: string, opts?: { suppressErrorToast?: boolean }): Promise<LegalHold[]> {
+  const { data } = await api.get<LegalHold[]>('/compliance/holds', {
+    params: { status: 'active', document_id: documentId },
+    ...(opts as Parameters<typeof api.get>[1]),
+  })
+  return data ?? []
+}

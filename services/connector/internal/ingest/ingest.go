@@ -24,11 +24,10 @@
 //
 //   - Presigned host. Storage signs PUT URLs against SEDOC_S3_PUBLIC_BASE
 //     (localhost:9000 in dev) so the browser can reach MinIO. An in-cluster
-//     caller can't reach localhost:9000, and SigV4 signs the Host header so
-//     we can't rewrite the URL. Instead a custom dialer connects to the
-//     internal MinIO endpoint (minio:9000) while the request keeps the
-//     signed Host — MinIO validates the signature against the header, not
-//     the socket.
+//     caller can't reach localhost:9000, and SigV4 signs the Host header. The
+//     PUT client (storage.NewPresignedPUTClient) sends the request to the
+//     internal MinIO endpoint (minio:9000) with the signed Host — MinIO
+//     validates the signature against the header, not the socket.
 package ingest
 
 import (
@@ -40,9 +39,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -57,6 +54,7 @@ import (
 
 	"github.com/aieera/sedoc/pkg/database"
 	"github.com/aieera/sedoc/pkg/middleware"
+	"github.com/aieera/sedoc/pkg/storage"
 	sedocv1 "github.com/aieera/sedoc/proto/gen/go/sedoc/v1"
 )
 
@@ -70,7 +68,7 @@ type Client struct {
 	storageConn   *grpc.ClientConn
 	pool          *pgxpool.Pool
 	httpc         *http.Client // document REST
-	putc          *http.Client // presigned PUT, with the internal-host dialer
+	putc          *http.Client // presigned PUT, sent to the internal host
 	log           zerolog.Logger
 	// roleOf resolves the acting user's current tenant role. The ingest
 	// runs with exactly that role — never a fabricated "admin" — so the
@@ -83,7 +81,7 @@ type Client struct {
 var ErrNoActiveActor = errors.New("ingest: acting user has no active membership in the tenant")
 
 // New builds the ingest client. storageAddr defaults to storage:9090.
-// The MinIO dialer rewrite is derived from SEDOC_S3_PUBLIC_BASE (the host
+// The presigned PUT rewrite is derived from SEDOC_S3_PUBLIC_BASE (the host
 // storage signs against) → SEDOC_S3_ENDPOINT (the host we can actually
 // reach in-cluster).
 func New(pool *pgxpool.Pool, log zerolog.Logger) (*Client, error) {
@@ -152,29 +150,11 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// newPresignedPUTClient returns an HTTP client whose dialer swaps the
-// public MinIO host (what storage signs into the presigned URL, e.g.
-// localhost:9000) for the in-cluster endpoint (minio:9000). The Host
-// header — and thus the SigV4 signature — is untouched.
+// newPresignedPUTClient returns the client that reaches the public MinIO host
+// storage signs presigned URLs for (SEDOC_S3_PUBLIC_BASE) at the in-cluster
+// endpoint (SEDOC_S3_ENDPOINT), keeping the signed Host header.
 func newPresignedPUTClient() *http.Client {
-	publicHost := os.Getenv("SEDOC_S3_PUBLIC_BASE") // e.g. "localhost:9000"
-	internal := os.Getenv("SEDOC_S3_ENDPOINT")      // e.g. "http://minio:9000"
-	internalHost := internal
-	if u, err := url.Parse(internal); err == nil && u.Host != "" {
-		internalHost = u.Host
-	}
-	base := &net.Dialer{Timeout: 10 * time.Second}
-	return &http.Client{
-		Timeout: 60 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				if publicHost != "" && internalHost != "" && addr == publicHost {
-					addr = internalHost
-				}
-				return base.DialContext(ctx, network, addr)
-			},
-		},
-	}
+	return storage.NewPresignedPUTClientFromEnv()
 }
 
 // IngestFile runs the full create→upload→version flow for one file and
@@ -355,8 +335,9 @@ func (c *Client) rollback(ctx context.Context, act actor, docID string) {
 // doDocJSON calls the document REST surface as the caller. The CRUD routes
 // are gated by SessionOrAPIKey, so a gateway signature alone is not an
 // identity. Two auth modes:
-//   - authToken set  → forward it as the dms_session cookie (acts AS that
-//     user; used by Drive import, which has the triggering user's session).
+//   - authToken set  → forward it as a Bearer session (acts AS that user; used
+//     by Drive import, which has the triggering user's session). Never as a
+//     cookie: a cookie session must carry the browser's CSRF pair (ADR 0117).
 //   - authToken empty → internal-service auth: present SEDOC_INTERNAL_API_KEY
 //     plus the tenant, user and that user's CURRENT role (looked up, never
 //     assumed) in headers (used by the email + intake workers, which have no
@@ -380,10 +361,6 @@ func (c *Client) doDocJSON(ctx context.Context, method, path string, act actor, 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Gateway-Signature", c.gatewaySecret)
 	if act.authToken != "" {
-		// Outbound request cookie to the document service; Secure/HttpOnly are Set-Cookie attributes and do not apply here.
-		// nosemgrep: cookie-missing-httponly, cookie-missing-secure
-		req.AddCookie(&http.Cookie{Name: "dms_session", Value: act.authToken}) // #nosec G124 -- outbound request cookie; Secure/HttpOnly/SameSite only apply to Set-Cookie
-		// Belt-and-suspenders: some auth paths read the bearer form.
 		req.Header.Set("Authorization", "Bearer "+act.authToken)
 	} else {
 		req.Header.Set("X-Internal-Service-Key", c.internalKey)

@@ -8,11 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
 	"github.com/aieera/sedoc/pkg/testutil"
+	"github.com/aieera/sedoc/services/audit/internal/model"
+	"github.com/aieera/sedoc/services/audit/internal/repository"
 )
 
 // auditTestBroker starts NATS and binds every subject the audit consumer
@@ -34,6 +37,42 @@ func auditTestBroker(ctx context.Context, t *testing.T) (*nats.Conn, nats.JetStr
 	_, err = js.AddStream(&nats.StreamConfig{Name: "AUDIT_EVENTS_DLQ", Subjects: []string{"dms.dlq.audit_events.>"}, MaxBytes: 16 << 20})
 	require.NoError(t, err)
 	return nc, js
+}
+
+// A version restore goes from the broker to the document's own trail: the
+// envelope is what pkg/database's outbox publisher sends for the row the
+// document service writes (subject "<aggregate type>/<aggregate id>", actor in
+// the vdms* extensions), and the row answers the query the Activity feed,
+// the audit visualisation and the Merkle proof all make, document/<id>.
+func TestAuditConsumer_VersionRestoreIsOnTheDocumentsTrail(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	pool := newAuditPool(ctx, t)
+	_, js := auditTestBroker(ctx, t)
+	svc := New(Config{Repo: repository.New(pool), Logger: zerolog.Nop()})
+	require.NoError(t, svc.StartConsumer(ctx, js))
+
+	tenant, doc, version, actor := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	body, err := json.Marshal(map[string]any{
+		"specversion": "1.0", "id": uuid.NewString(), "source": "vaultdms.document",
+		"type": "dms.version.restored.v1", "subject": "document/" + doc,
+		"time": time.Now().UTC().Format(time.RFC3339), "datacontenttype": "application/json",
+		"tenantid": tenant, "vdmsactorid": actor, "vdmsactorname": "owner@example.com",
+		"data": map[string]any{"version_id": version, "document_id": doc, "version_number": 3, "created_by": actor},
+	})
+	require.NoError(t, err)
+	_, err = js.Publish("dms.version.restored.v1", body)
+	require.NoError(t, err)
+
+	var events []*model.AuditEvent
+	require.Eventually(t, func() bool {
+		events, _, err = svc.List(ctx, model.ListFilter{TenantID: tenant, ResourceType: "document", ResourceID: doc})
+		return err == nil && len(events) == 1
+	}, 30*time.Second, 100*time.Millisecond, "the restore must reach the document's trail")
+	require.Equal(t, "dms.version.restored.v1", events[0].Action)
+	require.Equal(t, actor, events[0].Actor)
+	require.Equal(t, "owner@example.com", events[0].ActorName)
+	require.Contains(t, string(events[0].Details), version, "the new version stays in the details")
 }
 
 // O-5: an event the audit consumer cannot ingest used to be NAK'd until

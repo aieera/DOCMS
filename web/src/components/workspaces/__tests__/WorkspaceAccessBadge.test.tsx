@@ -6,9 +6,12 @@
 // would label every private workspace shared, which is the exact failure
 // that makes such a badge worse than none.
 
-import { describe, it, expect } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, it, expect } from 'vitest'
+import { act, render, screen } from '@testing-library/react'
+import i18n from 'i18next'
 
+import arCommon from '../../../../public/locales/ar/common.json'
+import { formatNumber } from '@/lib/formatters'
 import { WorkspaceAccessBadge } from '../WorkspaceAccessBadge'
 
 describe('<WorkspaceAccessBadge>', () => {
@@ -74,5 +77,53 @@ describe('<WorkspaceAccessBadge>', () => {
     const { container } = render(<WorkspaceAccessBadge memberCount={0} />)
     expect(screen.getByText('Private')).toBeInTheDocument()
     expect(container.textContent).not.toContain('-')
+  })
+
+  // The count is printed through formatNumber, in the badge and in its tooltip.
+  it('groups thousands in the badge and in the title ("1,200 people")', () => {
+    const { container } = render(<WorkspaceAccessBadge sharedWithCount={'1200'} memberCount={'1201'} />)
+    expect(container.textContent).toContain('1,200')
+    expect(container.querySelector('[title]')).toHaveAttribute('title', '1,200 people have been given access to this workspace.')
+  })
+
+  it('keeps the singular title for one person', () => {
+    const { container } = render(<WorkspaceAccessBadge sharedWithCount={'1'} />)
+    expect(container.querySelector('[title]')).toHaveAttribute('title', '1 person has been given access to this workspace.')
+  })
+
+  describe('in Arabic', () => {
+    beforeEach(async () => {
+      i18n.addResourceBundle('ar', 'common', arCommon, true, true)
+      await act(async () => {
+        await i18n.changeLanguage('ar')
+      })
+    })
+    afterEach(async () => {
+      await act(async () => {
+        await i18n.changeLanguage('en')
+      })
+    })
+
+    it('prints the number through formatNumber in every plural form of the title', () => {
+      const title = (n: number) => {
+        const { container, unmount } = render(<WorkspaceAccessBadge sharedWithCount={n} />)
+        const value = container.querySelector('[title]')?.getAttribute('title')
+        unmount()
+        return value
+      }
+      // few (3-10), many (11-99) and other (100+) all carry the number.
+      expect(title(3)).toBe(`مُنح ${formatNumber(3)} أشخاص حق الوصول إلى مساحة العمل هذه.`)
+      expect(title(12)).toBe(`مُنح ${formatNumber(12)} شخصًا حق الوصول إلى مساحة العمل هذه.`)
+      expect(title(1200)).toBe(`مُنح ${formatNumber(1200)} شخص حق الوصول إلى مساحة العمل هذه.`)
+      expect(title(1200)).toContain('1,200')
+      // one and two have no number.
+      expect(title(1)).toBe('مُنح شخص واحد حق الوصول إلى مساحة العمل هذه.')
+      expect(title(2)).toBe('مُنح شخصان حق الوصول إلى مساحة العمل هذه.')
+    })
+
+    it('prints the number in the badge through formatNumber', () => {
+      const { container } = render(<WorkspaceAccessBadge sharedWithCount={1200} />)
+      expect(container.querySelector('.tabular-nums')).toHaveTextContent(formatNumber(1200))
+    })
   })
 })

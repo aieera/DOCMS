@@ -1,0 +1,14 @@
+-- QA2 — which version a signed copy was sealed from.
+--
+-- A seal is a new version with different bytes, so after one the head no longer
+-- matches what the ERP holds, and a re-push of the original looked like new
+-- content. This records the link: an ERP push of bytes the head is a signed
+-- copy of is a no-op (UpsertDocumentByExternalKey).
+--
+-- NULL on every version that is not a signed copy, and on seals made before
+-- this column: which version those came from is not recorded anywhere reliable,
+-- so a re-push of their original still appends a version.
+--
+-- No foreign key: a version purge must not depend on its copies, and a source
+-- that is gone only ends the walk. Metadata only: no default, no rewrite.
+ALTER TABLE document_versions ADD COLUMN IF NOT EXISTS signed_from_version_id UUID;

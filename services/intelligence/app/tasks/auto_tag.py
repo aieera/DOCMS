@@ -78,6 +78,10 @@ SKIP_ENTITY_TYPES = {"DATE", "MONEY", "CARDINAL", "ORDINAL", "PERCENT", "TIME", 
 # Per-rule confidence floors before source-weight is applied.
 PERSON_CONF_FLOOR = 0.80
 GENERIC_CONF_FLOOR = 0.85
+# spaCy's entities carry no score (NULL). This is the weight they have always
+# had here, so they keep clearing the floors above: a ranking prior for tag
+# suggestions, never reported as the entity's confidence.
+UNSCORED_ENTITY_PRIOR = 0.9
 
 
 @celery_app.task(
@@ -309,7 +313,7 @@ async def _fetch_entities(tenant_id: str, version_id: str) -> list[dict]:
         {
             "entity_type": r["entity_type"] or "",
             "entity_value": r["entity_value"] or "",
-            "confidence": float(r["confidence"] or 0.0),
+            "confidence": r["confidence"],
         }
         for r in rows
     ]
@@ -324,7 +328,8 @@ def _norm(text: str) -> str:
 def _tag_from_entity(ent: dict, weights: dict) -> dict | None:
     etype = (ent.get("entity_type") or "").upper()
     val = ent.get("entity_value") or ""
-    conf = float(ent.get("confidence") or 0.0)
+    raw_conf = ent.get("confidence")
+    conf = UNSCORED_ENTITY_PRIOR if raw_conf is None else float(raw_conf)
     if not val or etype in SKIP_ENTITY_TYPES:
         return None
     if etype in ("ORG", "COMPANY", "ORGANIZATION"):
@@ -346,7 +351,7 @@ def _tag_from_entity(ent: dict, weights: dict) -> dict | None:
         "tag_name": tag,
         "source": "ner",
         "source_detail": {"entity_type": etype, "entity_text": val,
-                          "raw_confidence": conf},
+                          "raw_confidence": raw_conf},
         "confidence": weighted,
     }
 

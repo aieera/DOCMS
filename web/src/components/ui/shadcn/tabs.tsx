@@ -1,4 +1,11 @@
-import { forwardRef, type ComponentPropsWithoutRef, type ElementRef } from 'react'
+import {
+  createContext,
+  forwardRef,
+  useContext,
+  useMemo,
+  type ComponentPropsWithoutRef,
+  type ElementRef,
+} from 'react'
 import * as TabsPrimitive from '@radix-ui/react-tabs'
 import { cn } from '@/lib/cn'
 import { useDirection } from '@/hooks/useDirection'
@@ -25,42 +32,89 @@ const Tabs = forwardRef<
 })
 Tabs.displayName = TabsPrimitive.Root.displayName
 
-const TabsList = forwardRef<
-  ElementRef<typeof TabsPrimitive.List>,
-  ComponentPropsWithoutRef<typeof TabsPrimitive.List>
->(({ className, ...props }, ref) => (
-  <TabsPrimitive.List
-    ref={ref}
-    className={cn(
-      'inline-flex h-9 items-center justify-start rounded-xl bg-muted p-1 text-muted-foreground',
-      // Triggers are whitespace-nowrap, so a four- or five-tab set simply
-      // ran off the side of a phone and those tabs could not be reached
-      // at all. Cap the list at its container and let it scroll instead;
-      // the scrollbar itself is hidden so the pill still reads as a pill.
-      'max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
-      className,
-    )}
-    {...props}
-  />
-))
+// The segmented look (the redesign's only tab style): a 36px track of 30px
+// segments, the active one on the --tab-active-bg pill. What a list is told
+// about its layout (`fill`, `dense`, `columns`) the triggers need too, so it
+// travels by context rather than by a prop on every trigger.
+type TabsListLayout = {
+  /** Equal-width columns (`fill`, `columns`): labels truncate instead of widening the trigger. */
+  equal: boolean
+  fill: boolean
+  dense: boolean
+}
+const TabsListContext = createContext<TabsListLayout>({ equal: false, fill: false, dense: false })
+
+type TabsListProps = ComponentPropsWithoutRef<typeof TabsPrimitive.List> & {
+  /** Triggers share the row's width equally. */
+  fill?: boolean
+  /** 13px labels with 4px side padding, for a narrow pane. */
+  dense?: boolean
+  /** A wrapping grid of this many equal columns (wins over `fill`). */
+  columns?: number
+}
+
+const TabsList = forwardRef<ElementRef<typeof TabsPrimitive.List>, TabsListProps>(
+  ({ className, style, fill = false, dense = false, columns, ...props }, ref) => {
+    const cols = columns !== undefined && columns >= 1 ? Math.floor(columns) : undefined
+    const layout = useMemo<TabsListLayout>(
+      () => ({ equal: fill || cols !== undefined, fill: fill && cols === undefined, dense }),
+      [fill, cols, dense],
+    )
+    return (
+      <TabsListContext.Provider value={layout}>
+        <TabsPrimitive.List
+          ref={ref}
+          className={cn(
+            'inline-flex h-9 items-center gap-0.5 rounded-[10px] bg-muted p-[3px]',
+            fill && cols === undefined && 'flex w-full',
+            cols !== undefined && 'grid h-auto w-full',
+            // Triggers are whitespace-nowrap, so a four- or five-tab set simply
+            // ran off the side of a phone and those tabs could not be reached
+            // at all. Cap the list at its container and let it scroll instead;
+            // the scrollbar itself is hidden so the pill still reads as a pill.
+            'max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+            className,
+          )}
+          style={
+            cols === undefined
+              ? style
+              : { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, ...style }
+          }
+          {...props}
+        />
+      </TabsListContext.Provider>
+    )
+  },
+)
 TabsList.displayName = TabsPrimitive.List.displayName
 
 const TabsTrigger = forwardRef<
   ElementRef<typeof TabsPrimitive.Trigger>,
   ComponentPropsWithoutRef<typeof TabsPrimitive.Trigger>
->(({ className, ...props }, ref) => (
-  <TabsPrimitive.Trigger
-    ref={ref}
-    className={cn(
-      'inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium text-muted-foreground ring-offset-background transition-all',
-      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
-      'disabled:pointer-events-none disabled:opacity-50',
-      'data-[state=active]:bg-background data-[state=active]:text-primary data-[state=active]:shadow-xs',
-      className,
-    )}
-    {...props}
-  />
-))
+>(({ className, children, title, ...props }, ref) => {
+  const { equal, fill, dense } = useContext(TabsListContext)
+  const label = typeof children === 'string' ? children : undefined
+  return (
+    <TabsPrimitive.Trigger
+      ref={ref}
+      title={title ?? (equal ? label : undefined)}
+      className={cn(
+        'inline-flex h-[30px] items-center justify-center whitespace-nowrap rounded-[7px] px-2.5 text-sm font-medium text-muted-foreground hover:text-foreground',
+        'transition-colors duration-150 motion-reduce:transition-none',
+        'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:shadow-focus-halo',
+        'disabled:pointer-events-none disabled:opacity-50',
+        'data-[state=active]:bg-tab-active data-[state=active]:text-foreground data-[state=active]:shadow-xs',
+        dense && 'px-1 text-[13px]',
+        equal && 'min-w-0',
+        fill && 'flex-1',
+        className,
+      )}
+      {...props}
+    >
+      {equal && label !== undefined ? <span className="truncate">{label}</span> : children}
+    </TabsPrimitive.Trigger>
+  )
+})
 TabsTrigger.displayName = TabsPrimitive.Trigger.displayName
 
 const TabsContent = forwardRef<
@@ -70,7 +124,7 @@ const TabsContent = forwardRef<
   <TabsPrimitive.Content
     ref={ref}
     className={cn(
-      'mt-2 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+      'mt-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:shadow-focus-halo',
       className,
     )}
     {...props}

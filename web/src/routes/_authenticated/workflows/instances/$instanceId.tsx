@@ -109,7 +109,8 @@ function InstanceDetail() {
             <Badge variant={inst.data.status === 'running' ? 'in_review' : inst.data.status === 'completed' ? 'active' : 'default'}>
               {inst.data.status}
             </Badge>
-            <span>Step <strong>{inst.data.current_step + 1}</strong></span>
+            {/* current_step counts the steps approved, so it has run off the end of a finished run. */}
+            {inst.data.status === 'running' && <span>Step <strong>{inst.data.current_step + 1}</strong></span>}
             <span className="text-muted-foreground">
               Started {formatRelativeTime(inst.data.created_at)}
             </span>

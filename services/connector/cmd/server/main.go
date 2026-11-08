@@ -222,7 +222,7 @@ func main() {
 	// DEC-19: body caps inside the security headers (so a 413 carries
 	// them), plus Read/Write/Idle timeouts on the server.
 	httpSrv := newHTTPServer(fmt.Sprintf(":%d", cfg.HTTPPort),
-		secHeaders(withBodyLimits(middleware.RequireGatewaySignature()(middleware.SessionAuthOptional(middleware.SessionAuthConfig{Pool: pool})(mux)))))
+		secHeaders(withBodyLimits(middleware.RequireGatewaySignature()(middleware.SessionAuthOptional(middleware.SessionAuthConfig{Pool: pool})(requireConnectorTenant(pool)(mux))))))
 	go func() {
 		log.Info(ctx).Int("port", cfg.HTTPPort).Msg("http listening")
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -10,17 +11,27 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from './alert-dialog'
+import { buttonVariants } from './button'
 import { cn } from '@/lib/cn'
 
 interface ConfirmDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   title: string
-  description: string
+  /** Plain text or rich content (emphasis, a short list); it is the dialog's accessible description. */
+  description: ReactNode
   confirmLabel?: string
+  /** Label of the Cancel button. Defaults to the common "Cancel". */
+  cancelLabel?: string
   destructive?: boolean
   loading?: boolean
   onConfirm: () => void
+  /**
+   * Runs when the dialog has closed and focus is about to return to its opener.
+   * `event.preventDefault()` takes focus over: for a page whose confirm removed the
+   * very control that opened the dialog, so there is nothing to return to.
+   */
+  onCloseAutoFocus?: (event: Event) => void
 }
 
 // Convenience wrapper around the canonical AlertDialog primitives.
@@ -28,6 +39,8 @@ interface ConfirmDialogProps {
 // migrate with a single import-line change. Internally uses the
 // canonical AlertDialog so it inherits the focus-trap, Escape-to-
 // cancel, and aria-labelledby/aria-describedby wiring upstream.
+// Cancel takes initial focus (Radix AlertDialog default) and focus
+// returns to the opener on close.
 //
 // For dialogs that need richer content (form, multi-step flow,
 // inline error message), compose AlertDialog primitives directly
@@ -38,20 +51,26 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel,
+  cancelLabel,
   destructive,
   loading,
   onConfirm,
+  onCloseAutoFocus,
 }: ConfirmDialogProps) {
   const { t } = useTranslation('common')
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
+      <AlertDialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>{description}</AlertDialogDescription>
+          {/* asChild on a <div>: a ReactNode description may hold block
+              elements, which are not valid inside Radix's default <p>. */}
+          <AlertDialogDescription asChild>
+            <div>{description}</div>
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={loading}>{t('actions.cancel')}</AlertDialogCancel>
+          <AlertDialogCancel disabled={loading}>{cancelLabel ?? t('actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction
             disabled={loading}
             onClick={(e) => {
@@ -62,9 +81,7 @@ export function ConfirmDialog({
               e.preventDefault()
               onConfirm()
             }}
-            className={cn(
-              destructive && 'bg-destructive text-destructive-foreground hover:bg-destructive/90',
-            )}
+            className={cn(destructive && buttonVariants({ variant: 'destructive' }))}
           >
             {loading && <Loader2 className="me-2 h-4 w-4 animate-spin" />}
             {confirmLabel ?? t('actions.confirm')}

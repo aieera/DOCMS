@@ -1,9 +1,7 @@
-import { useState, type ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import {
-  MoreVertical, Download, Pencil, FolderInput, Share2, Trash2,
-  Copy, ListTodo, ShieldCheck, Eye, Lock,
-} from 'lucide-react'
+import { MoreVertical, MoreHorizontal } from 'lucide-react'
 
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
@@ -13,43 +11,38 @@ import {
   ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem,
   ContextMenuSeparator,
 } from '@/components/ui/shadcn/context-menu'
-import { ConfirmDialog } from '@/components/ui/shadcn/confirm-dialog'
 import { Button } from '@/components/ui/shadcn/button'
 
-import { useDeleteDocument } from '@/hooks/useDocuments'
-import { getVersions, getDownloadURL } from '@/api/documents'
-import { readErrorMessage } from '@/api/client'
-
-import { RenameDocumentDialog } from './RenameDocumentDialog'
-import { MoveDocumentDialog } from './MoveDocumentDialog'
-import { ShareDialog } from './ShareDialog'
-import { ProtectShareDialog } from './ProtectShareDialog'
-import { TaskCreateDialog } from '@/components/tasks/TaskCreateDialog'
-import { ManageAccessDialog } from './ManageAccessDialog'
+import { useDocumentActions, type DocumentActionItem, type DocumentMenuCommand } from './useDocumentActions'
 
 import type { Document } from '@/types/api'
+
+export type { DocumentMenuCommand }
 
 /**
  * A surface-specific action appended after the shared core actions
  * (e.g. "Compare with…", which only makes sense on the detail page).
  * Kept as data so both the dropdown and the context menu render it
  * through the same path as everything else.
+ *
+ * It runs once the menu has finished closing (see `afterMenuClose`), so it
+ * may open a dialog or an overlay of its own and focus comes back to where
+ * the menu was opened from. An action that opens neither sets `opensDialog: false`.
  */
 export interface ExtraAction {
   key: string
   label: string
   icon: ReactNode
   onSelect: () => void
+  /**
+   * The action opens a dialog or an overlay (the default). It then runs through `afterMenuClose`.
+   * Pass `false` for an action that does not (it runs at once, like a navigation or a toggle).
+   */
+  opensDialog?: boolean
 }
 
-interface Props {
+interface BaseProps {
   doc: Document
-  /**
-   * The card surface to wrap. Right-clicking anywhere inside fires the
-   * ContextMenu; the ⋯-button is positioned absolutely on top-right.
-   * Only used by variant="card".
-   */
-  children?: ReactNode
   /**
    * Opens the document viewer. When provided, an "Open" item is added
    * to the top of the menu so users have a discoverable single-action
@@ -59,22 +52,19 @@ interface Props {
   /**
    * Positions the ⋯ trigger wrapper. Default suits grid tiles
    * (top-end corner); list rows pass a vertically-centered anchor so
-   * the trigger lands in the row's trailing gutter.
+   * the trigger lands in the row's trailing gutter. Only used by
+   * variant="card".
    */
   triggerClassName?: string
   /**
-   * 'card' (default) wraps `children` with a secondary-click context
-   * menu and floats the ⋯ trigger over the tile. 'inline' renders the
-   * trigger on its own, in flow — for toolbars like the document
-   * detail header, which has no card surface to wrap.
-   *
-   * BUG-15: the detail header used to hand-roll its own four-item menu
-   * (Share / Compare / Manage access / Create task) with no rename,
-   * move, copy or delete. Reusing this component there is what keeps
-   * the two surfaces from drifting apart again — the item list and
-   * every dialog it opens live in exactly one place.
+   * Hands the items that stand for a host command (`DocumentMenuCommand`: rename, move, download,
+   * share, delete) to the host instead of opening this menu's own dialog or running its own call.
+   * The host decides what runs, on which items, and whether a rule blocks it, so a legal-hold hint
+   * is the host's to give (these items carry none of their own). Left out, every item runs on its
+   * own, as it does on a card and on the document page. The other items (copy, protect, task,
+   * manage access, and the extras) keep their dialogs either way.
    */
-  variant?: 'card' | 'inline'
+  onCommand?: (cmd: DocumentMenuCommand) => void
   /** Items to append after the core actions, before the delete group. */
   extraActions?: ExtraAction[]
   /**
@@ -85,41 +75,30 @@ interface Props {
   hideActions?: string[]
 }
 
-type MenuItem =
-  | {
-      kind: 'action'
-      key: string
-      label: string
-      icon: ReactNode
-      onSelect: () => void
-      destructive?: boolean
-      /**
-       * When set, the item is rendered as visually disabled and the
-       * click is consumed locally (toast the hint). Used for actions
-       * whose backend isn't built yet, so the menu doesn't pretend
-       * to support them but the user understands WHY they're inert.
-       */
-      disabledHint?: string
-    }
-  | { kind: 'separator'; key: string }
-
-// Downloading takes two hops: GET /documents/{id}/versions returns the
-// latest version, then GET /storage/downloads/{doc}/{vid} mints a
-// signed URL. We anchor-click the URL so the browser handles the
-// actual fetch + Save dialog (cross-browser reliable, no blob memory).
-async function downloadLatest(documentId: string) {
-  const versions = await getVersions(documentId)
-  const latest = [...versions].sort((a, b) => b.version_number - a.version_number)[0]
-  if (!latest?.id) {
-    toast.error('This document has no uploaded content yet')
-    return
-  }
-  const { url } = await getDownloadURL(documentId, latest.id)
-  const a = document.createElement('a')
-  a.href = url
-  a.rel = 'noopener'
-  a.click()
-}
+/**
+ * Where the menu shows up:
+ * - 'card' (default) wraps `children` with a secondary-click context
+ *   menu and floats the ⋯ trigger over the tile.
+ * - 'inline' renders the trigger on its own, in flow — for toolbars like
+ *   the document detail header and the explorer's command bar, which have
+ *   no card surface to wrap. It renders nothing when no action is left.
+ * - 'context' renders only the secondary-click menu around `children`, which
+ *   must be one element that forwards its props and ref (a `<tr>`, a tile):
+ *   no trigger, no wrapper element of its own, so it can sit inside a table body.
+ *
+ * BUG-15: the detail header used to hand-roll its own four-item menu
+ * (Share / Compare / Manage access / Create task) with no rename,
+ * move, copy or delete. Reusing this component there is what keeps
+ * the two surfaces from drifting apart again. The item list and
+ * every dialog it opens live in exactly one place, `useDocumentActions`,
+ * which the viewer's More menu reads too; this component only draws the
+ * items as a card, an inline kebab or a secondary-click menu.
+ */
+type Props = BaseProps & (
+  | { variant?: 'card'; children?: ReactNode }
+  | { variant: 'context'; children: ReactNode }
+  | { variant: 'inline'; children?: undefined }
+)
 
 export function DocumentActionsMenu({
   doc,
@@ -127,136 +106,82 @@ export function DocumentActionsMenu({
   onOpen,
   triggerClassName,
   variant = 'card',
+  onCommand,
   extraActions,
   hideActions,
 }: Props) {
-  const [renameOpen, setRenameOpen] = useState(false)
-  const [moveOpen, setMoveOpen] = useState(false)
-  const [copyOpen, setCopyOpen] = useState(false)
-  const [shareOpen, setShareOpen] = useState(false)
-  const [protectOpen, setProtectOpen] = useState(false)
-  const [taskOpen, setTaskOpen] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState(false)
-  const [manageAccessOpen, setManageAccessOpen] = useState(false)
-  const del = useDeleteDocument()
+  const { t } = useTranslation('common')
+  const { items, dialogs } = useDocumentActions(doc, {
+    onOpen,
+    onCommand,
+    hideActions,
+    extraActions: extraActions?.map(({ key, icon, ...rest }): DocumentActionItem => ({ id: key, iconNode: icon, ...rest })),
+  })
 
-  const onDownload = async () => {
-    try { await downloadLatest(doc.id) }
-    catch (err) { toast.error(readErrorMessage(err) ?? 'Could not download document') }
-  }
-
-  // Backend enforces legal-hold restrictions via IsLegalHoldBlocked in
-  // services/document/internal/model/lifecycle.go. Delete and move are
-  // blocked; update_title (rename) is explicitly allowed.
-  const isOnHold = doc.lifecycle_state === 'legal_hold'
-
-  const coreItems: MenuItem[] = [
-    ...(onOpen
-      ? ([
-          { kind: 'action', key: 'open', label: 'Open', icon: <Eye className="h-4 w-4" />, onSelect: onOpen },
-          { kind: 'separator', key: 'sep-open' },
-        ] as MenuItem[])
-      : []),
-    { kind: 'action', key: 'rename', label: 'Rename', icon: <Pencil className="h-4 w-4" />, onSelect: () => setRenameOpen(true) },
-    {
-      kind: 'action', key: 'move', label: 'Move to folder…', icon: <FolderInput className="h-4 w-4" />,
-      onSelect: () => setMoveOpen(true),
-      ...(isOnHold ? { disabledHint: 'Document is under legal hold — move is not permitted' } : {}),
-    },
-    {
-      kind: 'action', key: 'copy', label: 'Copy to folder…',
-      icon: <Copy className="h-4 w-4" />,
-      onSelect: () => setCopyOpen(true),
-      ...(isOnHold ? { disabledHint: 'Document is under legal hold — copy is not permitted' } : {}),
-    },
-    { kind: 'action', key: 'download', label: 'Download', icon: <Download className="h-4 w-4" />, onSelect: () => { void onDownload() } },
-    { kind: 'action', key: 'share', label: 'Share…', icon: <Share2 className="h-4 w-4" />, onSelect: () => setShareOpen(true) },
-    { kind: 'action', key: 'protect-share', label: 'Protect & share…', icon: <Lock className="h-4 w-4" />, onSelect: () => setProtectOpen(true) },
-    { kind: 'action', key: 'add-to-task', label: 'Add to task…', icon: <ListTodo className="h-4 w-4" />, onSelect: () => setTaskOpen(true) },
-    {
-      kind: 'action', key: 'manage-access', label: 'Manage access…',
-      icon: <ShieldCheck className="h-4 w-4" />,
-      onSelect: () => setManageAccessOpen(true),
-    },
-    ...(extraActions ?? []).map((a): MenuItem => ({ kind: 'action', ...a })),
-    { kind: 'separator', key: 'sep' },
-    {
-      kind: 'action', key: 'delete', label: 'Delete', icon: <Trash2 className="h-4 w-4" />,
-      onSelect: () => setConfirmDelete(true),
-      destructive: true,
-      ...(isOnHold ? { disabledHint: 'Document is under legal hold — delete is not permitted' } : {}),
-    },
-  ]
-
-  const hidden = new Set(hideActions ?? [])
-  const items = hidden.size === 0
-    ? coreItems
-    : coreItems.filter((it) => it.kind === 'separator' || !hidden.has(it.key))
-
-  const handleSelect = (it: Extract<MenuItem, { kind: 'action' }>) => {
-    if (it.disabledHint) {
-      toast.message(it.disabledHint)
+  // A held item is `disabled` and carries its reason in `description`. It does not use Radix's
+  // `disabled` prop: disabled items lose pointer-events, so the user couldn't click to discover
+  // WHY. Instead we keep it clickable and toast the reason. It is visually dimmed so the
+  // affordance still reads as "inert". An item that opens a dialog was already wrapped by the hook
+  // to wait for the menu to close (so the dialog gives focus back to the kebab, or to the row a
+  // context menu was opened on, instead of dropping it on <body>).
+  const handleSelect = (it: DocumentActionItem) => {
+    if (it.disabled) {
+      if (it.description) toast.message(it.description)
       return
     }
-    it.onSelect()
+    it.onSelect?.()
   }
 
-  // Let the menus close on select (Radix default) so their focus
-  // trap releases before a dialog mounts. The action handlers
-  // open the dialogs via setState which fires synchronously, so the
-  // dialog mounts on the next render with focus management taking
-  // over cleanly.
-  // Items with a disabledHint don't use Radix's `disabled` prop —
-  // disabled items lose pointer-events, so the user can't click to
-  // discover WHY. Instead we keep them clickable but route the click
-  // through handleSelect which toasts the hint. They're visually
-  // dimmed via className so the affordance still reads as "inert".
-  const dimClass = (it: Extract<MenuItem, { kind: 'action' }>) =>
-    it.disabledHint ? 'opacity-60' : ''
+  const itemClass = (it: DocumentActionItem) =>
+    [it.destructive ? 'text-destructive focus:text-destructive' : '', it.disabled ? 'opacity-60' : '']
+      .filter(Boolean)
+      .join(' ')
 
-  const renderDropdownItems = () => items.map((it) => it.kind === 'separator'
-    ? <DropdownMenuSeparator key={it.key} />
-    : (
+  const renderIcon = (it: DocumentActionItem) => {
+    const Icon = it.icon
+    return Icon ? <Icon className="h-4 w-4" /> : it.iconNode
+  }
+
+  const renderDropdownItems = () => items.map((it) => (
+    <Fragment key={it.id}>
+      {it.separatorBefore && <DropdownMenuSeparator />}
       <DropdownMenuItem
-        key={it.key}
         onSelect={() => handleSelect(it)}
-        className={[
-          it.destructive ? 'text-destructive focus:text-destructive' : '',
-          dimClass(it),
-        ].filter(Boolean).join(' ')}
-        aria-disabled={!!it.disabledHint}
-        data-testid={`document-action-${it.key}`}
+        className={itemClass(it)}
+        aria-disabled={!!it.disabled}
+        data-testid={`document-action-${it.id}`}
       >
-        {it.icon}<span>{it.label}</span>
+        {renderIcon(it)}<span>{it.label}</span>
       </DropdownMenuItem>
-    ))
+    </Fragment>
+  ))
 
-  const renderContextItems = () => items.map((it) => it.kind === 'separator'
-    ? <ContextMenuSeparator key={it.key} />
-    : (
+  const renderContextItems = () => items.map((it) => (
+    <Fragment key={it.id}>
+      {it.separatorBefore && <ContextMenuSeparator />}
       <ContextMenuItem
-        key={it.key}
         onSelect={() => handleSelect(it)}
-        className={[
-          it.destructive ? 'text-destructive focus:text-destructive' : '',
-          dimClass(it),
-        ].filter(Boolean).join(' ')}
-        aria-disabled={!!it.disabledHint}
-        data-testid={`document-context-action-${it.key}`}
+        className={itemClass(it)}
+        aria-disabled={!!it.disabled}
+        data-testid={`document-context-action-${it.id}`}
       >
-        {it.icon}<span>{it.label}</span>
+        {renderIcon(it)}<span>{it.label}</span>
       </ContextMenuItem>
-    ))
+    </Fragment>
+  ))
 
   const dropdown = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
+          type="button"
           variant="ghost"
-          size="icon"
+          // inline: the KebabMenu look (32px, muted horizontal ellipsis) for rows and the command
+          // bar. card: the vertical ellipsis over a tile.
+          size={variant === 'inline' ? 'icon-sm' : 'icon'}
           className={
             variant === 'inline'
-              ? 'h-8 w-8'
+              ? 'text-muted-foreground'
               // 40% opacity always, 100% on hover/focus — gives the
               // affordance a discoverable visual anchor even before
               // hover, instead of the previous hover-only reveal.
@@ -269,10 +194,12 @@ export function DocumentActionsMenu({
           // default killed keyboard (Enter/Space) opening — pointer
           // still worked via pointerdown, masking the bug.
           onClick={(e) => e.stopPropagation()}
-          aria-label="Document actions"
+          aria-label={t('explorer.menu.doc_actions')}
           data-testid={`document-actions-trigger-${doc.id}`}
         >
-          <MoreVertical className="h-4 w-4" />
+          {variant === 'inline'
+            ? <MoreHorizontal aria-hidden="true" />
+            : <MoreVertical className="h-4 w-4" />}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56" data-testid="document-actions-menu">
@@ -281,75 +208,8 @@ export function DocumentActionsMenu({
     </DropdownMenu>
   )
 
-  // Every dialog the items open. Shared by both variants — this is the
-  // logic the detail header used to duplicate.
-  const dialogs = (
-    <>
-      <RenameDocumentDialog
-        open={renameOpen}
-        onOpenChange={setRenameOpen}
-        documentId={doc.id}
-        initialTitle={doc.title}
-      />
-      <MoveDocumentDialog
-        open={moveOpen}
-        onOpenChange={setMoveOpen}
-        documentId={doc.id}
-        workspaceId={doc.workspace_id}
-        currentFolderId={doc.folder_id}
-        mode="move"
-      />
-      <MoveDocumentDialog
-        open={copyOpen}
-        onOpenChange={setCopyOpen}
-        documentId={doc.id}
-        workspaceId={doc.workspace_id}
-        currentFolderId={doc.folder_id}
-        mode="copy"
-      />
-      <ShareDialog
-        open={shareOpen}
-        onOpenChange={setShareOpen}
-        documentId={doc.id}
-        documentTitle={doc.title}
-      />
-      <ProtectShareDialog
-        open={protectOpen}
-        onOpenChange={setProtectOpen}
-        documentId={doc.id}
-        documentTitle={doc.title}
-      />
-      <TaskCreateDialog
-        open={taskOpen}
-        onOpenChange={setTaskOpen}
-        defaultDocument={{ document_id: doc.id, title: doc.title }}
-      />
-      <ConfirmDialog
-        open={confirmDelete}
-        onOpenChange={setConfirmDelete}
-        title="Move to Trash?"
-        // QA SD-09: the old copy warned "moved to the disposed state.
-        // This cannot be undone from the UI" — but the document lands in
-        // Trash and restores cleanly from there. Say what actually
-        // happens; the genuinely irreversible action (Remove from your
-        // trash) carries its own honest warning.
-        description={`"${doc.title}" will be moved to Trash. You can restore it from there.`}
-        confirmLabel="Move to Trash"
-        destructive
-        loading={del.isPending}
-        onConfirm={() => del.mutate(doc.id, { onSuccess: () => setConfirmDelete(false) })}
-      />
-      <ManageAccessDialog
-        open={manageAccessOpen}
-        onOpenChange={setManageAccessOpen}
-        resourceType="document"
-        resourceId={doc.id}
-        resourceTitle={doc.title}
-        workspaceId={doc.workspace_id}
-        folderId={doc.folder_id}
-      />
-    </>
-  )
+  // Every action hidden: nothing to open, so nothing to draw.
+  if (items.length === 0) return variant === 'inline' ? null : <>{children}</>
 
   if (variant === 'inline') {
     return (
@@ -360,14 +220,29 @@ export function DocumentActionsMenu({
     )
   }
 
+  const contextMenu = (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+      <ContextMenuContent data-testid="document-context-menu">
+        {renderContextItems()}
+      </ContextMenuContent>
+    </ContextMenu>
+  )
+
+  // The explorer's rows and tiles: the context menu around the element it was given, and the
+  // dialogs beside it. No wrapper element, so a <tr> can sit directly in a <tbody>.
+  if (variant === 'context') {
+    return (
+      <>
+        {contextMenu}
+        {dialogs}
+      </>
+    )
+  }
+
   return (
     <div className="group relative">
-      <ContextMenu>
-        <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-        <ContextMenuContent data-testid="document-context-menu">
-          {renderContextItems()}
-        </ContextMenuContent>
-      </ContextMenu>
+      {contextMenu}
 
       <div className={triggerClassName ?? 'absolute end-2 top-2'}>{dropdown}</div>
 

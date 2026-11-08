@@ -1,4 +1,5 @@
 import { api } from './client'
+import { csrfHeaders } from '@/lib/csrf'
 
 export interface Citation {
   chunk_index: number
@@ -41,12 +42,70 @@ export interface QAConversation {
   updated_at: string
 }
 
+/**
+ * Counts the service adds to an answer (QA #2, fix/qa-b2): the documents the reader can read in the
+ * asked scope, and how many of them have no searchable text (still processing, failed, or nothing
+ * to extract), so the answer could not draw on them. null when the service could not count them;
+ * absent from an older service. Not stored with the conversation.
+ */
+export interface QAScopeCounts {
+  documents_in_scope?: number | null
+  not_indexed_count?: number | null
+}
+
+/** A count from QAScopeCounts as a positive number, or undefined (null, absent, 0, junk). */
+export function positiveCount(n: number | string | null | undefined): number | undefined {
+  const v = typeof n === 'string' ? Number(n) : n
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined
+}
+
+/**
+ * What the service is doing before there is text to show. `preparing` comes only from a process
+ * whose models are still loading (the first question after a restart can take a minute).
+ */
+export type QAStage = 'preparing' | 'searching' | 'writing'
+
 export type QAStreamEvent =
   | { type: 'conversation'; conversation_id: string }
+  | { type: 'status'; stage: QAStage }
   | { type: 'citations'; citations: Citation[] }
   | { type: 'chunk'; text: string }
-  | { type: 'done'; full_text: string; citations: Citation[]; model: string; input_tokens: number; output_tokens: number; cost_usd: number; elapsed_ms: number }
+  | ({ type: 'done'; full_text: string; citations: Citation[]; model: string; input_tokens: number; output_tokens: number; cost_usd: number; elapsed_ms: number } & QAScopeCounts)
   | { type: 'error'; message: string }
+
+/**
+ * A question that could not be asked or whose stream could not be read. `status` is the HTTP status
+ * of a refused request, or 0 for a stream that was closed on this side. `retryAfterSeconds` is the
+ * server's `Retry-After` when it sent a plain number of seconds (a 429). `kind: 'stalled'` marks the
+ * idle watchdog's close. The Ask page maps these to one inline message (lib/askErrors).
+ */
+export class QAStreamError extends Error {
+  status: number
+  retryAfterSeconds?: number
+  kind?: 'stalled'
+
+  constructor(message: string, status: number, opts?: { retryAfterSeconds?: number; kind?: 'stalled' }) {
+    super(message)
+    this.name = 'QAStreamError'
+    this.status = status
+    this.retryAfterSeconds = opts?.retryAfterSeconds
+    this.kind = opts?.kind
+  }
+}
+
+/** The longest wait the page will quote; anything above is a server asking for more than a reader would wait. */
+const MAX_RETRY_AFTER_SECONDS = 3600
+
+/**
+ * `Retry-After` as seconds, only when it is a plain positive integer. The header may also carry an
+ * HTTP date, and a zero, negative or fractional number says nothing a reader could act on, so
+ * those give undefined and the page tells the reader to wait a moment.
+ */
+function parseRetryAfter(header: string | null): number | undefined {
+  if (header === null || !/^\d+$/.test(header)) return undefined
+  const seconds = Number(header)
+  return seconds > 0 ? Math.min(seconds, MAX_RETRY_AFTER_SECONDS) : undefined
+}
 
 interface AskParams {
   question: string
@@ -73,6 +132,7 @@ export async function streamQA(params: AskParams): Promise<void> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'text/event-stream',
+    ...csrfHeaders(),
   }
   const resp = await fetch(`${baseURL}/intelligence/qa`, {
     method: 'POST',
@@ -89,7 +149,9 @@ export async function streamQA(params: AskParams): Promise<void> {
     signal,
   })
   if (!resp.ok || !resp.body) {
-    throw new Error(`qa stream failed: ${resp.status}`)
+    throw new QAStreamError(`qa stream failed: ${resp.status}`, resp.status, {
+      retryAfterSeconds: parseRetryAfter(resp.headers.get('Retry-After')),
+    })
   }
   const reader = resp.body.getReader()
   const decoder = new TextDecoder()
@@ -98,7 +160,7 @@ export async function streamQA(params: AskParams): Promise<void> {
   // backend restart mid-stream), reader.read() waits forever, the
   // caller's `streaming` flag never clears, and the chat silently
   // swallows every later question until a page reload. The server
-  // heartbeats via chunks while generating, so a long silent gap
+  // sends a keep-alive comment through any silent gap, so a long one
   // means the stream is dead — abort it so the caller's error path
   // runs and the UI recovers.
   const IDLE_TIMEOUT_MS = 90_000
@@ -110,7 +172,7 @@ export async function streamQA(params: AskParams): Promise<void> {
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             reader.cancel().catch(() => {})
-            reject(new Error('The answer stream went quiet for 90s and was closed. Try asking again.'))
+            reject(new QAStreamError('The answer stream went quiet for 90s and was closed. Try asking again.', 0, { kind: 'stalled' }))
           }, IDLE_TIMEOUT_MS)
         }),
       ])
@@ -153,7 +215,7 @@ export async function askQASync(params: {
     citations: Citation[]
     model: string
     output_tokens: number
-  }>('/intelligence/qa/sync', {
+  } & QAScopeCounts>('/intelligence/qa/sync', {
     question: params.question,
     scope: params.scope ?? 'document',
     document_id: params.documentId,
@@ -178,11 +240,17 @@ export async function getQAHistory(documentId: string, conversationId?: string) 
 // Cross-document Ask history. No scope → every workspace + global chat for the
 // user (the Ask page's history sidebar). Pass conversationId to also load that
 // thread's messages.
-export async function getAskHistory(params?: {
-  scope?: 'workspace' | 'global'
-  workspaceId?: string
-  conversationId?: string
-}) {
+// `suppressErrorToast` (client-side only; the request is unchanged): the Ask page reports a history
+// list or conversation that failed to load itself, once, so the client's generic toast would be a
+// second message for it.
+export async function getAskHistory(
+  params?: {
+    scope?: 'workspace' | 'global'
+    workspaceId?: string
+    conversationId?: string
+  },
+  opts?: { suppressErrorToast?: boolean },
+) {
   const { data } = await api.get<{
     conversations: QAConversation[]
     messages?: QAMessage[]
@@ -192,6 +260,7 @@ export async function getAskHistory(params?: {
       workspace_id: params?.workspaceId,
       conversation_id: params?.conversationId,
     },
+    ...opts,
   })
   return data
 }

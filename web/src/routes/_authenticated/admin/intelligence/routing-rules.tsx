@@ -18,7 +18,8 @@ import {
 } from '@/api/smart-routing'
 import { useAuthStore } from '@/store/authStore'
 import { IntelligenceConfigCard, type ConfigField } from '@/components/admin/IntelligenceConfigCard'
-import { getWorkspaces, getFolders } from '@/api/workspaces'
+import { getWorkspaces } from '@/api/workspaces'
+import { getFolderChoices } from '@/lib/folderChoices'
 import type { Folder, Workspace } from '@/types/api'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { Badge } from '@/components/ui/shadcn/badge'
@@ -97,7 +98,7 @@ function RoutingRulesPage() {
   const folderQueries = useQueries({
     queries: workspacesToFetch.map((w: Workspace) => ({
       queryKey: ['routing-rules', 'folders', w.id],
-      queryFn: () => getFolders(w.id),
+      queryFn: () => getFolderChoices(w.id),
       staleTime: 60_000,
     })),
   })
@@ -327,7 +328,7 @@ function FolderPicker({ value, onChange }: { value: string; onChange: (id: strin
   })
   const foldersQ = useQuery({
     queryKey: ['admin', 'folder-picker', 'folders', workspaceId],
-    queryFn: () => getFolders(workspaceId),
+    queryFn: () => getFolderChoices(workspaceId),
     enabled: !!workspaceId,
     staleTime: 30_000,
   })
@@ -354,7 +355,7 @@ function FolderPicker({ value, onChange }: { value: string; onChange: (id: strin
             <option key={w.id} value={w.id}>{w.name}</option>
           ))}
         </select>
-        {/* Wave 5 pattern 3: getWorkspaces/getFolders throw on a
+        {/* Wave 5 pattern 3: getWorkspaces/getFolderChoices throw on a
             malformed response (was silently returning []). Surface the
             error instead of an empty dropdown that reads as "no
             workspaces / folders" — cf. VersionHistory. */}

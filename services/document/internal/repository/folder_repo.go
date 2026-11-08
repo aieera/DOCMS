@@ -107,6 +107,30 @@ const (
 // TWO aggregate queries (GROUP BY) — O(1) round-trips per listing regardless of
 // page size, never an N+1 per row.
 func (r *folderRepo) ListByParent(ctx context.Context, tx pgx.Tx, tenantID, workspaceID uuid.UUID, parent *uuid.UUID, cursorName string, cursorID uuid.UUID, limit int) ([]model.Folder, error) {
+	if parent == nil {
+		return r.listPage(ctx, tx, tenantID, workspaceID, ` AND f.parent_folder_id IS NULL`, nil, cursorName, cursorID, limit)
+	}
+	return r.listPage(ctx, tx, tenantID, workspaceID, ` AND f.parent_folder_id = $3`, []any{*parent}, cursorName, cursorID, limit)
+}
+
+// ListGranted returns one keyset page of the workspace's folders the caller
+// owns or holds a grant on (directly or via a group), at any depth, in the
+// order and with the counts of ListByParent.
+func (r *folderRepo) ListGranted(ctx context.Context, tx pgx.Tx, tenantID, workspaceID, userID uuid.UUID, userGroups []uuid.UUID, cursorName string, cursorID uuid.UUID, limit int) ([]model.Folder, error) {
+	return r.listPage(ctx, tx, tenantID, workspaceID, `
+		AND (f.owner_id = $3
+		  OR EXISTS (
+		       SELECT 1 FROM folder_grants fg
+		        WHERE fg.tenant_id = f.tenant_id
+		          AND fg.folder_id = f.id
+		          AND ((fg.grantee_type = 'user'  AND fg.grantee_id = $3)
+		            OR (fg.grantee_type = 'group' AND fg.grantee_id = ANY($4::uuid[])))
+		     ))`, []any{userID, uuidSlice(userGroups)}, cursorName, cursorID, limit)
+}
+
+// listPage is the keyset page of a workspace's live folders that `filter` keeps.
+// The filter's parameters start at $3.
+func (r *folderRepo) listPage(ctx context.Context, tx pgx.Tx, tenantID, workspaceID uuid.UUID, filter string, filterArgs []any, cursorName string, cursorID uuid.UUID, limit int) ([]model.Folder, error) {
 	if limit <= 0 {
 		limit = FolderPageDefaultLimit
 	}
@@ -120,14 +144,8 @@ func (r *folderRepo) ListByParent(ctx context.Context, tx pgx.Tx, tenantID, work
 		       f.visibility, f.owner_id,
 		       0::bigint, 0::bigint
 		FROM folders f
-		WHERE f.tenant_id = $1 AND f.workspace_id = $2 AND f.deleted_at IS NULL`
-	args := []any{tenantID, workspaceID}
-	if parent == nil {
-		q += ` AND f.parent_folder_id IS NULL`
-	} else {
-		q += fmt.Sprintf(` AND f.parent_folder_id = $%d`, len(args)+1)
-		args = append(args, *parent)
-	}
+		WHERE f.tenant_id = $1 AND f.workspace_id = $2 AND f.deleted_at IS NULL` + filter
+	args := append([]any{tenantID, workspaceID}, filterArgs...)
 	if cursorID != uuid.Nil {
 		// Row-value comparison gives the stable (name, id) keyset order.
 		q += fmt.Sprintf(` AND (f.name, f.id) > ($%d, $%d)`, len(args)+1, len(args)+2)
@@ -929,6 +947,14 @@ func (r *folderRepo) HasChildren(ctx context.Context, tx pgx.Tx, tenantID, id uu
 // live child folders and no live documents. See the interface doc for
 // the workspace / age scoping rules. Counts are forced to 0 in the
 // projection — these folders are empty by construction.
+//
+// Parentless folders (parent_folder_id IS NULL, depth 0) are never
+// returned. CreateWorkspace / the bulk workspace path make an empty
+// "Root" for every workspace; it is the explorer's landing folder and the
+// upload target (web/src/lib/rootFolder.ts picks the workspace root from
+// the parentless folders), so an empty one is not an orphan. The cleanup
+// loop re-queries after each pass, so without this guard it would also
+// sweep a Root whose last empty child it had just removed.
 func (r *folderRepo) ListEmptyFolders(ctx context.Context, tx pgx.Tx, tenantID, workspaceID uuid.UUID, olderThan time.Time, limit int) ([]model.Folder, error) {
 	if limit <= 0 {
 		limit = FolderPageDefaultLimit
@@ -943,6 +969,7 @@ func (r *folderRepo) ListEmptyFolders(ctx context.Context, tx pgx.Tx, tenantID, 
 		       0::bigint, 0::bigint
 		FROM folders f
 		WHERE f.tenant_id = $1 AND f.deleted_at IS NULL
+		  AND f.parent_folder_id IS NOT NULL
 		  AND NOT EXISTS (
 		      SELECT 1 FROM folders c
 		      WHERE c.tenant_id = f.tenant_id AND c.parent_folder_id = f.id AND c.deleted_at IS NULL

@@ -2,10 +2,12 @@ package handler
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -65,5 +67,51 @@ func TestIntegrationERPProxy_StampedHeadersSurviveConnectionHeader(t *testing.T)
 	}
 	if v := got.Header.Get("X-Forwarded-For"); v == "" || strings.Contains(v, "6.6.6.6") {
 		t.Errorf("X-Forwarded-For = %q, want only the TCP peer", v)
+	}
+}
+
+// A BFF that does not answer is a dial that never completes: the SYN is
+// dropped, as on a box where the address the compose default names has nothing
+// behind it. On http.DefaultTransport that held the request for 30 s, which the
+// client's one retry doubled while the ERP page said "Loading customers…". The
+// stub blocks exactly as that dial does; only the timeout can end it.
+func TestIntegrationERPProxy_BFFThatNeverAnswersFailsFast(t *testing.T) {
+	h := New(Config{IntegrationBFFURL: "http://bff.invalid:18091"})
+	h.integrationTransport = newIntegrationTransport(func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}, 20*time.Millisecond)
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/integrations/erp/customers", nil)
+	req = req.WithContext(auth.WithUser(req.Context(), auth.UserInfo{ID: uuid.New(), Email: "admin@tenant.example", Role: "admin"}))
+	rec := httptest.NewRecorder()
+
+	start := time.Now()
+	h.IntegrationERPProxy(rec, req)
+
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("the proxy held the request for %s", elapsed)
+	}
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 (body %q)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "integration service unreachable") {
+		t.Fatalf("body = %q", rec.Body.String())
+	}
+}
+
+// The default budgets are what the page waits for: a production value is short
+// enough for its error state to arrive while someone is still looking.
+func TestIntegrationTransport_DefaultsBoundTheWait(t *testing.T) {
+	if integrationDialTimeout > 10*time.Second {
+		t.Errorf("dial timeout = %s", integrationDialTimeout)
+	}
+	h := New(Config{})
+	got, ok := h.integrationTransport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport = %T", h.integrationTransport)
+	}
+	if got.ResponseHeaderTimeout <= 0 || got.ResponseHeaderTimeout > time.Minute {
+		t.Errorf("ResponseHeaderTimeout = %s", got.ResponseHeaderTimeout)
 	}
 }

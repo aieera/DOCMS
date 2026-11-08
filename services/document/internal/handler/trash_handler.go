@@ -126,8 +126,9 @@ type trashFolderEntry struct {
 	DeletedBy     string     `json:"deleted_by,omitempty"`
 	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
 	CohortDocs    int64      `json:"cohort_docs"`
-	// Restorable is false for legacy soft-deletes that have no
-	// cohort id; the UI hides the Restore button on those rows.
+	// Restorable is false for legacy soft-deletes that have no cohort
+	// id and for a folder whose workspace is deleted too; the UI hides
+	// the Restore button on those rows.
 	Restorable bool `json:"restorable"`
 }
 
@@ -159,9 +160,7 @@ func (h *TrashHandler) listFolders(w http.ResponseWriter, r *http.Request) {
 			Visibility:    string(f.Visibility),
 			DeletedAt:     f.DeletedAt,
 			CohortDocs:    f.CohortDocs,
-			// Restore endpoint requires a cohort id. Legacy
-			// soft-deletes (no cohort) are display-only.
-			Restorable: f.DeletedCohortID != nil,
+			Restorable:    f.Restorable(),
 		}
 		if f.DeletedBy != nil {
 			entry.DeletedBy = f.DeletedBy.String()

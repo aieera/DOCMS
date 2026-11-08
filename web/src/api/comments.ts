@@ -1,4 +1,5 @@
 // ADR 0066 — comments + reactions client.
+import type { CallOptions } from './callOptions'
 import { api } from './client'
 
 export interface Comment {
@@ -29,15 +30,21 @@ export async function listComments(documentId: string, includeResolved = false):
   return data ?? []
 }
 
-export async function createComment(documentId: string, body: string, versionId?: string): Promise<Comment> {
-  const { data } = await api.post<Comment>(`/documents/${documentId}/comments`, {
-    body, version_id: versionId,
-  })
+// `suppressErrorToast` (client-side only) on the calls below: the comments panel reports a failed
+// action itself (its own toast, in the catalogue's words), so the client's generic toast would be a
+// second message for the same failure. The request is unchanged.
+
+export async function createComment(documentId: string, body: string, versionId?: string, opts?: CallOptions): Promise<Comment> {
+  const { data } = await api.post<Comment>(
+    `/documents/${documentId}/comments`,
+    { body, version_id: versionId },
+    opts as Parameters<typeof api.post>[2],
+  )
   return data
 }
 
-export async function replyToComment(parentId: string, body: string): Promise<Comment> {
-  const { data } = await api.post<Comment>(`/comments/${parentId}/replies`, { body })
+export async function replyToComment(parentId: string, body: string, opts?: CallOptions): Promise<Comment> {
+  const { data } = await api.post<Comment>(`/comments/${parentId}/replies`, { body }, opts as Parameters<typeof api.post>[2])
   return data
 }
 
@@ -46,24 +53,24 @@ export async function updateComment(id: string, body: string): Promise<Comment> 
   return data
 }
 
-export async function deleteComment(id: string): Promise<void> {
-  await api.delete(`/comments/${id}`)
+export async function deleteComment(id: string, opts?: CallOptions): Promise<void> {
+  await api.delete(`/comments/${id}`, opts as Parameters<typeof api.delete>[1])
 }
 
-export async function resolveComment(id: string): Promise<void> {
-  await api.post(`/comments/${id}/resolve`)
+export async function resolveComment(id: string, opts?: CallOptions): Promise<void> {
+  await api.post(`/comments/${id}/resolve`, undefined, opts as Parameters<typeof api.post>[2])
 }
 
-export async function unresolveComment(id: string): Promise<void> {
-  await api.post(`/comments/${id}/unresolve`)
+export async function unresolveComment(id: string, opts?: CallOptions): Promise<void> {
+  await api.post(`/comments/${id}/unresolve`, undefined, opts as Parameters<typeof api.post>[2])
 }
 
-export async function addReaction(commentId: string, emoji: string): Promise<void> {
-  await api.post(`/comments/${commentId}/reactions`, { emoji })
+export async function addReaction(commentId: string, emoji: string, opts?: CallOptions): Promise<void> {
+  await api.post(`/comments/${commentId}/reactions`, { emoji }, opts as Parameters<typeof api.post>[2])
 }
 
-export async function removeReaction(commentId: string, emoji: string): Promise<void> {
-  await api.delete(`/comments/${commentId}/reactions`, { data: { emoji } })
+export async function removeReaction(commentId: string, emoji: string, opts?: CallOptions): Promise<void> {
+  await api.delete(`/comments/${commentId}/reactions`, { data: { emoji }, ...opts })
 }
 
 export async function listReactions(commentId: string): Promise<ReactionAggregate[]> {

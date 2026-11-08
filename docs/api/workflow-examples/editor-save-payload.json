@@ -1,0 +1,24 @@
+{
+  "$comment": "The request body the template editor sends on Save, pinned on both sides of the wire: web/src/components/workflows/__tests__/editorPayload.test.tsx builds it through the editor, services/workflow/internal/handler/handler_test.go runs it through the backend's decoder. An approver travels as assignee_id, the name the engine reads and the workflow_tasks row carries.",
+  "name": "Contract approval",
+  "description": "Legal, then the CEO signs",
+  "steps": [
+    {
+      "id": "step-legal",
+      "type": "approval",
+      "name": "Legal review",
+      "sla_hours": 48,
+      "on_expire": "escalate",
+      "allow_delegate": true,
+      "assignee_id": "486d4442-32cc-4820-b1b4-a9c04f87abd2"
+    },
+    {
+      "id": "step-sign",
+      "type": "signature",
+      "name": "CEO countersign",
+      "sla_hours": 72,
+      "on_expire": "auto_reject",
+      "assignee_id": "0193f0f6-7a11-7c3e-8a55-3f7f1a2b4c5d"
+    }
+  ]
+}

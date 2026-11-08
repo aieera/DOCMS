@@ -71,10 +71,13 @@ export async function changeUserRole(id: string, role: string) {
   await api.patch(`/admin/users/${id}/role`, { role })
 }
 
-export async function getAuditLog(params?: Record<string, string>) {
+// `suppressErrorToast` (client-side only) is for a caller that shows a failed read in its own way (the
+// explorer's folder pane drops its activity section), so the client does not also toast it. The
+// request is unchanged.
+export async function getAuditLog(params?: Record<string, string>, opts?: { suppressErrorToast?: boolean }) {
   // Backend path is /api/v1/audit/events (see services/audit handler).
   // The axios client already prefixes /api/v1.
-  const { data } = await api.get('/audit/events', { params })
+  const { data } = await api.get('/audit/events', { params, ...opts } as Parameters<typeof api.get>[1])
   return data
 }
 

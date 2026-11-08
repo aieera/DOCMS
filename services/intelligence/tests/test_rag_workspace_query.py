@@ -84,8 +84,10 @@ def test_vector_search_omits_doc_id_filter_when_allowed_is_none():
 # ---- workspace_query orchestration -----------------------------------
 
 def _stub_llm_completion(**_kwargs):
+    # Cites the context block's ordinal marker: since QA finding #2 only
+    # the sources the answer actually cites are returned.
     return {
-        "content": "Renewal is annual on the anniversary date. [doc-A:page_3]",
+        "content": "Renewal is annual on the anniversary date. [1]",
         "model": "stub-llm",
         "input_tokens": 200,
         "output_tokens": 30,

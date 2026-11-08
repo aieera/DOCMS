@@ -35,9 +35,10 @@ type ObjectInfo struct {
 //     deploy environment (e.g. "minio:9000" in docker-compose).
 //
 //   - presign: the client used ONLY for GeneratePresignedPutURL /
-//     GeneratePresignedGetURL. Endpoint is whatever address the
-//     end-user's BROWSER can reach (in dev: "localhost:9000"). When
-//     PublicEndpoint is empty this points at the same client as c.
+//     GeneratePresignedGetURL. Endpoint is whatever address every
+//     client can reach (the compose default "localhost:9000" only
+//     serves this machine). When PublicEndpoint is empty this points
+//     at the same client as c.
 //
 // Why two clients (instead of host-rewrite-after-sign): AWS Sig V4
 // binds the canonical request to the Host header. MinIO validates
@@ -79,10 +80,10 @@ func NewS3Client(endpoint, accessKey, secretKey string, useSSL bool) (*S3Client,
 //	internalEndpoint: address the storage service uses for direct ops.
 //	publicEndpoint:   address presigned URLs are signed against; "" =
 //	                  same as internal (production default).
-//	useSSL: applies to BOTH endpoints. If your public endpoint is
-//	        HTTPS but internal is HTTP (or vice versa), call NewS3Client
-//	        and call SetPresignClient yourself. We chose not to add a
-//	        second SSL flag to keep the common signature small.
+//	useSSL: applies to the internal endpoint, and to a public endpoint
+//	        given as a bare host. A public endpoint given with a scheme
+//	        keeps it, because TLS usually ends at the proxy in front of
+//	        the store: https://s3.example.com over plain http to MinIO.
 //
 // The signing region comes from RegionFromEnv (SEDOC_S3_REGION, then
 // AWS_REGION, else us-east-1); use NewS3ClientWithRegion to pass it
@@ -132,10 +133,11 @@ func NewS3ClientWithRegion(internalEndpoint, publicEndpoint, accessKey, secretKe
 	presign := c
 	if publicEndpoint != "" {
 		publicHost := stripScheme(publicEndpoint)
-		if publicHost != internalHost {
+		publicSSL := endpointUsesTLS(publicEndpoint, useSSL)
+		if publicHost != internalHost || publicSSL != useSSL {
 			presign, err = minio.New(publicHost, &minio.Options{
 				Creds:  creds,
-				Secure: useSSL,
+				Secure: publicSSL,
 				// Critical: explicit region prevents PresignedPutObject
 				// from making a GetBucketLocation call against the
 				// public host — which the storage container can't
@@ -159,6 +161,17 @@ func NewS3ClientWithRegion(internalEndpoint, publicEndpoint, accessKey, secretKe
 func stripScheme(s string) string {
 	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
 	return strings.TrimRight(s, "/")
+}
+
+// endpointUsesTLS reads the scheme off an endpoint; a bare host follows fallback.
+func endpointUsesTLS(endpoint string, fallback bool) bool {
+	switch {
+	case strings.HasPrefix(endpoint, "https://"):
+		return true
+	case strings.HasPrefix(endpoint, "http://"):
+		return false
+	}
+	return fallback
 }
 
 // resolveCreds picks between static and chain auth. Kept separate so tests
@@ -288,6 +301,17 @@ func (s *S3Client) GeneratePresignedGetURLWith(
 	}
 	u, err := s.presign.PresignedGetObject(ctx, bucket, key, expiry, q)
 	return urlString(u), err
+}
+
+// InlineSafeMIME reports whether a media type is safe to serve with an inline
+// disposition: it cannot execute script in the origin that serves it. Notably
+// excludes text/html and image/svg+xml. Everything else is an attachment.
+func InlineSafeMIME(mime string) bool {
+	switch mime {
+	case "application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp":
+		return true
+	}
+	return false
 }
 
 // BucketExists reports whether a bucket exists.

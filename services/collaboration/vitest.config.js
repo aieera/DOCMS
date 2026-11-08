@@ -27,7 +27,8 @@ export default defineConfig({
       reportsDirectory: 'coverage',
       include: ['src/**/*.js'],
       // redis.js and nats-bridge.js need live Redis/NATS and are exercised
-      // only in the running service, not the unit suite; index.js is the
+      // only in the running service (the unit suite covers just the bridge's
+      // CONNECT handshake); index.js is the
       // process bootstrap. Keep them out of the ratio so it reflects the
       // logic actually under test (handler, connections, yjs-server,
       // yjs-persistence, comments-api).

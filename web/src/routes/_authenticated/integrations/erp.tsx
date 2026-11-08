@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
+import { isAxiosError } from 'axios'
 import { FolderTree, FileText, Download, Inbox, Layers } from 'lucide-react'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { Card } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/EmptyState'
+import { ErrorState } from '@/components/ui/ErrorState'
 import { Spinner } from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/shadcn/button'
 import { cn } from '@/lib/cn'
@@ -109,6 +111,8 @@ function ErpExplorerPage() {
     queryKey: ['erp-customers'],
     queryFn: listErpCustomers,
     staleTime: 60_000,
+    // A BFF that is down does not come back between two tries, and Retry on the page is one click.
+    retry: false,
   })
   const treeQ = useQuery({
     queryKey: ['erp-tree', ref],
@@ -146,6 +150,12 @@ function ErpExplorerPage() {
   }, [folderId])
 
   const customers = customersQ.data ?? []
+  // Only an answer may say there are no customers: until there is one the list is loading or it
+  // failed. Customers already on screen outlive a refresh that fails.
+  const customersFailed = customersQ.data === undefined && customersQ.isError && !customersQ.isFetching
+  const customersLoading = customersQ.data === undefined && !customersFailed
+  const customersForbidden =
+    customersFailed && isAxiosError(customersQ.error) && customersQ.error.response?.status === 403
 
   return (
     <div>
@@ -158,9 +168,14 @@ function ErpExplorerPage() {
             onChange={(e) => setRef(e.target.value)}
             className="h-9 min-w-[15rem] rounded-lg border border-input bg-muted px-3 text-sm"
             aria-label={t('integrations.erp.select_customer')}
+            disabled={customersFailed}
           >
             <option value="">
-              {customersQ.isLoading ? t('integrations.erp.loading_customers') : t('integrations.erp.select_customer_placeholder')}
+              {customersLoading
+                ? t('integrations.erp.loading_customers')
+                : customersFailed
+                  ? t('integrations.erp.customers_unavailable')
+                  : t('integrations.erp.select_customer_placeholder')}
             </option>
             {customers.map((c) => (
               <option key={c.customer_ref} value={c.customer_ref}>
@@ -173,17 +188,33 @@ function ErpExplorerPage() {
 
       {!ref ? (
         <Card>
-          <EmptyState
-            icon={<Inbox className="h-6 w-6" />}
-            title={customers.length
-              ? t('integrations.erp.choose_customer')
-              : t('integrations.erp.no_customers')}
-            description={
-              customers.length
-                ? t('integrations.erp.choose_customer_desc')
-                : t('integrations.erp.no_customers_desc')
-            }
-          />
+          {customersLoading ? (
+            <div
+              role="status"
+              aria-label={t('integrations.erp.loading_customers')}
+              data-testid="erp-customers-loading"
+              className="flex justify-center py-16"
+            >
+              <Spinner />
+            </div>
+          ) : customersFailed ? (
+            <ErrorState
+              message={t(customersForbidden ? 'integrations.erp.err_customers_forbidden' : 'integrations.erp.err_customers')}
+              onRetry={customersForbidden ? undefined : () => void customersQ.refetch()}
+            />
+          ) : (
+            <EmptyState
+              icon={<Inbox className="h-6 w-6" />}
+              title={customers.length
+                ? t('integrations.erp.choose_customer')
+                : t('integrations.erp.no_customers')}
+              description={
+                customers.length
+                  ? t('integrations.erp.choose_customer_desc')
+                  : t('integrations.erp.no_customers_desc')
+              }
+            />
+          )}
         </Card>
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -12,6 +13,7 @@ import {
   type FederatedAuditRecord,
 } from '@/api/federated-search'
 import { PageHeader } from '@/components/shared/PageHeader'
+import { routeLabelKey } from '@/lib/routeMeta'
 import { lifecycleStateLabel } from '@/lib/formatters'
 import { Input } from '@/components/ui/shadcn/input'
 import { Textarea } from '@/components/ui/shadcn/textarea'
@@ -37,6 +39,7 @@ const ROW_OUTCOME_COLOR: Record<FederatedAuditRecord['outcome'], string> = {
 }
 
 function SupportSearchPage() {
+  const { t } = useTranslation('common')
   const qc = useQueryClient()
   const [query, setQuery] = useState('')
   const [reason, setReason] = useState('')
@@ -81,7 +84,7 @@ function SupportSearchPage() {
   return (
     <div className="mx-auto max-w-4xl">
       <PageHeader
-        title="Cross-tenant support search"
+        title={t(routeLabelKey('/admin/platform/support-search'))}
         description="Platform-admin only. Every query is audited with full payload + your identity."
       />
 

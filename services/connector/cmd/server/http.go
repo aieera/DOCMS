@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/aieera/sedoc/pkg/middleware"
 )
 
@@ -26,6 +28,25 @@ func withBodyLimits(h http.Handler) http.Handler {
 		}
 		jsonLimited.ServeHTTP(w, r)
 	})
+}
+
+// requireConnectorTenant answers 401 on the /api/v1/connectors routes when no
+// session put a tenant on the context. Those handlers read the tenant from the
+// session and nothing else. The other route families sit on the same mux but
+// authenticate themselves: the OAuth callback by its HMAC-signed state, the
+// webhooks by SessionOrAPIKey, the event poll by its stream token, the admin
+// routes by adminOnly, and the /internal routes by the service key.
+func requireConnectorTenant(pool *pgxpool.Pool) func(http.Handler) http.Handler {
+	tenant := middleware.TenantHTTP(pool)
+	return func(next http.Handler) http.Handler {
+		gated := tenant(next)
+		root := http.NewServeMux()
+		root.Handle("/api/v1/connectors", gated)
+		root.Handle("/api/v1/connectors/", gated)
+		root.Handle("/api/v1/connectors/oauth/callback", next)
+		root.Handle("/", next)
+		return root
+	}
 }
 
 // newHTTPServer sets the DEC-19 server timeouts. Handlers that legitimately

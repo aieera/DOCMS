@@ -11,12 +11,20 @@
 //
 // Mechanics: for each live document we rebuild the FULL index payload
 // from Postgres — the documents row (title/desc/tags/lifecycle/...),
-// the current version (mime/size/count), the OCR text (ocr_results,
-// which the intelligence worker persists per page), and the folder ACL
+// the current version (mime/size/count) and the folder ACL
 // (computeFolderReaders — the same query that stamps readable_by on
 // created events). The payload is emitted as dms.document.reindexed.v1
 // through the transactional outbox (never direct publish); the search
 // indexer full-replaces the index doc from it.
+//
+// The OCR text is NOT in the payload (ADR 0124, DEF-18): it is a reference
+// — `content_in_store: true` + the current `version_id` — and the indexer
+// reads ocr_results (which the intelligence worker persists per page)
+// under the event's tenant. The payload used to carry up to 1,000,000
+// characters of text; for large or non-Latin documents that is over the
+// NATS max_payload (1 MiB), so the outbox dead-lettered the row and the
+// reindex silently skipped exactly the documents that needed it. It also
+// kept document text out of the audit log and tenant event streams.
 //
 // Trigger: POST /internal/v1/search/reindex (whole tenant, or one doc
 // via {"document_id": "..."}). See docs/runbooks/search-reindex.md.
@@ -37,11 +45,6 @@ import (
 // reindexBatchSize bounds documents per transaction so a whole-tenant
 // reindex neither holds a long tx nor builds an unbounded outbox write.
 const reindexBatchSize = 200
-
-// reindexContentCap bounds the OCR text shipped per document (bytes of
-// text, roughly). OpenSearch analyses the field anyway; a runaway scan
-// result must not produce a multi-MB outbox row.
-const reindexContentCap = 1_000_000
 
 // ReindexSearch rebuilds the search projection for one document (id
 // non-nil) or every live document in the tenant (id nil). Returns the
@@ -97,24 +100,9 @@ func (s *DocumentService) reindexBatch(ctx context.Context, tx pgx.Tx, tenantID 
 	if err != nil {
 		return 0, cursor, fmt.Errorf("list documents: %w", err)
 	}
-	type docRow struct {
-		id, workspaceID     uuid.UUID
-		folderID            *uuid.UUID
-		title, description  string
-		tags                []string
-		documentClass       string
-		lifecycleState      string
-		regionPin, mimeType string
-		sizeBytes           int64
-		createdBy           *uuid.UUID
-		currentVersionID    *uuid.UUID
-		createdByName       string
-		createdAt           time.Time
-		updatedAt           *time.Time
-	}
-	var batch []docRow
+	var batch []reindexDoc
 	for rows.Next() {
-		var d docRow
+		var d reindexDoc
 		if err := rows.Scan(&d.id, &d.workspaceID, &d.folderID, &d.title, &d.description,
 			&d.tags, &d.documentClass, &d.lifecycleState, &d.regionPin,
 			&d.mimeType, &d.sizeBytes, &d.createdBy, &d.currentVersionID,
@@ -137,18 +125,7 @@ func (s *DocumentService) reindexBatch(ctx context.Context, tx pgx.Tx, tenantID 
 	for _, d := range batch {
 		last = d.id
 
-		// OCR text of the current version — the same content the
-		// ocr_completed event shipped, re-read from its Postgres home.
-		var content string
 		var versionCount int
-		if d.currentVersionID != nil {
-			if err := tx.QueryRow(ctx, `
-				SELECT COALESCE(LEFT(string_agg(text_content, E'\n' ORDER BY page_number), $3), '')
-				FROM ocr_results WHERE tenant_id = $1 AND version_id = $2
-			`, tenantID, d.currentVersionID, reindexContentCap).Scan(&content); err != nil {
-				return emitted, last, fmt.Errorf("ocr text for %s: %w", d.id, err)
-			}
-		}
 		if err := tx.QueryRow(ctx, `
 			SELECT count(*) FROM document_versions WHERE tenant_id = $1 AND document_id = $2
 		`, tenantID, d.id).Scan(&versionCount); err != nil {
@@ -157,51 +134,15 @@ func (s *DocumentService) reindexBatch(ctx context.Context, tx pgx.Tx, tenantID 
 
 		// ACL projection — identical computation to the one stamped on
 		// created events / permission.changed (FIX-4).
-		var readableBy, users, groups []string
+		var readers reindexReaders
 		if d.folderID != nil {
-			readableBy, users, groups, err = s.computeFolderReaders(ctx, tx, tenantID, *d.folderID, d.workspaceID)
+			readers.all, readers.users, readers.groups, err = s.computeFolderReaders(ctx, tx, tenantID, *d.folderID, d.workspaceID)
 			if err != nil {
 				return emitted, last, fmt.Errorf("compute readers for %s: %w", d.id, err)
 			}
 		}
 
-		payload := map[string]any{
-			"document_id":        d.id.String(),
-			"workspace_id":       d.workspaceID.String(),
-			"title":              d.title,
-			"description":        d.description,
-			"tags":               d.tags,
-			"document_class":     d.documentClass,
-			"lifecycle_state":    d.lifecycleState,
-			"region_pin":         d.regionPin,
-			"mime_type":          d.mimeType,
-			"size_bytes":         d.sizeBytes,
-			"version_count":      versionCount,
-			"content":            content,
-			"content_snippet":    snippet(content, 500),
-			"readable_by":        readableBy,
-			"readable_by_users":  users,
-			"readable_by_groups": groups,
-		}
-		if d.folderID != nil {
-			payload["folder_id"] = d.folderID.String()
-		}
-		if d.createdBy != nil {
-			payload["created_by"] = d.createdBy.String()
-		}
-		if d.createdByName != "" {
-			payload["created_by_name"] = d.createdByName
-		}
-		// Temporal fields — the reason this runbook is also the backfill
-		// for BUG-04: documents indexed before the events carried dates
-		// hold "0001-01-01T00:00:00Z" and are only repaired by a reindex.
-		if !d.createdAt.IsZero() {
-			payload["created_at"] = d.createdAt.UTC().Format(time.RFC3339)
-		}
-		if d.updatedAt != nil && !d.updatedAt.IsZero() {
-			payload["updated_at"] = d.updatedAt.UTC().Format(time.RFC3339)
-		}
-
+		payload := reindexPayload(d, versionCount, readers)
 		evt, err := model.NewOutboxEvent(tenantID, "dms.document.reindexed.v1", "document", d.id, payload)
 		if err != nil {
 			return emitted, last, err
@@ -214,9 +155,71 @@ func (s *DocumentService) reindexBatch(ctx context.Context, tx pgx.Tx, tenantID 
 	return emitted, last, nil
 }
 
-func snippet(s string, n int) string {
-	if len(s) <= n {
-		return s
+// reindexDoc is one live document as reindexBatch reads it.
+type reindexDoc struct {
+	id, workspaceID     uuid.UUID
+	folderID            *uuid.UUID
+	title, description  string
+	tags                []string
+	documentClass       string
+	lifecycleState      string
+	regionPin, mimeType string
+	sizeBytes           int64
+	createdBy           *uuid.UUID
+	currentVersionID    *uuid.UUID
+	createdByName       string
+	createdAt           time.Time
+	updatedAt           *time.Time
+}
+
+// reindexReaders is the document's folder/workspace ACL projection.
+type reindexReaders struct {
+	all, users, groups []string
+}
+
+// reindexPayload builds the dms.document.reindexed.v1 payload: the full
+// search projection minus the OCR text, which travels as a reference
+// (content_in_store + the current version_id) so the event stays small
+// whatever the document's size or script.
+func reindexPayload(d reindexDoc, versionCount int, readers reindexReaders) map[string]any {
+	payload := map[string]any{
+		"document_id":        d.id.String(),
+		"workspace_id":       d.workspaceID.String(),
+		"title":              d.title,
+		"description":        d.description,
+		"tags":               d.tags,
+		"document_class":     d.documentClass,
+		"lifecycle_state":    d.lifecycleState,
+		"region_pin":         d.regionPin,
+		"mime_type":          d.mimeType,
+		"size_bytes":         d.sizeBytes,
+		"version_count":      versionCount,
+		"readable_by":        readers.all,
+		"readable_by_users":  readers.users,
+		"readable_by_groups": readers.groups,
 	}
-	return s[:n]
+	if d.currentVersionID != nil {
+		// The search indexer reads this version's ocr_results text.
+		payload["version_id"] = d.currentVersionID.String()
+		payload["content_in_store"] = true
+	}
+	if d.folderID != nil {
+		payload["folder_id"] = d.folderID.String()
+	}
+	if d.createdBy != nil {
+		payload["created_by"] = d.createdBy.String()
+	}
+	if d.createdByName != "" {
+		payload["created_by_name"] = d.createdByName
+	}
+	// Temporal fields — the reason this runbook is also the backfill
+	// for BUG-04: documents indexed before the events carried dates
+	// hold "0001-01-01T00:00:00Z" and are only repaired by a reindex.
+	if !d.createdAt.IsZero() {
+		payload["created_at"] = d.createdAt.UTC().Format(time.RFC3339)
+	}
+	if d.updatedAt != nil && !d.updatedAt.IsZero() {
+		payload["updated_at"] = d.updatedAt.UTC().Format(time.RFC3339)
+	}
+	return payload
 }

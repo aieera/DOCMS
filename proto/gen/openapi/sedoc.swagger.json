@@ -1477,6 +1477,10 @@
         "description": {
           "type": "string"
         },
+        "docType": {
+          "description": "What the document is: file | note | wiki. A note has no version until\nsomething saves one, so the viewer cannot tell it from an empty file by\nanything else, and opens it in the editor by this field.",
+          "type": "string"
+        },
         "documentClass": {
           "type": "string"
         },
@@ -1545,6 +1549,11 @@
           "description": "Active workflow summary, filled at read time by a LEFT JOIN\nLATERAL against workflow_instances (status NOT IN ('completed',\n'failed','cancelled')). Absent when the document has no in-\nflight workflow. Frontend renders a status pill on the document\ncard + header."
         },
         "workspaceId": {
+          "type": "string"
+        },
+        "wormRetainUntil": {
+          "description": "WORM object-lock date (documents.worm_retain_until). The document refuses\nnew versions, restores and deletion while this is in the future. Absent\nwhen the document was never locked. Carried on the document so list views\ncan show the lock without a /worm call per row.",
+          "format": "date-time",
           "type": "string"
         }
       },

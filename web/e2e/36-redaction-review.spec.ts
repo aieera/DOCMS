@@ -6,6 +6,9 @@
 
 import { test, expect } from '@playwright/test'
 
+import { mockViewerHotPath } from './support/viewerMocks'
+import { signInWithPassword } from './support/auth'
+
 const TENANT_ID    = '00000000-0000-0000-0000-000000000100'
 const USER_ID      = '00000000-0000-0000-0000-000000000001'
 const WORKSPACE_ID = '00000000-0000-0000-0000-000000000200'
@@ -16,6 +19,9 @@ const CAND_ID_2    = '00000000-0000-0000-0000-000000003002'
 
 test.describe('Journey 36 — Redaction review', () => {
   test.beforeEach(async ({ page }) => {
+    // The viewer's hot path, first: the catch-all abort (later routes win), the watermark status and
+    // the signed URL of the file (404: no journey here needs a drawn page).
+    await mockViewerHotPath(page)
     await page.route('**/api/v1/auth/login', (route) =>
       route.fulfill({
         status: 200,
@@ -69,6 +75,18 @@ test.describe('Journey 36 — Redaction review', () => {
         route.fulfill({ status: 200, contentType: 'application/json', body: '{"entities":[],"total":0}' }),
       )
     }
+    // What the redaction lock reads before either Apply may run (SP4 final review B-I1; it fails
+    // closed, so an unanswered read keeps Apply unavailable): no declared record, no WORM lock, and
+    // for a manager no active compliance-API hold.
+    await page.route(`**/api/v1/documents/${DOCUMENT_ID}/record`, (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ record: null }) }),
+    )
+    await page.route(`**/api/v1/documents/${DOCUMENT_ID}/worm`, (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ worm_retain_until: null, locked: false }) }),
+    )
+    await page.route('**/api/v1/compliance/holds**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }),
+    )
     await page.route(`**/api/v1/documents/${DOCUMENT_ID}/versions/${VERSION_ID}/ocr`, (route) =>
       route.fulfill({
         status: 200,
@@ -78,9 +96,7 @@ test.describe('Journey 36 — Redaction review', () => {
     )
 
     await page.goto('/login')
-    await page.getByLabel(/email/i).fill('alice@example.com')
-    await page.getByLabel('Password', { exact: true }).fill('correct-horse-battery-staple')
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await signInWithPassword(page, { email: 'alice@example.com', password: 'correct-horse-battery-staple' })
   })
 
   test('renders pending candidates and approves one', async ({ page }) => {
@@ -123,8 +139,8 @@ test.describe('Journey 36 — Redaction review', () => {
       })
     })
 
-    await page.goto(`/workspaces/${WORKSPACE_ID}/documents/${DOCUMENT_ID}`)
-    await page.getByTestId('tab-redaction').click()
+    // Redaction mode opens on the Compliance tab, where the review queue is.
+    await page.goto(`/workspaces/${WORKSPACE_ID}/documents/${DOCUMENT_ID}?mode=redact`)
 
     // Header summary surfaces total + per-status counts.
     await expect(page.getByText('2 candidates')).toBeVisible()
@@ -157,8 +173,8 @@ test.describe('Journey 36 — Redaction review', () => {
       }),
     )
 
-    await page.goto(`/workspaces/${WORKSPACE_ID}/documents/${DOCUMENT_ID}`)
-    await page.getByTestId('tab-redaction').click()
+    // Redaction mode opens on the Compliance tab, where the review queue is.
+    await page.goto(`/workspaces/${WORKSPACE_ID}/documents/${DOCUMENT_ID}?mode=redact`)
     await expect(page.getByRole('button', { name: /Apply 0 approved/ })).toBeDisabled()
   })
 
@@ -189,8 +205,8 @@ test.describe('Journey 36 — Redaction review', () => {
       })
     })
 
-    await page.goto(`/workspaces/${WORKSPACE_ID}/documents/${DOCUMENT_ID}`)
-    await page.getByTestId('tab-redaction').click()
+    // Redaction mode opens on the Compliance tab, where the review queue is.
+    await page.goto(`/workspaces/${WORKSPACE_ID}/documents/${DOCUMENT_ID}?mode=redact`)
     // Switch to All so the approved row is visible.
     // (Default filter is `pending`, so `approved` rows don't count
     // in the badge for the filter view but do count in the apply

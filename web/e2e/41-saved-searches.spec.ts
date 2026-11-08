@@ -7,10 +7,13 @@
 //   - Edit dialog persists name + interval + cron via PATCH
 //   - Subscribe dialog (admin-only) POSTs the user_id + channels
 //   - Delete confirms then DELETEs
+//   - the command palette (Ctrl+K) lists them and links to the page
 //
 // No backend required — all backend calls intercepted by page.route.
 
 import { test, expect } from '@playwright/test'
+
+import { signInWithPassword } from './support/auth'
 
 const TENANT_ID = '00000000-0000-0000-0000-000000000100'
 const USER_ID   = '00000000-0000-0000-0000-000000000001'
@@ -45,9 +48,7 @@ test.describe('Journey 41 — Saved searches', () => {
     )
 
     await page.goto('/login')
-    await page.getByLabel(/email/i).fill('alice@example.com')
-    await page.getByLabel('Password', { exact: true }).fill('correct-horse-battery-staple')
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await signInWithPassword(page, { email: 'alice@example.com', password: 'correct-horse-battery-staple' })
   })
 
   test('lists saved searches; alert badge shows when notify=true', async ({ page }) => {
@@ -82,6 +83,29 @@ test.describe('Journey 41 — Saved searches', () => {
     await expect(page.getByTestId(`alert-badge-${SS_ID_2}`)).toHaveCount(0)
     // Subscriber count surfaces.
     await expect(page.getByTestId(`saved-search-row-${SS_ID_1}`)).toContainText('2 subscribers')
+  })
+
+  test('saved searches are reachable from the palette', async ({ page }) => {
+    await page.route('**/api/v1/saved-searches', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          { id: SS_ID_1, name: 'Open contracts', query: 'tag:contract', notify: true, subscriber_count: 0, created_at: '2026-04-01T00:00:00Z' },
+        ]),
+      }),
+    )
+
+    // The shell (and with it the palette) mounts once login has landed.
+    await expect(page.getByTestId('header-search-trigger')).toBeVisible()
+    await page.keyboard.press('Control+k')
+    await expect(page.getByTestId('command-palette')).toBeVisible()
+    await expect(page.getByTestId('palette-group-saved')).toBeVisible()
+    await expect(page.getByTestId(`palette-saved-${SS_ID_1}`)).toContainText('Open contracts')
+
+    await page.getByTestId('palette-manage-saved').click()
+    await expect(page).toHaveURL(/\/saved-searches$/)
+    await expect(page.getByTestId('command-palette')).toHaveCount(0)
   })
 
   test('"Make alert" PATCHes notify=true', async ({ page }) => {

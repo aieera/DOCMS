@@ -14,9 +14,10 @@ interface Props {
 }
 
 // StepPresetMenu is the "Add step" dropdown the template editor
-// shows above the chain list. Renders all 5 step types with their
-// theme-aligned icons; the icon-tinting cls matches what StepChainList
-// uses so dragging a new step in produces a visually consistent chip.
+// shows above the chain list. Renders the step types the engine can run
+// with their theme-aligned icons; the icon-tinting cls matches what
+// StepChainList uses so dragging a new step in produces a visually
+// consistent chip.
 export function StepPresetMenu({ onPick }: Props) {
   const { t } = useTranslation('workflows')
   return (
@@ -29,7 +30,7 @@ export function StepPresetMenu({ onPick }: Props) {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-56">
-        {STEP_PRESETS.map((p) => {
+        {STEP_PRESETS.filter((p) => p.runnable).map((p) => {
           const Icon = p.icon
           return (
             <DropdownMenuItem

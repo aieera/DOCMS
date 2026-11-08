@@ -2,6 +2,8 @@ package workflows
 
 import (
 	"errors"
+	"fmt"
+	"time"
 
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
@@ -21,6 +23,19 @@ const SubjectWorkflowLifecycleHeld = "dms.workflow.lifecycle_held.v1"
 // See applyDocumentLifecycle.
 const lifecycleHeldChangeID = "def02-lifecycle-held"
 
+// SubjectWorkflowLifecycleFailed records that a workflow's decision never
+// reached its document: the write ran out of retries. Same stream and audit
+// chain as SubjectWorkflowLifecycleHeld.
+const SubjectWorkflowLifecycleFailed = "dms.workflow.lifecycle_failed.v1"
+
+// lifecycleFailedChangeID versions the lifecycle_failed command.
+const lifecycleFailedChangeID = "lifecycle-failed"
+
+// lifecycleWriteAttempts is about a day at the 5-minute cap. The write is what
+// takes a document out of In review, so an outage has to be waited out: only a
+// refusal the document service would give is final, and those are not retried.
+const lifecycleWriteAttempts = 300
+
 // applyDocumentLifecycle runs SetDocumentLifecycle for a decided
 // approval/review and handles its refusals so the workflow still
 // completes with the reviewers' decision:
@@ -31,7 +46,11 @@ const lifecycleHeldChangeID = "def02-lifecycle-held"
 //     document;
 //   - InvalidLifecycleTransition / DocumentNotFound (non-retryable): the
 //     document is left unchanged and the workflow logs it;
-//   - anything else (retries exhausted): logged, as before.
+//   - anything else, once a day of retries is used up: recorded with a
+//     lifecycle_failed event and returned, so the run ends failed rather
+//     than as a success with the document stuck in its old state.
+//
+// The returned error is only ever that last case.
 //
 // The lifecycle_held PublishEvent is a command the pre-DEF-02 code never
 // issued (it discarded the activity's error), so it is gated with
@@ -42,10 +61,19 @@ const lifecycleHeldChangeID = "def02-lifecycle-held"
 // there) or matching the held event against the old "completed"
 // PublishEvent (approve). GetVersion cannot make an OLD worker replay a
 // NEW history; a rolling deploy still has to drain old workflow workers.
-func applyDocumentLifecycle(ctx workflow.Context, tenantID, instanceID, documentID, target string) {
-	err := workflow.ExecuteActivity(ctx, "SetDocumentLifecycle", tenantID, documentID, target).Get(ctx, nil)
+// lifecycle_failed is gated the same way, on lifecycleFailedChangeID. The
+// retry policy is no command, so it needs no gate.
+func applyDocumentLifecycle(ctx workflow.Context, tenantID, instanceID, documentID, target string) error {
+	writeCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 30 * time.Second,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval: time.Second, BackoffCoefficient: 2,
+			MaximumInterval: 5 * time.Minute, MaximumAttempts: lifecycleWriteAttempts,
+		},
+	})
+	err := workflow.ExecuteActivity(writeCtx, "SetDocumentLifecycle", tenantID, documentID, target).Get(ctx, nil)
 	if err == nil {
-		return
+		return nil
 	}
 	logger := workflow.GetLogger(ctx)
 	var appErr *temporal.ApplicationError
@@ -55,7 +83,7 @@ func applyDocumentLifecycle(ctx workflow.Context, tenantID, instanceID, document
 			logger.Warn("document under legal hold; lifecycle unchanged",
 				"document", documentID, "target_state", target)
 			if workflow.GetVersion(ctx, lifecycleHeldChangeID, workflow.DefaultVersion, 1) == workflow.DefaultVersion {
-				return // pre-change history: no held event
+				return nil // pre-change history: no held event
 			}
 			_ = workflow.ExecuteActivity(ctx, "PublishEvent", tenantID, SubjectWorkflowLifecycleHeld, map[string]string{
 				"instance_id":  instanceID,
@@ -63,12 +91,22 @@ func applyDocumentLifecycle(ctx workflow.Context, tenantID, instanceID, document
 				"target_state": target,
 				"reason":       "workflow outcome not applied: document is under an active legal hold",
 			}).Get(ctx, nil)
-			return
+			return nil
 		case activities.ErrTypeInvalidLifecycleTransition, activities.ErrTypeDocumentNotFound:
 			logger.Warn("workflow outcome not applied to document",
 				"document", documentID, "target_state", target, "reason", appErr.Error())
-			return
+			return nil
 		}
 	}
 	logger.Error("set document lifecycle failed", "document", documentID, "target_state", target, "error", err)
+	if workflow.GetVersion(ctx, lifecycleFailedChangeID, workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		return nil // pre-change history: it ended here with a log line
+	}
+	_ = workflow.ExecuteActivity(ctx, "PublishEvent", tenantID, SubjectWorkflowLifecycleFailed, map[string]string{
+		"instance_id":  instanceID,
+		"document_id":  documentID,
+		"target_state": target,
+		"reason":       "workflow outcome not applied: the document could not be updated",
+	}).Get(ctx, nil)
+	return fmt.Errorf("document %s was not moved to %s: %w", documentID, target, err)
 }

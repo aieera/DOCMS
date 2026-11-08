@@ -67,6 +67,15 @@ for (const [label, scope] of [['light', light], ['dark', dark]] as const) {
     })
   })
 }
+// The chart series are graphics (lines, bars, legend swatches): 3:1 on the card they are drawn
+// on (WCAG 1.4.11). Checked for the two series QA 2026-11-04 #17.3 re-coloured in dark.
+for (const [label, scope] of [['light', light], ['dark', dark]] as const) {
+  describe(`chart series — ${label} non-text contrast`, () => {
+    it.each([['chart-1'], ['chart-3']])(`--%s on --card ≥ 3:1 (${label})`, (series) => {
+      expect(contrast(scope, series, 'card')).toBeGreaterThanOrEqual(3)
+    })
+  })
+}
 // In dark, error text on the card needs a light red (luminance >= 0.214),
 // on which white button text cannot reach 4.5:1 (it needs <= 0.183). Dark
 // therefore pairs the light red with dark text on red (--destructive-foreground
@@ -141,3 +150,37 @@ describe('destructive text on its own tint — AA', () => {
     expect(contrastOnTint(scope, 'destructive', 'destructive', 10)).toBeGreaterThanOrEqual(4.5)
   })
 })
+
+// SP1 surfaces (spec 2026-10-27 SP1 §4): muted text must stay AA on the row
+// selection tint, the table header, the page canvas, and foreground on the
+// active-tab pill. --selected / --table-head are colour-mix() values and
+// --tab-active-bg is translucent in dark (toRgb ignores alpha), so each is
+// composited with alphaComposite over the surface it sits on.
+function ratio(fg: [number, number, number], bg: [number, number, number]): number {
+  const l1 = lum(fg), l2 = lum(bg)
+  const [hi, lo] = l1 > l2 ? [l1, l2] : [l2, l1]
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+for (const [label, scope, selectedPct] of [['light', light, 6], ['dark', dark, 9]] as const) {
+  describe(`SP1 surfaces — ${label} AA text contrast`, () => {
+    const muted = token(scope, 'muted-foreground')
+    const card = token(scope, 'card')
+
+    it(`--muted-foreground on --selected (${selectedPct}% foreground over --card) ≥ 4.5:1`, () => {
+      expect(ratio(muted, alphaComposite(token(scope, 'foreground'), selectedPct, card))).toBeGreaterThanOrEqual(4.5)
+    })
+    it('--muted-foreground on --table-head (45% --muted over --card) ≥ 4.5:1', () => {
+      expect(ratio(muted, alphaComposite(token(scope, 'muted'), 45, card))).toBeGreaterThanOrEqual(4.5)
+    })
+    it('--muted-foreground on --canvas ≥ 4.5:1', () => {
+      expect(ratio(muted, token(scope, 'canvas'))).toBeGreaterThanOrEqual(4.5)
+    })
+    it('--foreground on --tab-active-bg over --muted ≥ 4.5:1', () => {
+      const bg = label === 'dark'
+        ? alphaComposite([255, 255, 255], 10, token(scope, 'muted'))
+        : token(scope, 'tab-active-bg')
+      expect(ratio(token(scope, 'foreground'), bg)).toBeGreaterThanOrEqual(4.5)
+    })
+  })
+}

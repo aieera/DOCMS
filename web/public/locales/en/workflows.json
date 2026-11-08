@@ -28,18 +28,12 @@
     "edit_title": "Edit template",
     "fields": {
       "name": "Step name",
-      "assignee_type": "Assignee type",
-      "assignee_user": "User",
-      "assignee_group": "Group",
-      "assignee_dynamic": "Dynamic",
-      "assignee_value": "Assignee",
-      "assignee_value_help": "User ID, group name, or expression",
+      "assignee_value": "Approver",
       "sla_hours": "SLA (hours)",
       "on_expire": "On SLA expiry",
       "escalation": "Escalation strategy",
       "escalate_to": "Escalate to",
-      "approvers": "Branches",
-      "approvers_help": "Comma-separated step ids that run concurrently",
+      "approvers": "Approvers",
       "join_mode": "Join policy",
       "require_all": "All must approve",
       "require_any": "Any can approve",
@@ -47,6 +41,15 @@
       "on_true": "On true → step",
       "on_false": "On false → step",
       "allow_delegate": "Allow delegation"
+    },
+    "issues": {
+      "duplicate_id": "Duplicate step id: {{id}}",
+      "no_approver": "Choose who approves this step",
+      "unsupported_type": "This step type can't run yet. Remove it to save the template.",
+      "branches_unsupported": "Conditional branches can't be saved yet. Clear the branches to save the template.",
+      "no_condition": "Conditional step needs a Rego expression",
+      "sla_range": "SLA must be between 1 and 720 hours",
+      "missing_branch": "Branch references missing step id: {{id}}"
     },
     "name_label": "Template name",
     "name_placeholder": "e.g. Contract approval",
@@ -89,11 +92,12 @@
     "running": "In progress",
     "completed": "Completed",
     "failed": "Failed",
-    "cancelled": "Cancelled"
+    "cancelled": "Cancelled",
+    "rejected": "Rejected"
   },
   "tab": {
     "title": "Workflow",
-    "empty_title": "No active workflow",
+    "empty_title": "No workflow yet",
     "empty_description": "Start a workflow to route this document for review or signature.",
     "start_button": "Start a workflow",
     "picker_title": "Choose a template",
@@ -101,15 +105,25 @@
     "picker_search": "Search templates…",
     "picker_empty": "No templates available — create one in /workflows first.",
     "picker_start": "Start workflow",
+    "recall_button": "Recall",
+    "recall_confirm": {
+      "title": "Recall this workflow?",
+      "description": "Nobody has approved or rejected it yet. The document goes back to Draft.",
+      "confirm": "Recall"
+    },
+    "recall_too_late": "Someone has already acted on this workflow, so it can't be recalled.",
     "cancel_button": "Cancel workflow",
     "cancel_confirm": {
       "title": "Cancel this workflow?",
-      "description": "All pending steps will be discarded. The document remains in its current lifecycle state.",
+      "description": "All pending steps will be discarded and a document in review goes back to Draft.",
       "confirm": "Cancel workflow"
     },
     "banner": {
       "running": "Awaiting action on {{step_name}}",
       "completed": "Workflow completed",
+      "approved": "Approved",
+      "rejected": "Rejected",
+      "recalled": "Recalled by the person who started it",
       "cancelled": "Workflow cancelled",
       "failed": "Workflow failed",
       "pending": "Workflow queued"
@@ -125,6 +139,7 @@
     "toasts": {
       "started": "Workflow started",
       "cancelled": "Workflow cancelled",
+      "recalled": "Recalled",
       "approved": "Step approved",
       "rejected": "Step rejected",
       "signed": "Signed",

@@ -50,13 +50,16 @@ export interface ApplyRedactionResponse {
   status: 'queued' | 'running' | 'completed' | 'failed'
 }
 
+// `suppressErrorToast` (here and below): for a caller that reports the failure itself, so one
+// failure raises one toast (PF-14). Client-side only; the request is unchanged.
 export async function listRedactionCandidates(
   documentId: string,
   params: ListRedactionCandidatesParams = {},
+  opts?: { suppressErrorToast?: boolean },
 ) {
   const { data } = await api.get<ListRedactionCandidatesResponse>(
     `/documents/${documentId}/redaction-candidates`,
-    { params },
+    { params, ...(opts as Parameters<typeof api.get>[1]) },
   )
   return data
 }
@@ -66,10 +69,12 @@ export async function reviewRedactionCandidate(
   candidateId: string,
   action: RedactionAction,
   note?: string,
+  opts?: { suppressErrorToast?: boolean },
 ) {
   const { data } = await api.post<RedactionCandidate>(
     `/documents/${documentId}/redaction/candidates/${candidateId}/review`,
     { action, note },
+    opts as Parameters<typeof api.post>[2],
   )
   return data
 }
@@ -78,10 +83,53 @@ export async function applyRedaction(
   documentId: string,
   versionId: string,
   forceAdminApprove = false,
+  opts?: { suppressErrorToast?: boolean },
 ) {
   const { data } = await api.post<ApplyRedactionResponse>(
     `/documents/${documentId}/redaction/apply`,
     { version_id: versionId, force_admin_approve: forceAdminApprove },
+    opts as Parameters<typeof api.post>[2],
+  )
+  return data
+}
+
+// A region drawn on a page, for the burned-in redaction. `page` is 0-based; the box is in PDF
+// points from the top-left of the unrotated page.
+export interface RedactRegion {
+  page: number
+  x: number
+  y: number
+  width: number
+  height: number
+  label?: string
+}
+
+export interface RedactRegionsBody {
+  reason: string
+  version_id: string
+  regions: RedactRegion[]
+}
+
+export interface RedactRegionsResponse {
+  redaction_id: string
+  document_id: string
+  status: 'queued'
+  created_at: string
+}
+
+// Queues a redacted copy of a version with the given regions burned in (202). The redacted copy
+// arrives later as a new version.
+// `suppressErrorToast`: for a caller that reports the failure itself (the Apply dialog), so one
+// failure raises one toast. Client-side only; the request is unchanged.
+export async function redactRegions(
+  documentId: string,
+  body: RedactRegionsBody,
+  opts?: { suppressErrorToast?: boolean },
+) {
+  const { data } = await api.post<RedactRegionsResponse>(
+    `/documents/${documentId}/redact`,
+    body,
+    opts as Parameters<typeof api.post>[2],
   )
   return data
 }

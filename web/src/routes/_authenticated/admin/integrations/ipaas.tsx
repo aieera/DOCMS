@@ -63,6 +63,7 @@ export function IPaaSPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         title={t('adm.ipaas.title')}
         description={t('adm.ipaas.description')}
       />

@@ -2,11 +2,12 @@
 // split, correct boundaries (merge/split), map barcode→metadata, then commit —
 // each segment becomes one document via the ingestion pipeline.
 import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { toast } from 'sonner'
 
 import { useWorkspaces } from '@/hooks/useWorkspaces'
-import { useFolders } from '@/hooks/useFolders'
+import { getFolderChoices } from '@/lib/folderChoices'
 import { Button } from '@/components/ui/shadcn/button'
 import { analyzeBundle, commitBundle, type CaptureAnalysis } from '@/api/capture'
 
@@ -38,7 +39,7 @@ function CapturePage() {
   const [result, setResult] = useState<number | null>(null)
 
   const workspaces = useWorkspaces()
-  const folders = useFolders(wsId)
+  const folders = useQuery({ queryKey: ['folders', wsId], queryFn: () => getFolderChoices(wsId), enabled: !!wsId })
 
   const onPick = async (f: File | null) => {
     setAnalysis(null)

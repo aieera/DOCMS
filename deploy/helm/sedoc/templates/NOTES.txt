@@ -82,9 +82,14 @@ step; in short:
      or rotating the zt pepper invalidates live zero-trust links; set the DSR
      salt once.
   2. Migrations run as a pre-upgrade hook BEFORE any new binary rolls out:
-     document 000104-000114 (000107 upload_sessions columns MUST precede the
-     storage binary; 000114 is a data backfill holding row locks until it
-     commits), auth 000003/000004, audit 000006, notification 000004,
+     document 000104-000121 (000107 upload_sessions columns and 000116
+     tenant_upload_policies.max_file_size_bytes MUST precede the storage
+     binary; 000114 and 000119 are data backfills holding row locks until
+     they commit; 000115 MUST precede the intelligence binary; 000117,
+     000118 and 000120 MUST precede the workflow and document binaries;
+     000121 MUST precede the intelligence and document binaries),
+     auth
+     000003/000004, audit 000006, notification 000004,
      connector 000002, billing 000012, intelligence 000006. Never a subset:
      golang-migrate does not go back for lower numbers.
   3. dms_app: the hook creates it and sets default privileges; tables that

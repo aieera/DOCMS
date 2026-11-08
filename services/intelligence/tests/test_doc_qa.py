@@ -62,13 +62,14 @@ def test_stream_ask_emits_citations_then_chunks_then_done():
         "start_char": 100, "end_char": 200,
     }]
     with mock.patch("app.tasks.rag._retrieve", return_value=fake_top), \
-         mock.patch("app.tasks.rag._build_context", return_value="ctx"), \
+         mock.patch("app.tasks.rag.build_sources", return_value=("ctx", fake_top)), \
          mock.patch("app.llm_gateway.stream_completion", new=_stub_llm_stream):
         events = list(stream_ask(
             tenant_id="t1", user_id="u1", user_groups=["g1"],
             question="What is the answer?", scope="document", scope_id="doc-1",
         ))
 
+    events = [e for e in events if e[0] != "status"]  # progress: test_rag_stream_progress
     types = [e[0] for e in events]
     assert types[0] == "citations"
     assert "chunk" in types
@@ -99,6 +100,7 @@ def test_stream_ask_no_results_returns_friendly_message():
             tenant_id="t1", user_id="u1", user_groups=["g1"],
             question="Q?", scope="document", scope_id="doc-1",
         ))
+    events = [e for e in events if e[0] != "status"]  # progress: test_rag_stream_progress
     types = [e[0] for e in events]
     assert types == ["citations", "chunk", "done"]
     chunk_text = events[1][1]["text"]

@@ -38,7 +38,7 @@ describe('LibraryBreakdown — recharts internals stay out of the a11y tree (L12
         { key: 'Bob', label: 'Bob', value: 15, share: 0.3 },
       ],
       lifecycle: [
-        { key: 'active', label: 'Active', value: 30, share: 0.6 },
+        { key: 'active', label: 'Approved', value: 30, share: 0.6 },
         { key: 'draft', label: 'Draft', value: 15, share: 0.3 },
         { key: 'archived', label: 'Archived', value: 5, share: 0.1 },
       ],

@@ -1,4 +1,5 @@
 // Governed analytics query API + saved reports (ADR 0119).
+import type { CallOptions } from './callOptions'
 import { api } from './client'
 
 export interface DatasetInfo {
@@ -37,18 +38,23 @@ export interface SavedReport {
   last_run_at?: string | null
 }
 
-export async function listDatasets(): Promise<DatasetInfo[]> {
-  const { data } = await api.get<{ datasets: DatasetInfo[] }>('/analytics/datasets')
+// `suppressErrorToast` (client-side only; the request is unchanged) on the calls that take `opts`
+// below: the report builder shows a failed read, run or change in its own way (an inline state, or
+// one toast), so the client's generic toast would be a second message for the same failure. A call
+// that passes no option sends what it always did.
+
+export async function listDatasets(opts?: CallOptions): Promise<DatasetInfo[]> {
+  const { data } = await api.get<{ datasets: DatasetInfo[] }>('/analytics/datasets', opts as Parameters<typeof api.get>[1])
   return data.datasets ?? []
 }
 
-export async function runQuery(q: AnalyticsQuery): Promise<QueryResult> {
-  const { data } = await api.post<QueryResult>('/analytics/query', q)
+export async function runQuery(q: AnalyticsQuery, opts?: CallOptions): Promise<QueryResult> {
+  const { data } = await api.post<QueryResult>('/analytics/query', q, opts as Parameters<typeof api.post>[2])
   return data
 }
 
-export async function listReports(): Promise<SavedReport[]> {
-  const { data } = await api.get<{ reports: SavedReport[] }>('/analytics/reports')
+export async function listReports(opts?: CallOptions): Promise<SavedReport[]> {
+  const { data } = await api.get<{ reports: SavedReport[] }>('/analytics/reports', opts as Parameters<typeof api.get>[1])
   return data.reports ?? []
 }
 
@@ -63,18 +69,18 @@ export interface SaveReportInput {
   channels?: string[]
 }
 
-export async function createReport(input: SaveReportInput): Promise<SavedReport> {
-  const { data } = await api.post<SavedReport>('/analytics/reports', input)
+export async function createReport(input: SaveReportInput, opts?: CallOptions): Promise<SavedReport> {
+  const { data } = await api.post<SavedReport>('/analytics/reports', input, opts as Parameters<typeof api.post>[2])
   return data
 }
 
-export async function updateReport(id: string, input: SaveReportInput): Promise<SavedReport> {
-  const { data } = await api.put<SavedReport>(`/analytics/reports/${id}`, input)
+export async function updateReport(id: string, input: SaveReportInput, opts?: CallOptions): Promise<SavedReport> {
+  const { data } = await api.put<SavedReport>(`/analytics/reports/${id}`, input, opts as Parameters<typeof api.put>[2])
   return data
 }
 
-export async function deleteReport(id: string): Promise<void> {
-  await api.delete(`/analytics/reports/${id}`)
+export async function deleteReport(id: string, opts?: CallOptions): Promise<void> {
+  await api.delete(`/analytics/reports/${id}`, opts as Parameters<typeof api.delete>[1])
 }
 
 export async function runReport(id: string): Promise<QueryResult> {

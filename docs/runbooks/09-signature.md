@@ -32,9 +32,10 @@ curl -X POST http://localhost:8090/api/v1/signatures/requests \
 ### Validating a signed PDF
 
 ```bash
-# With the mock signer, our own Verify endpoint round-trips markers:
-curl http://localhost:8090/api/v1/signatures/verify/<document_id> \
-  -H 'X-Tenant-ID: <uuid>'
+# Our own validator reads the file you give it and reports per signature:
+curl -X POST http://localhost:8090/api/v1/signatures/verify-bytes \
+  -H 'Content-Type: application/pdf' -H 'X-Tenant-ID: <uuid>' \
+  --data-binary @signed.pdf
 
 # With the DSS sidecar (Wave 9.2b onward), also validate in Adobe:
 pdfsig --show-signatures signed.pdf

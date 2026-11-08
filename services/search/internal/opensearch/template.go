@@ -4,7 +4,15 @@ package opensearch
 const TemplateName = "dms-documents-template"
 
 // TemplateJSON is the full index template applied on startup. Includes
-// mapping (strict), analysis (autocomplete edge-ngram), and shard config.
+// mapping (strict), analysis (autocomplete edge-ngram, filename parts), and
+// shard config.
+//
+// title.parts is the title split the way people read a file name: the standard
+// tokenizer keeps "_" and letter.letter inside a word, so the delimiter filter
+// splits on those and on camelCase, while the tokenizer still gives Arabic its
+// words and CJK its single characters. `title` stays standard because an
+// analyzer cannot change on a live index, and it holds the exact-name token.
+// An index created before title.parts is upgraded by MigrateTitleParts.
 const TemplateJSON = `{
   "index_patterns": ["dms-documents-*"],
   "template": {
@@ -21,7 +29,8 @@ const TemplateJSON = `{
           "analyzer": "standard",
           "fields": {
             "keyword":      {"type": "keyword", "ignore_above": 256},
-            "autocomplete": {"type": "text", "analyzer": "autocomplete_analyzer", "search_analyzer": "standard"}
+            "autocomplete": {"type": "text", "analyzer": "autocomplete_analyzer", "search_analyzer": "standard"},
+            "parts":        {"type": "text", "analyzer": "filename_analyzer"}
           }
         },
         "description":     {"type": "text"},
@@ -65,6 +74,11 @@ const TemplateJSON = `{
             "type": "custom",
             "tokenizer": "standard",
             "filter": ["lowercase", "autocomplete_filter"]
+          },
+          "filename_analyzer": {
+            "type": "custom",
+            "tokenizer": "standard",
+            "filter": ["filename_word_delimiter", "lowercase"]
           }
         },
         "filter": {
@@ -72,6 +86,14 @@ const TemplateJSON = `{
             "type": "edge_ngram",
             "min_gram": 2,
             "max_gram": 20
+          },
+          "filename_word_delimiter": {
+            "type": "word_delimiter_graph",
+            "generate_word_parts": true,
+            "generate_number_parts": true,
+            "split_on_case_change": true,
+            "split_on_numerics": true,
+            "preserve_original": false
           }
         }
       },

@@ -9,6 +9,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -156,6 +157,9 @@ func (s *Service) SealVersion(ctx context.Context, tenantID, documentID, version
 	if err != nil {
 		return nil, fmt.Errorf("seal fetch: %w", err)
 	}
+	if !isPDF(pdf) {
+		return nil, ErrNotSealable
+	}
 
 	// Resolve the residency region BEFORE signing — fail closed if the
 	// document's region_pin can't be honored, rather than sealing bytes
@@ -187,13 +191,14 @@ func (s *Service) SealVersion(ctx context.Context, tenantID, documentID, version
 	}
 
 	newVer, _, err := s.sealer.ingest.PutAndCreateVersion(ctx, PutSignedBlobInput{
-		TenantID:   tenantID,
-		UserID:     userID,
-		Filename:   "sealed.pdf",
-		MimeType:   "application/pdf",
-		Bytes:      resp.PDFBytes,
-		RegionPin:  region,
-		DocumentID: documentID,
+		TenantID:        tenantID,
+		UserID:          userID,
+		Filename:        "sealed.pdf",
+		MimeType:        "application/pdf",
+		Bytes:           resp.PDFBytes,
+		RegionPin:       region,
+		DocumentID:      documentID,
+		SourceVersionID: versionID,
 	}, documentID, userID, "Server seal ("+string(resp.Level)+")")
 	if err != nil {
 		return nil, fmt.Errorf("seal ingest: %w", err)
@@ -244,6 +249,9 @@ func (s *Service) SealCeremony(ctx context.Context, tenantID, documentID, versio
 	if err != nil {
 		return nil, fmt.Errorf("seal fetch: %w", err)
 	}
+	if !isPDF(pdf) {
+		return nil, ErrNotSealable
+	}
 
 	pdf, level, fingerprint, err := applyCeremonyRevisionsAt(ctx, s.sealer.signer, s.sealer.requestedLevel(), tenantID, s.sealer.tsaURL, pdf, signers)
 	if err != nil {
@@ -251,13 +259,14 @@ func (s *Service) SealCeremony(ctx context.Context, tenantID, documentID, versio
 	}
 
 	newVer, _, err := s.sealer.ingest.PutAndCreateVersion(ctx, PutSignedBlobInput{
-		TenantID:   tenantID,
-		UserID:     userID,
-		Filename:   "signed.pdf",
-		MimeType:   "application/pdf",
-		Bytes:      pdf,
-		RegionPin:  region,
-		DocumentID: documentID,
+		TenantID:        tenantID,
+		UserID:          userID,
+		Filename:        "signed.pdf",
+		MimeType:        "application/pdf",
+		Bytes:           pdf,
+		RegionPin:       region,
+		DocumentID:      documentID,
+		SourceVersionID: versionID,
 	}, documentID, userID, fmt.Sprintf("Signing ceremony (%d signers, %s)", len(signers), level))
 	if err != nil {
 		return nil, fmt.Errorf("ceremony ingest: %w", err)
@@ -472,6 +481,10 @@ func (s *Service) CeremonySigners(ctx context.Context, tenantID, requestID strin
 	}
 	return out, nil
 }
+
+// isPDF reports whether b starts like a PDF; the header is what the sidecar's
+// own check keys on.
+func isPDF(b []byte) bool { return bytes.HasPrefix(b, []byte("%PDF-")) }
 
 // fetchVersionPDF GETs the document service's decrypt-stream endpoint as a
 // trusted internal service and returns the decrypted bytes.

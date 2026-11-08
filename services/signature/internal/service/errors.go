@@ -25,4 +25,8 @@ var (
 	// ErrUpstream — the e-sign vendor / QTSP (or its connection or
 	// configuration) failed. → 502
 	ErrUpstream = errors.New("e-sign provider error")
+	// ErrNotSealable — the version is not a PDF. PAdES exists only for PDFs,
+	// so retrying cannot help: the signature stays recorded in SeDoc with no
+	// seal in the file. → 422
+	ErrNotSealable = errors.New("seal: only a PDF can carry a PAdES seal")
 )

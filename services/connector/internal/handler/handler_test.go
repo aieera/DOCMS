@@ -99,8 +99,8 @@ func TestGetAuthURL_RequiresTenant(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/connectors/google/auth-url", nil)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("want 400, got %d", w.Code)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("want 401, got %d", w.Code)
 	}
 	if !bytes.Contains(w.Body.Bytes(), []byte("tenant required")) {
 		t.Errorf("response missing tenant error: %s", w.Body.String())
@@ -150,5 +150,17 @@ func TestOAuthCallback_NoSessionForbidden(t *testing.T) {
 	mux.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("got %d, want 403", w.Code)
+	}
+}
+
+// The route is wrapped in TenantHTTP, but the handler must not hand the
+// database an empty tenant if it is ever mounted without it: that was the 500.
+func TestListConnectors_NoTenantIs401(t *testing.T) {
+	mux := http.NewServeMux()
+	(&Handler{}).Register(mux, nil) // a nil service panics if the guard is missed
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/connectors", nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("got %d, want 401", w.Code)
 	}
 }

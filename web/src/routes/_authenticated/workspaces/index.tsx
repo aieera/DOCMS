@@ -1,27 +1,58 @@
-import { createFileRoute, Link } from '@tanstack/react-router'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useAppMutation } from '@/hooks/useAppMutation'
-import { useMemo, useState } from 'react'
-import { Plus, FolderOpen, Users, FileText, Search, Calendar, X } from 'lucide-react'
-import { toast } from 'sonner'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { useQuery } from '@tanstack/react-query'
+import { FolderOpen, Plus, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { getWorkspaces, createWorkspace } from '@/api/workspaces'
+import { readErrorMessage } from '@/api/client'
+import { getWorkspaces } from '@/api/workspaces'
+import { DashboardUploadDialog } from '@/components/documents/DashboardUploadDialog'
+import { PageLayout } from '@/components/layout/page-layout'
+import { BdiSentence } from '@/components/shared/BdiSentence'
 import { PageHeader } from '@/components/shared/PageHeader'
-import { Button } from '@/components/ui/shadcn/button'
-import { Input } from '@/components/ui/shadcn/input'
-import { ViewModeToggle } from '@/components/ui/ViewModeToggle'
-import { useUIStore } from '@/store/uiStore'
-import { Skeleton } from '@/components/ui/Skeleton'
+import { CardGrid, CreateTile } from '@/components/ui/CardGrid'
 import { Card } from '@/components/ui/card'
-import { Dialog } from '@/components/ui/Dialog'
+import { DataTable } from '@/components/ui/DataTable'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
+import { ResultSummary } from '@/components/ui/ResultSummary'
+import { SearchInput } from '@/components/ui/SearchInput'
+import { SegmentedControl } from '@/components/ui/SegmentedControl'
+import { Button } from '@/components/ui/shadcn/button'
+import { LabeledSelect } from '@/components/ui/shadcn/select'
+import { TypedConfirmDialog } from '@/components/ui/shadcn/typed-confirm-dialog'
+import { Skeleton } from '@/components/ui/Skeleton'
+import { ViewModeToggle } from '@/components/ui/ViewModeToggle'
+import { CreateWorkspaceDialog } from '@/components/workspaces/CreateWorkspaceDialog'
+import { EmptyFolderCleanup } from '@/components/workspaces/EmptyFolderCleanup'
+import { RenameWorkspaceDialog } from '@/components/workspaces/RenameWorkspaceDialog'
+import { WorkspaceCard } from '@/components/workspaces/WorkspaceCard'
+import { useWorkspaceColumns } from '@/components/workspaces/workspaceColumns'
+import { workspaceMenu } from '@/components/workspaces/workspaceMenu'
+import {
+  parseWorkspacesSearch,
+  withWorkspacesSearch,
+  type WorkspacesScope,
+  type WorkspacesSearch,
+} from '@/components/workspaces/workspacesSearch'
+import { WorkspaceSettingsDialog } from '@/components/workspaces/WorkspaceSettingsDialog'
+import { useCurrentUser } from '@/hooks/useAuth'
+import { useDeleteWorkspace } from '@/hooks/useWorkspaces'
+import { afterMenuClose } from '@/lib/afterMenuClose'
+import { isolate } from '@/lib/bidi'
+import { formatNumber } from '@/lib/formatters'
+import { notify } from '@/lib/notify'
+import { isSharedWorkspace, workspaceShares } from '@/lib/workspaceAccess'
+import { sortWorkspaces, type WorkspaceSortKey } from '@/lib/workspaceSort'
+import { useUIStore } from '@/store/uiStore'
 import type { Workspace } from '@/types/api'
-import { DirectionalIcon } from '@/components/shared/DirectionalIcon'
-import { cn } from '@/lib/cn'
-import { WorkspaceAccessBadge } from '@/components/workspaces/WorkspaceAccessBadge'
-import { formatDate } from '@/lib/formatters'
+
+type Tab = WorkspacesScope
+
+const SORT_KEYS: readonly WorkspaceSortKey[] = ['newest', 'oldest', 'name', 'docs']
+const isSortKey = (v: string): v is WorkspaceSortKey => (SORT_KEYS as readonly string[]).includes(v)
+
+const SKELETON_CARDS = 6
 
 function WorkspacesPage() {
   const { t } = useTranslation('common')
@@ -30,327 +61,384 @@ function WorkspacesPage() {
     queryFn: getWorkspaces,
     staleTime: 60_000,
   })
-  const [filter, setFilter] = useState('')
+  // The segment, the filter text, the sort and the view are the URL's (QA #19): a filtered view can
+  // be bookmarked, shared and reached with Back. A bare URL falls back to the stored sort and view.
+  const urlSearch = Route.useSearch()
+  const navigate = useNavigate({ from: '/workspaces/' })
+  const setSearch = useCallback(
+    (change: Parameters<typeof withWorkspacesSearch>[1]) =>
+      void navigate({ to: '/workspaces', search: (prev: WorkspacesSearch) => withWorkspacesSearch(prev, change), replace: true }),
+    [navigate],
+  )
+  const tab: Tab = urlSearch.scope ?? 'all'
+  const query = urlSearch.q ?? ''
+  const setTab = (scope: Tab) => setSearch({ scope })
+  const setQuery = (q: string) => setSearch({ q })
   const [createOpen, setCreateOpen] = useState(false)
-  const viewMode = useUIStore((s) => s.workspacesViewMode)
-  const setViewMode = useUIStore((s) => s.setWorkspacesViewMode)
+  const [uploadFor, setUploadFor] = useState<string | null>(null)
+  // Share… and Settings open the same dialog; only Share… asks for Members.
+  const [settingsFor, setSettingsFor] = useState<{ id: string; section?: 'members' } | null>(null)
+  const [renameFor, setRenameFor] = useState<Workspace | null>(null)
+  // The delete target outlives the dialog's close, so the confirm does not empty
+  // (title, name, hint) while it fades out.
+  const [deleteFor, setDeleteFor] = useState<Workspace | null>(null)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const user = useCurrentUser()
+  const deleteMut = useDeleteWorkspace({
+    onError: (e) => notify.error(readErrorMessage(e) ?? t('workspaces.delete_error')),
+  })
+  // Set once a delete has gone through; see the effect below.
+  const focusAfterDelete = useRef<string | null>(null)
 
-  const filtered = useMemo(() => {
-    const list = (data ?? []) as Workspace[]
-    if (!filter.trim()) return list
-    const q = filter.trim().toLowerCase()
-    return list.filter(
-      (w) => w.name.toLowerCase().includes(q) || (w.description ?? '').toLowerCase().includes(q),
-    )
-  }, [data, filter])
+  const storedView = useUIStore((s) => s.workspacesViewMode)
+  const storeView = useUIStore((s) => s.setWorkspacesViewMode)
+  const storedSort = useUIStore((s) => s.workspacesSort)
+  const storeSort = useUIStore((s) => s.setWorkspacesSort)
+  // The URL first, then the stored choice. A stored value from an older build must not crash the sort.
+  const viewMode = urlSearch.view ?? storedView
+  const sort: WorkspaceSortKey = urlSearch.sort ?? (isSortKey(storedSort) ? storedSort : 'newest')
+  // Each choice goes to the URL and is stored, for the next visit to a bare /workspaces.
+  const setViewMode = (view: typeof viewMode) => {
+    storeView(view)
+    setSearch({ view })
+  }
+  const setSort = (key: WorkspaceSortKey) => {
+    storeSort(key)
+    setSearch({ sort: key })
+  }
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title={t('workspaces.title')}
-        description={t('workspaces.description')}
-        actions={
-          <Button
-            onClick={() => setCreateOpen(true)}
-            data-testid="new-workspace"
-            className="shadow-xs transition-[box-shadow,transform] duration-150 hover:-translate-y-px hover:shadow-sm"
-          >
-            <Plus className="h-4 w-4" /> {t('workspaces.new')}
-          </Button>
-        }
+  const all = useMemo(() => (data ?? []) as Workspace[], [data])
+  const total = all.length
+  // Each workspace's share of the library is over every workspace the user can
+  // see, so a filter never changes the bars.
+  const shares = useMemo(() => workspaceShares(all), [all])
+  const sharedTotal = useMemo(() => all.filter(isSharedWorkspace).length, [all])
+  // Proto int64 counts arrive as strings; sum numbers, never concatenate.
+  const documentTotal = useMemo(() => all.reduce((n, w) => n + (Number(w.document_count) || 0), 0), [all])
+
+  // The confirm's opener is the deleted card's kebab, which leaves with the card, so
+  // focus would fall to <body>. Once the dialog has closed and the refreshed list
+  // no longer holds the workspace, move it to the search field (or, when that was
+  // the last workspace and the toolbar is gone, to the header button). If the list
+  // still holds it, the dialog's own focus return keeps the kebab.
+  useEffect(() => {
+    const id = focusAfterDelete.current
+    if (id === null || deleteOpen || all.some((w) => w.id === id)) return
+    focusAfterDelete.current = null
+    const target =
+      document.getElementById('workspaces-search') ??
+      document.querySelector<HTMLElement>('[data-testid="new-workspace"]')
+    target?.focus()
+  }, [all, deleteOpen])
+
+  const trimmedQuery = query.trim()
+  const filtered = tab !== 'all' || trimmedQuery !== ''
+  const visible = useMemo(() => {
+    const q = trimmedQuery.toLowerCase()
+    const matching = all.filter((w) => {
+      if (tab === 'shared' && !isSharedWorkspace(w)) return false
+      if (tab === 'private' && isSharedWorkspace(w)) return false
+      if (!q) return true
+      return w.name.toLowerCase().includes(q) || (w.description ?? '').toLowerCase().includes(q)
+    })
+    return sortWorkspaces(matching, sort)
+  }, [all, tab, trimmedQuery, sort])
+
+  // One menu builder feeds the cards and the list rows. It stays a stable
+  // callback (the columns memo depends on it); the handlers only set state.
+  const menuFor = useCallback(
+    (ws: Workspace) =>
+      workspaceMenu({
+        ws,
+        user,
+        t,
+        handlers: {
+          onShare: (w) => afterMenuClose(() => setSettingsFor({ id: w.id, section: 'members' })),
+          onRename: (w) => afterMenuClose(() => setRenameFor(w)),
+          onSettings: (w) => afterMenuClose(() => setSettingsFor({ id: w.id })),
+          onDelete: (w) => {
+            // The server refuses a workspace that still holds documents, so say
+            // so up front instead of asking for the name first. int64 arrives as
+            // a string: number-ise before the compare and the plural.
+            const documents = Number(w.document_count) || 0
+            if (documents > 0) {
+              notify.error(
+                t('workspaces.delete_blocked', {
+                  name: isolate(w.name),
+                  documents: t('workspaces.doc_count', { count: documents }),
+                }),
+              )
+              return
+            }
+            // The server also refuses more than one folder (the auto-created Root is the one
+            // it allows; services/document workspaceIsUserEmpty). Absent, the server decides.
+            if (Number(w.folder_count) > 1) {
+              notify.error(t('workspaces.delete_blocked_folders', { name: isolate(w.name) }))
+              return
+            }
+            afterMenuClose(() => {
+              setDeleteFor(w)
+              setDeleteOpen(true)
+            })
+          },
+        },
+      }),
+    [t, user],
+  )
+  const columns = useWorkspaceColumns({ pct: shares, menuFor })
+
+  const clearFilters = () => {
+    setSearch({ scope: 'all', q: '' })
+    document.getElementById('workspaces-search')?.focus()
+  }
+
+  const showToolbar = !isLoading && !isError && total > 0
+  const sortOptions = SORT_KEYS.map((k) => ({ value: k, label: t(`workspaces.sort_${k}`) }))
+
+  const toolbar = showToolbar ? (
+    <>
+      <SegmentedControl<Tab>
+        aria-label={t('workspaces.tabs_label')}
+        value={tab}
+        onValueChange={setTab}
+        data-testid="workspaces-tabs"
+        options={[
+          { value: 'all', label: t('workspaces.tab_all'), count: total, testId: 'workspaces-tab-all' },
+          { value: 'shared', label: t('workspaces.tab_shared'), count: sharedTotal, testId: 'workspaces-tab-shared' },
+          {
+            value: 'private',
+            label: t('workspaces.tab_private'),
+            count: total - sharedTotal,
+            testId: 'workspaces-tab-private',
+          },
+        ]}
       />
+      <SearchInput
+        id="workspaces-search"
+        label={t('workspaces.filter_placeholder')}
+        placeholder={t('workspaces.filter_placeholder')}
+        value={query}
+        onChange={setQuery}
+        className="flex-[1_1_220px] max-w-none shell:max-w-[320px]"
+      />
+      {/* Pushes sort and view to the end of the row. Below the shell breakpoint
+          the toolbar wraps and the search must take the whole row, so there is no
+          spacer to share it. */}
+      <div className="hidden flex-1 shell:block" aria-hidden="true" data-testid="workspaces-toolbar-spacer" />
+      <div className="flex items-center gap-2">
+        {/* The visible words go below the shell breakpoint; the name stays. */}
+        <label
+          htmlFor="workspaces-sort"
+          className="sr-only whitespace-nowrap text-sm text-muted-foreground shell:not-sr-only"
+        >
+          {t('workspaces.sort_label')}
+        </label>
+        <LabeledSelect
+          id="workspaces-sort"
+          value={sort}
+          onValueChange={(v) => {
+            if (isSortKey(v)) setSort(v)
+          }}
+          options={sortOptions}
+          triggerClassName="w-[172px]"
+        />
+      </div>
+      <ViewModeToggle value={viewMode} onChange={setViewMode} className="shrink-0" />
+    </>
+  ) : null
 
-      {/* Toolbar — search appears once there's anything to filter. */}
-      {!isLoading && (data?.length ?? 0) > 0 && (
-        <div className="flex items-center justify-between gap-3">
-          <div className="relative w-full max-w-sm">
-            <Search className="pointer-events-none absolute inset-y-0 start-3 my-auto h-4 w-4 text-muted-foreground" />
-            <Input
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder={t('workspaces.filter_placeholder')}
-              // The placeholder is not an accessible name — it disappears
-              // the moment anything is typed.
-              aria-label={t('workspaces.filter_label')}
-              className={cn('ps-9', filter && 'pe-9')}
-            />
-            {filter && (
-              <button
-                type="button"
-                onClick={() => setFilter('')}
-                aria-label={t('workspaces.clear_filter')}
-                className="absolute inset-y-0 end-0 flex items-center pe-3 text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-          <ViewModeToggle value={viewMode} onChange={setViewMode} className="shrink-0" />
-        </div>
-      )}
+  const summary = showToolbar ? (
+    <ResultSummary placement="below" filtered={filtered} onClearFilters={clearFilters}>
+      {filtered
+        ? t('filters.showing', {
+            shown: formatNumber(visible.length),
+            total: t('workspaces.n_workspaces', { count: total }),
+          })
+        : t('workspaces.result_all', {
+            workspaces: t('workspaces.n_workspaces', { count: total }),
+            documents: t('workspaces.doc_count', { count: documentTotal }),
+          })}
+    </ResultSummary>
+  ) : null
 
-      {isLoading ? (
-        <WorkspacesSkeleton />
-      ) : isError ? (
-        <ErrorState
-          message={t('errors.workspaces_load', "Couldn't load workspaces")}
-          onRetry={() => void refetch()}
-        />
-      ) : (data?.length ?? 0) === 0 ? (
-        <EmptyState
-          icon={<FolderOpen className="h-8 w-8" />}
-          title={t('workspaces.empty_title')}
-          description={t('workspaces.empty_desc')}
-          actionLabel={t('workspaces.empty_action')}
-          onAction={() => setCreateOpen(true)}
-        />
-      ) : filtered.length === 0 ? (
-        <EmptyState
-          icon={<Search />}
-          title={t('workspaces.no_matches_title')}
-          description={t('workspaces.no_matches_desc', { filter })}
-        />
-      ) : viewMode === 'grid' ? (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {filtered.map((ws) => (
-            <WorkspaceCard key={ws.id} ws={ws} />
-          ))}
+  let content
+  if (isLoading) {
+    content =
+      viewMode === 'grid' ? (
+        <div aria-busy="true">
+          <CardGrid min={300} gap={16}>
+            {Array.from({ length: SKELETON_CARDS }, (_, i) => (
+              <Card key={i} data-testid="workspace-skeleton" className="space-y-4 p-5">
+                <Skeleton className="h-10 w-10 rounded-[10px]" />
+                <Skeleton className="h-5 w-2/3" />
+                <Skeleton className="h-4 w-full" />
+                <div className="flex gap-3 border-t border-border pt-3.5">
+                  <Skeleton className="h-3 w-12" />
+                  <Skeleton className="h-3 w-16" />
+                </div>
+              </Card>
+            ))}
+          </CardGrid>
         </div>
       ) : (
-        <div className="flex flex-col divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
-          {filtered.map((ws) => (
-            <WorkspaceRow key={ws.id} ws={ws} />
-          ))}
-        </div>
-      )}
+        <DataTable
+          columns={columns}
+          data={[]}
+          isLoading
+          density="comfortable"
+          minWidth={840}
+          aria-label={t('workspaces.title')}
+          data-testid="workspaces-table"
+        />
+      )
+  } else if (isError) {
+    content = <ErrorState message={t('errors.workspaces_load')} onRetry={() => void refetch()} />
+  } else if (total === 0) {
+    content = (
+      <EmptyState
+        size="lg"
+        headingLevel={2}
+        icon={<FolderOpen />}
+        title={t('workspaces.empty_title')}
+        description={t('workspaces.empty_desc')}
+        actionLabel={t('workspaces.empty_action')}
+        onAction={() => setCreateOpen(true)}
+        data-testid="workspaces-empty"
+      />
+    )
+  } else if (visible.length === 0) {
+    content = (
+      <EmptyState
+        size="md"
+        headingLevel={2}
+        icon={<Search />}
+        title={
+          trimmedQuery ? (
+            <BdiSentence i18nKey="workspaces.no_matches_query" name="q" value={trimmedQuery} />
+          ) : (
+            t('workspaces.no_matches_view')
+          )
+        }
+        description={t('workspaces.no_matches_desc')}
+        action={
+          <Button variant="outline" onClick={clearFilters}>
+            {t('filters.clear')}
+          </Button>
+        }
+        data-testid="workspaces-no-match"
+      />
+    )
+  } else if (viewMode === 'grid') {
+    content = (
+      <CardGrid min={300} gap={16}>
+        {visible.map((ws) => (
+          <WorkspaceCard
+            key={ws.id}
+            ws={ws}
+            pct={shares.get(ws.id) ?? 0}
+            menu={menuFor(ws)}
+            onUpload={() => setUploadFor(ws.id)}
+          />
+        ))}
+        {!filtered && (
+          <CreateTile
+            icon={Plus}
+            title={t('workspaces.new')}
+            description={t('workspaces.tile_desc')}
+            minHeight={214}
+            onClick={() => setCreateOpen(true)}
+            data-testid="workspaces-create-tile"
+          />
+        )}
+      </CardGrid>
+    )
+  } else {
+    content = (
+      <DataTable
+        columns={columns}
+        data={visible}
+        density="comfortable"
+        minWidth={840}
+        aria-label={t('workspaces.title')}
+        getRowId={(w) => w.id}
+        getRowTestId={(w) => `workspace-row-${w.id}`}
+        data-testid="workspaces-table"
+      />
+    )
+  }
+
+  return (
+    <>
+      <PageLayout
+        header={
+          <PageHeader
+            title={t('workspaces.title')}
+            description={t('workspaces.description')}
+            actions={
+              <Button onClick={() => setCreateOpen(true)} data-testid="new-workspace">
+                <Plus aria-hidden="true" />
+                {t('workspaces.new')}
+              </Button>
+            }
+          />
+        }
+        toolbar={toolbar}
+        summary={summary}
+      >
+        {/* Administrators only; renders nothing otherwise (QA 2026-11-04 #20: it moved here from Trash). */}
+        <EmptyFolderCleanup />
+        {content}
+      </PageLayout>
 
       <CreateWorkspaceDialog open={createOpen} onOpenChange={setCreateOpen} />
-    </div>
-  )
-}
-
-// ---- Card ----------------------------------------------------------------
-
-// Deterministic hash → palette index. djb2-lite over the workspace
-// name so the same name always lands on the same accent, giving each
-// workspace card a small but persistent visual identity. Pure
-// presentation; the order is meaningless beyond "consistent across
-// renders". 8 hues covers the realistic per-tenant workspace count
-// without two cards looking identical.
-// Desaturated, cream-safe accents. The previous 500-stop palette
-// produced jewel-tone fills that fought the warm theme — these are
-// muted enough to sit on cream without shouting and preserve dark-
-// mode legibility via dark: variants.
-const WORKSPACE_ACCENTS = [
-  'border-s-violet-400/70 bg-violet-100/40 text-violet-700 dark:bg-violet-500/10 dark:text-violet-300',
-  'border-s-sky-400/70 bg-sky-100/40 text-sky-700 dark:bg-sky-500/10 dark:text-sky-300',
-  'border-s-emerald-400/70 bg-emerald-100/40 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300',
-  'border-s-amber-400/70 bg-amber-100/40 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300',
-  'border-s-rose-400/70 bg-rose-100/40 text-rose-700 dark:bg-rose-500/10 dark:text-rose-300',
-  'border-s-cyan-400/70 bg-cyan-100/40 text-cyan-700 dark:bg-cyan-500/10 dark:text-cyan-300',
-  'border-s-indigo-400/70 bg-indigo-100/40 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-300',
-  'border-s-teal-400/70 bg-teal-100/40 text-teal-700 dark:bg-teal-500/10 dark:text-teal-300',
-] as const
-function accentFor(name: string): string {
-  let h = 5381
-  for (let i = 0; i < name.length; i++) h = ((h << 5) + h + name.charCodeAt(i)) | 0
-  return WORKSPACE_ACCENTS[Math.abs(h) % WORKSPACE_ACCENTS.length]
-}
-
-// Backend filters /workspaces server-side: tenant owner/admin sees
-// every active workspace; everyone else sees only ones they created
-// or are members of (see services/document/internal/repository/
-// workspace_repo.go). The frontend just renders whatever lands — no
-// locked-card or "No access" branching needed.
-function WorkspaceCard({ ws }: { ws: Workspace }) {
-  const { t } = useTranslation('common')
-  const accent = accentFor(ws.name)
-  return (
-    <Link
-      to="/workspaces/$workspaceId"
-      params={{ workspaceId: ws.id }}
-      className="block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background rounded-2xl"
-    >
-      <Card className={cn('group h-full border-s-[3px] rounded-2xl p-5 transition-all motion-reduce:transition-none hover:-translate-y-0.5 hover:border-foreground/20', accent.split(' ')[0])}>
-        <div className="flex items-start justify-between gap-2">
-          <span className={cn('flex h-10 w-10 items-center justify-center rounded-lg', accent.split(' ').slice(1).join(' '))}>
-            <FolderOpen className="h-5 w-5" />
-          </span>
-          {/* Top-right is the card's highest-scan position and was carrying
-              only a chevron — the access state earns it. */}
-          <span className="flex items-center gap-2">
-            <WorkspaceAccessBadge
-              sharedWithCount={ws.shared_with_count}
-              memberCount={ws.member_count}
-            />
-            <DirectionalIcon name="ChevronRight" className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
-          </span>
-        </div>
-        {/* QA SD-17: h2, not h3 — the page's h1 is the PageHeader and
-            nothing sits between, so h3 skipped a level. */}
-        <h2 className="mt-4 truncate text-base font-semibold tracking-tight">{ws.name}</h2>
-        <p className="mt-1 line-clamp-2 min-h-[2.5rem] text-sm">
-          {ws.description?.trim()
-            ? <span className="text-muted-foreground">{ws.description}</span>
-            : <span className="italic text-muted-foreground/60">{t('workspaces.no_description')}</span>}
-        </p>
-        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground">
-          <span className="flex items-center gap-1">
-            <FileText className="h-3.5 w-3.5" />
-            {t('workspaces.doc_count', { count: Number(ws.document_count) })}
-          </span>
-          <span className="flex items-center gap-1">
-            <Users className="h-3.5 w-3.5" />
-            {t('workspaces.member_count', { count: Number(ws.member_count ?? 0) })}
-          </span>
-          <span className="ms-auto flex items-center gap-1">
-            <Calendar className="h-3.5 w-3.5" />
-            {formatDate(ws.updated_at ?? ws.created_at)}
-          </span>
-        </div>
-      </Card>
-    </Link>
-  )
-}
-
-// Compact list-mode counterpart of WorkspaceCard — same accent, same
-// meta, one row per workspace.
-function WorkspaceRow({ ws }: { ws: Workspace }) {
-  const { t } = useTranslation('common')
-  const accent = accentFor(ws.name)
-  return (
-    <Link
-      to="/workspaces/$workspaceId"
-      params={{ workspaceId: ws.id }}
-      data-testid={`workspace-row-${ws.id}`}
-      className="group flex items-center gap-4 px-4 py-3 transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-    >
-      <span className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-lg', accent.split(' ').slice(1).join(' '))}>
-        <FolderOpen className="h-[18px] w-[18px]" />
-      </span>
-      <span className="min-w-0 flex-1">
-        {/* Beside the name, not in the meta group: that group is hidden
-            below sm, and access state must survive to mobile. */}
-        <span className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-sm font-semibold tracking-tight">{ws.name}</span>
-          <WorkspaceAccessBadge
-            sharedWithCount={ws.shared_with_count}
-            memberCount={ws.member_count}
-            className="shrink-0"
-          />
-        </span>
-        <span className="block truncate text-xs text-muted-foreground">
-          {ws.description?.trim() || <span className="italic text-muted-foreground/60">{t('workspaces.no_description')}</span>}
-        </span>
-      </span>
-      <span className="hidden shrink-0 items-center gap-4 text-xs text-muted-foreground sm:flex">
-        <span className="flex items-center gap-1 tabular-nums">
-          <FileText className="h-3.5 w-3.5" />
-          {t('workspaces.doc_count', { count: Number(ws.document_count) })}
-        </span>
-        <span className="flex items-center gap-1 tabular-nums">
-          <Users className="h-3.5 w-3.5" />
-          {t('workspaces.member_count', { count: Number(ws.member_count ?? 0) })}
-        </span>
-        <span className="flex w-20 items-center justify-end gap-1 tabular-nums">
-          <Calendar className="h-3.5 w-3.5" />
-          {formatDate(ws.updated_at ?? ws.created_at)}
-        </span>
-      </span>
-      <DirectionalIcon name="ChevronRight" className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
-    </Link>
-  )
-}
-
-function WorkspacesSkeleton() {
-  return (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      {Array.from({ length: 6 }).map((_, i) => (
-        <Card key={i} className="space-y-4 p-5">
-          <Skeleton className="h-10 w-10 rounded-lg" />
-          <Skeleton className="h-5 w-2/3" />
-          <Skeleton className="h-4 w-full" />
-          <div className="flex gap-3 border-t border-border pt-3">
-            <Skeleton className="h-3 w-12" />
-            <Skeleton className="h-3 w-16" />
-          </div>
-        </Card>
-      ))}
-    </div>
-  )
-}
-
-// ---- Create dialog -------------------------------------------------------
-
-function CreateWorkspaceDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
-  const { t } = useTranslation('common')
-  const qc = useQueryClient()
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
-  const [touched, setTouched] = useState(false)
-  const trimmed = name.trim()
-
-  const mut = useAppMutation({
-    mutationFn: () => createWorkspace(name.trim(), description.trim() || undefined),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['workspaces'] })
-      toast.success(t('workspaces.created', { name: name.trim() }))
-      setName(''); setDescription('')
-      onOpenChange(false)
-    },
-    onError: (e: unknown) => {
-      const m = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
-      toast.error(m ?? t('workspaces.create_error'))
-    },
-  })
-
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title={t('workspaces.new')}
-      description={t('workspaces.new_desc')}
-    >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          setTouched(true)
-          if (!trimmed) return
-          mut.mutate()
+      <DashboardUploadDialog
+        open={uploadFor !== null}
+        onOpenChange={(o) => {
+          if (!o) setUploadFor(null)
         }}
-        className="space-y-4"
-      >
-        <Input
-          label={t('workspaces.name_label')}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={t('workspaces.name_placeholder')}
-          // Validated inline rather than by a toast fired from the far
-          // corner of the screen, and the submit stays disabled while the
-          // name is empty — matching the New-folder dialog.
-          onBlur={() => setTouched(true)}
-          error={touched && !trimmed ? 'Enter a name.' : undefined}
-          autoFocus
-          maxLength={120}
-        />
-        <Input
-          label={t('workspaces.desc_label')}
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          placeholder={t('workspaces.desc_placeholder')}
-          maxLength={280}
-        />
-        <div className="flex justify-end gap-2 pt-2">
-          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={mut.isPending}>
-            Cancel
-          </Button>
-          <Button type="submit" loading={mut.isPending} disabled={mut.isPending || !trimmed}>
-            Create workspace
-          </Button>
-        </div>
-      </form>
-    </Dialog>
+        initialWorkspaceId={uploadFor ?? undefined}
+      />
+      <WorkspaceSettingsDialog
+        open={settingsFor !== null}
+        onOpenChange={(o) => {
+          if (!o) setSettingsFor(null)
+        }}
+        workspaceId={settingsFor?.id ?? ''}
+        focusSection={settingsFor?.section}
+      />
+      <RenameWorkspaceDialog
+        workspace={renameFor}
+        onOpenChange={(o) => {
+          if (!o) setRenameFor(null)
+        }}
+      />
+      <TypedConfirmDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title={t('workspaces.delete_title')}
+        description={deleteFor ? t('workspaces.delete_desc', { name: isolate(deleteFor.name) }) : ''}
+        expectedValue={deleteFor?.name ?? ''}
+        confirmLabel={t('workspaces.menu_delete')}
+        destructive
+        loading={deleteMut.isPending}
+        confirmTestId="workspace-delete-confirm"
+        onConfirm={() => {
+          if (!deleteFor) return
+          // The hook refreshes the list; a refusal is toasted by its onError (above).
+          deleteMut.mutate(deleteFor.id, {
+            onSuccess: () => {
+              notify.success(t('workspaces.deleted'))
+              focusAfterDelete.current = deleteFor.id
+              setDeleteOpen(false)
+            },
+          })
+        }}
+      />
+    </>
   )
 }
 
-export const Route = createFileRoute('/_authenticated/workspaces/')({ component: WorkspacesPage })
+export const Route = createFileRoute('/_authenticated/workspaces/')({
+  component: WorkspacesPage,
+  validateSearch: parseWorkspacesSearch,
+})

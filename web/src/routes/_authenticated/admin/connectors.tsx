@@ -110,6 +110,7 @@ export function ConnectorsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        variant="section"
         title={t('adm.conn.title')}
         description={t('adm.conn.description')}
       />

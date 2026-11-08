@@ -162,7 +162,10 @@ global:
   # redirect URLs and document share links. Set explicitly in prod.
   publicURL: "https://{{ .Values.global.domain }}"
 
-  # Optional override for S3 endpoint host in presigned URLs.
+  # Address clients reach S3 at; presigned URLs are signed against it.
+  # Host[:port], or a full URL when clients use https and the services do not.
+  # Empty = the internal S3 endpoint, which clients outside the cluster cannot
+  # reach. A proxy in front of it must keep the Host header.
   s3PublicBase: ""
 
   # gRPC address of the policy service used by document + storage.

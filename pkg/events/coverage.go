@@ -125,6 +125,7 @@ var PublishedSubjects = []string{
 	"dms.notify.document.uploaded.v1",
 	"dms.notify.document_shared.v1",
 	"dms.notify.dsr_verify.v1",
+	"dms.notify.signature_completed.v1",
 	"dms.notify.signature_requested.v1",
 	"dms.notify.workflow_assigned.v1",
 	// residency
@@ -134,6 +135,8 @@ var PublishedSubjects = []string{
 	// signature
 	"dms.signature.applied.v1",
 	"dms.signature.completed.v1",
+	"dms.signature.requested.v1",
+	"dms.signature.signed.v1",
 	// task (2026-07-28 task-service design, Task 4/5/6 emitters)
 	"dms.notify.task.assigned.v1",
 	"dms.notify.task.completed.v1",
@@ -279,7 +282,8 @@ var PublishedSubjects = []string{
 	"dms.webhook.test.v1",
 	// workflow
 	"dms.workflow.completed.v1",
-	"dms.workflow.lifecycle_held.v1", // decision not applied: document under legal hold (DEF-02)
+	"dms.workflow.lifecycle_failed.v1", // decision not applied: the write ran out of retries
+	"dms.workflow.lifecycle_held.v1",   // decision not applied: document under legal hold (DEF-02)
 	"dms.workflow.recalled.v1",
 	"dms.workflow.step_transition.v1",
 	// workspace

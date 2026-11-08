@@ -37,6 +37,11 @@ func TestConsumers_TwoInstancesBind(t *testing.T) {
 	_, err = js.AddStream(&nats.StreamConfig{Name: "TEST_ALL", MaxBytes: 16 << 20,
 		Subjects: []string{"dms.document.>", "dms.version.>", "dms.permission.>", "dms.folder.>"}})
 	require.NoError(t, err)
+	// The lifecycle consumers also read retention archive and record disposal,
+	// which production keeps on COMPLIANCE_EVENTS (pkg/events DefaultStreams).
+	_, err = js.AddStream(&nats.StreamConfig{Name: "TEST_COMPLIANCE", MaxBytes: 16 << 20,
+		Subjects: []string{"dms.retention.>", "dms.record.>"}})
+	require.NoError(t, err)
 
 	legacyNC, err := nats.Connect(url)
 	require.NoError(t, err)

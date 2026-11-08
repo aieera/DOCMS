@@ -54,6 +54,7 @@ export function ScimPage() {
   return (
     <div className="mx-auto max-w-4xl p-6">
       <PageHeader
+        variant="section"
         title={t('identity.scim.title')}
         description={t('identity.scim.description')}
       />

@@ -24,3 +24,18 @@ export function findRootFolder<T extends Pick<Folder, 'id' | 'name'> & {
     ?? [...topLevel].sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''))[0]
   )
 }
+
+/**
+ * The folders on a workspace's one top level. Two kinds sit there: the parentless ones, and the ones
+ * inside the root folder, which holds the top level's files and is where a move or a bulk upload
+ * puts a folder. The root folder is that level, never a folder on it. `inRoot` is undefined until
+ * its list has arrived. A folder comes once, parentless ones first; the caller sorts.
+ */
+export function topLevelFolders<T extends { id: string }>(parentless: T[], inRoot: T[] | undefined, rootId: string | undefined): T[] {
+  const seen = new Set(rootId ? [rootId] : [])
+  return [...parentless, ...(inRoot ?? [])].filter((f) => {
+    if (seen.has(f.id)) return false
+    seen.add(f.id)
+    return true
+  })
+}

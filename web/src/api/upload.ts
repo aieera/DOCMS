@@ -14,15 +14,13 @@ export async function initiateUpload(params: {
   return data
 }
 
-// toProxiedUploadUrl routes the presigned PUT through Vite's same-origin
-// `/s3` proxy whenever the presigned URL points at the dev MinIO public
-// base (localhost:9000). PUTting there directly is a cross-origin request
-// to a second port that silently fails whenever the browser can't reach
-// :9000 (remote / port-forwarded dev hosts), leaving a 0-byte document.
-// Vite's `/s3` proxy forwards to MinIO with the Host rewritten so the S3
-// `SignedHeaders=host` signature still validates. The localhost:9000 host
-// only ever appears in dev — prod presigned URLs point at the real S3
-// endpoint — so this rewrite is a no-op in production.
+// toProxiedUploadUrl routes the presigned PUT through the web server's
+// same-origin `/s3` route when the URL points at a loopback MinIO, the compose
+// default for SEDOC_S3_PUBLIC_BASE. A browser on another machine would dial its
+// own localhost, leaving a 0-byte document; the route forwards to MinIO with the
+// Host the URL was signed for (s3ProxyRoutes in devProxy.ts). This covers the
+// browser only: other clients use the URL as given, so anything that serves them
+// sets SEDOC_S3_PUBLIC_BASE to an address they reach, and then this is a no-op.
 function toProxiedUploadUrl(raw: string): string {
   try {
     const u = new URL(raw)

@@ -3,6 +3,8 @@
 // GET /api/v1/admin/bulk/export). Bypasses the axios api client
 // because both endpoints stream NDJSON and we want to consume the
 // response line-by-line without buffering it all in memory.
+import { csrfHeaders } from '@/lib/csrf'
+
 
 export type BulkResource = 'workspace' | 'folder' | 'document' | 'user' | 'group'
 
@@ -35,7 +37,7 @@ export async function streamImport(
   const res = await fetch('/api/v1/admin/bulk/import', {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/x-ndjson' },
+    headers: { 'Content-Type': 'application/x-ndjson', ...csrfHeaders() },
     body,
     signal,
   })

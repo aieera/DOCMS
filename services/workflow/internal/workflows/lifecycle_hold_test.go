@@ -15,6 +15,7 @@ package workflows
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -36,16 +37,20 @@ type publishedEvent struct {
 // returning a configurable error and PublishEvent recording its calls.
 type lifecycleRecorder struct {
 	*recordingActivities
-	lmu          sync.Mutex
-	lifecycleErr error
-	lifecycle    []string // target states requested, one entry per attempt
-	published    []publishedEvent
+	lmu               sync.Mutex
+	lifecycleErr      error
+	lifecycleFailures int      // this many attempts fail before one lands
+	lifecycle         []string // target states requested, one entry per attempt
+	published         []publishedEvent
 }
 
 func (r *lifecycleRecorder) SetDocumentLifecycle(_ context.Context, _, _, state string) error {
 	r.lmu.Lock()
 	defer r.lmu.Unlock()
 	r.lifecycle = append(r.lifecycle, state)
+	if len(r.lifecycle) <= r.lifecycleFailures {
+		return errors.New("connection refused")
+	}
 	return r.lifecycleErr
 }
 
@@ -196,6 +201,7 @@ func TestReview_Approve_LegalHold_RecordsHeldAndCompletes(t *testing.T) {
 // history recorded before the change.
 func preVersion(env *testsuite.TestWorkflowEnvironment) {
 	env.OnGetVersion(lifecycleHeldChangeID, workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
+	env.OnGetVersion(runEndChangeID, workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
 }
 
 func TestApproval_Approve_LegalHold_PreVersion_OldPath(t *testing.T) {

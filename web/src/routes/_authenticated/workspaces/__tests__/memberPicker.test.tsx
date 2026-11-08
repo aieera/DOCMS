@@ -16,8 +16,10 @@
 // and neither raises an error, so only a test keeps them fixed.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18n from 'i18next'
+import arCommon from '../../../../../public/locales/ar/common.json'
 
 import { WorkspaceSettingsSections } from '../$workspaceId/settings'
 import { listUserDirectory } from '@/api/auth'
@@ -111,5 +113,32 @@ describe('workspace member picker', () => {
     await user.clear(input)
     await user.type(input, 'bob')
     await waitFor(() => expect(listUserDirectory).toHaveBeenCalledTimes(2))
+  })
+})
+
+// QA review X Minor 4: the Members card pointed at "Identity &amp; Access", a hard-coded English name
+// the admin page no longer has. It reads the route map's name, in English and Arabic.
+describe('workspace members: the tenant-wide pointer', () => {
+  it('names the identity page as the route map does, and links it', async () => {
+    renderWithProviders(<WorkspaceSettingsSections workspaceId="ws-1" onDeleted={vi.fn()} />)
+    const link = await screen.findByRole('link', { name: 'Identity & access' })
+    expect(link).toHaveAttribute('href', '/admin/identity')
+    expect(link.closest('p')).toHaveTextContent('Manage users and groups tenant-wide under Identity & access.')
+  })
+
+  it('reads in Arabic', async () => {
+    i18n.addResourceBundle('ar', 'common', arCommon, true, true)
+    await act(async () => {
+      await i18n.changeLanguage('ar')
+    })
+    try {
+      renderWithProviders(<WorkspaceSettingsSections workspaceId="ws-1" onDeleted={vi.fn()} />)
+      const link = await screen.findByRole('link', { name: arCommon.route.admin_identity })
+      expect(link.closest('p')).not.toHaveTextContent(/Manage users|Identity/)
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en')
+      })
+    }
   })
 })

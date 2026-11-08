@@ -9,7 +9,7 @@ vi.mock('@/api/workspaces', () => ({
   createFolder: (...a: unknown[]) => createFolder(...a),
 }))
 
-import { makeFolderEnsurer, ensureWorkspace } from '../folders'
+import { makeFolderEnsurer, ensureWorkspace, resolveRootFolder } from '../folders'
 
 beforeEach(() => {
   getFolders.mockReset()
@@ -71,4 +71,14 @@ it('a failed ensure is not cached, so a retry can succeed', async () => {
   const ensure = makeFolderEnsurer('ws1', 'root')
   await expect(ensure('A')).rejects.toThrow('transient')
   expect(await ensure('A')).toBe('f-A')
+})
+
+// Upload lands where the explorer's top level reads. The first parentless folder is not that: in the
+// Default Workspace it was "Client Test", ahead of the designated "Shared Documents".
+it('resolveRootFolder uses the designated root folder, not the first parentless one', async () => {
+  getFolders.mockResolvedValue([
+    { id: 'client-test', name: 'Client Test' },
+    { id: 'shared', name: 'Shared Documents' },
+  ])
+  await expect(resolveRootFolder('ws1')).resolves.toBe('shared')
 })

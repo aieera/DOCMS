@@ -12,7 +12,7 @@ export interface ComplianceFinding {
   entity_category: 'pii' | 'phi'
   occurrence_count: number
   page_numbers: number[]
-  confidence: number
+  confidence: number | null
   risk_level: Exclude<RiskLevel, 'none'>
   sample_context: string
   detection_source: DetectionSource
@@ -63,21 +63,25 @@ export async function getDocumentCompliance(documentId: string) {
   return data
 }
 
+// `suppressErrorToast` (client-side only; the request is unchanged) on reviewComplianceFinding and
+// rescanDocument: the findings panel reports these failures itself, once (PF-14).
 export async function reviewComplianceFinding(
   documentId: string,
   findingId: string,
   status: RemediationStatus,
   note?: string,
+  opts?: { suppressErrorToast?: boolean },
 ) {
   const { data } = await api.post<ComplianceFinding>(
     `/documents/${documentId}/compliance/${findingId}/review`,
     { status, note },
+    opts as Parameters<typeof api.post>[2],
   )
   return data
 }
 
-export async function rescanDocument(documentId: string) {
-  await api.post(`/admin/compliance/rescan/${documentId}`)
+export async function rescanDocument(documentId: string, opts?: { suppressErrorToast?: boolean }) {
+  await api.post(`/admin/compliance/rescan/${documentId}`, undefined, opts as Parameters<typeof api.post>[2])
 }
 
 export async function getComplianceDashboard() {

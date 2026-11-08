@@ -246,7 +246,7 @@ function normalizeToFlatSteps(def: WorkflowDefinition): ADR0073Step[] {
       id,
       type: (s.type as ADR0073Step['type']) ?? 'approval',
       name: typeof s.name === 'string' ? s.name : '',
-      assignee: parseAssignee(s),
+      assignee_id: typeof s.assignee_id === 'string' && s.assignee_id ? s.assignee_id : undefined,
       approvers: Array.isArray(s.approvers) ? (s.approvers as string[]) : undefined,
       mode: (s.mode as 'require_all' | 'require_any' | undefined) ?? undefined,
       sla_hours: typeof s.sla_hours === 'number' ? s.sla_hours : typeof s.timeout_hours === 'number' ? (s.timeout_hours as number) : undefined,
@@ -264,20 +264,6 @@ function normalizeToFlatSteps(def: WorkflowDefinition): ADR0073Step[] {
     out.push(flat)
   }
   return out
-}
-
-function parseAssignee(s: Record<string, unknown>): ADR0073Step['assignee'] {
-  if (s.assignee && typeof s.assignee === 'object') {
-    const a = s.assignee as { type?: string; value?: string }
-    if (a.value) return { type: (a.type as 'user' | 'group' | 'dynamic') ?? 'user', value: a.value }
-  }
-  if (typeof s.assignee_id === 'string' && s.assignee_id) {
-    return { type: 'user', value: s.assignee_id }
-  }
-  if (typeof s.assignee_group === 'string' && s.assignee_group) {
-    return { type: 'group', value: s.assignee_group }
-  }
-  return undefined
 }
 
 export const Route = createFileRoute('/_authenticated/workflows/$templateId/edit')({

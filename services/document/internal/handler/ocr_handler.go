@@ -4,19 +4,36 @@
 // dms.version.uploaded.v1 — this handler is the read surface for the
 // frontend's "Extracted text" tab.
 //
-// Routes (mounted in cmd/server/main.go on a SessionAuth-wrapped mux):
+// Routes (mounted on the service root by Mount, with their authentication):
 //
-//   GET  /api/v1/documents/{id}/versions/{vid}/ocr
-//   POST /api/v1/documents/{id}/versions/{vid}/ocr/rerun
+//   GET   /api/v1/documents/{id}/versions/{vid}/ocr          session or documents:read key
+//   POST  /api/v1/documents/{id}/versions/{vid}/ocr/rerun    session
+//   PATCH /api/v1/documents/{id}/versions/{vid}/ocr/{page}   session (see below)
 //
-// The first returns the persisted OCR rows; the second re-emits the
-// trigger event so the intelligence worker re-processes.
+// The first returns the persisted OCR rows. The second re-emits the trigger
+// event so the intelligence worker re-processes. The third stores a reviewer's
+// correction for one page.
+//
+// The PATCH route is mounted behind a session-or-documents:write chain, but
+// the reviewer-role gate (owner, admin or compliance_officer) refuses role
+// api_key with 403. So correction is session-only in practice: an API key
+// authenticates and then fails the gate.
+//
+// The read returns the document's full text, and ADR 0124 points event
+// receivers at it, so it is authorised like a raw version download
+// (DEF-15). The caller must be allowed to download the version
+// (EnsureCanDownloadVersion: view on the document, plus view_unredacted when
+// the version is the source of a redaction). That check fails closed when
+// policy is unavailable. The version must also belong to the document in the
+// URL. Before this, any authenticated tenant user who knew a version id could
+// read its text.
 
 package handler
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -29,15 +46,81 @@ import (
 	"github.com/aieera/sedoc/pkg/auth"
 	"github.com/aieera/sedoc/pkg/database"
 	vdmserr "github.com/aieera/sedoc/pkg/errors"
+	"github.com/aieera/sedoc/pkg/middleware"
 )
 
-type OCRHandler struct {
-	pool *pgxpool.Pool
-	log  zerolog.Logger
+// OCRAuthorizer holds the per-document checks the OCR routes run before they
+// read or write anything. Each checks the caller against the document in
+// the URL and requires the version to belong to it.
+// *service.DocumentService implements it.
+type OCRAuthorizer interface {
+	// Read: view, plus view_unredacted for a redaction source (DEF-15).
+	EnsureCanDownloadVersion(ctx context.Context, docID, versionID uuid.UUID) error
+	// Re-OCR: edit, the action POST /documents/{id}/reprocess checks.
+	AuthorizeOCRRerun(ctx context.Context, docID, versionID uuid.UUID) error
+	// Correction: edit, and not under legal hold.
+	AuthorizeOCRCorrection(ctx context.Context, docID, versionID uuid.UUID) error
 }
 
-func NewOCRHandler(pool *pgxpool.Pool, log zerolog.Logger) *OCRHandler {
-	return &OCRHandler{pool: pool, log: log}
+type OCRHandler struct {
+	pool  *pgxpool.Pool
+	authz OCRAuthorizer
+	log   zerolog.Logger
+}
+
+// NewOCRHandler builds the handler. authz is required: with a nil authz every
+// route answers 500 instead of acting unchecked.
+func NewOCRHandler(pool *pgxpool.Pool, authz OCRAuthorizer, log zerolog.Logger) *OCRHandler {
+	return &OCRHandler{pool: pool, authz: authz, log: log}
+}
+
+// Mount puts the OCR routes on the service's root mux with their
+// authentication. cmd/server/main.go calls it, so the routes and their
+// chains are one unit that can be tested. The PATCH correction route used to
+// be registered on the handler's own mux but never mounted, so the web's
+// correction call fell through to the gRPC-gateway catch-all.
+//   - The read is behind a session or a documents:read API key.
+//   - The correction is behind a session or a documents:write API key.
+//   - The re-OCR trigger stays session-only.
+//
+// The re-OCR trigger and the correction are also role-gated in the handler,
+// so an API key (role api_key) cannot use them.
+func (h *OCRHandler) Mount(root *http.ServeMux, pool *pgxpool.Pool) {
+	mux := http.NewServeMux()
+	h.Register(mux)
+	root.Handle("GET /api/v1/documents/{id}/versions/{vid}/ocr",
+		middleware.CorrelationHTTP(OCRReadAuth(pool)(mux)))
+	root.Handle("POST /api/v1/documents/{id}/versions/{vid}/ocr/rerun",
+		middleware.CorrelationHTTP(middleware.SessionAuth(middleware.SessionAuthConfig{Pool: pool})(mux)))
+	root.Handle("PATCH /api/v1/documents/{id}/versions/{vid}/ocr/{page}",
+		middleware.CorrelationHTTP(OCRWriteAuth(pool)(mux)))
+}
+
+// OCRWriteAuth is the correction route's authentication: a session, or an
+// API key holding documents:write. That is the OCR read's chain with the
+// write scope, so a read-only key can never write.
+func OCRWriteAuth(pool *pgxpool.Pool) func(http.Handler) http.Handler {
+	return middleware.SessionOrAPIKey(middleware.SessionAuthConfig{Pool: pool}, "documents:write")
+}
+
+// requireAuthz answers 500 when no authorizer is wired.
+func (h *OCRHandler) requireAuthz(w http.ResponseWriter, r *http.Request) bool {
+	if h.authz != nil {
+		return true
+	}
+	h.log.Error().Str("path", r.URL.Path).Msg("ocr: no authorizer wired; refusing the request")
+	writeErr(w, r, vdmserr.Internal("ocr authorisation is not configured"))
+	return false
+}
+
+// OCRReadAuth is the authentication the OCR read route is mounted behind:
+// a session, or an API key holding documents:read. That is the same as
+// GET /api/v1/documents/{id} and the decrypt-stream byte read, so an
+// integration that receives dms.version.ocr_completed.v1 (a reference, ADR
+// 0124) can fetch the text with its key. An API key acts as its owning user,
+// so the per-document check in list applies to it unchanged.
+func OCRReadAuth(pool *pgxpool.Pool) func(http.Handler) http.Handler {
+	return middleware.SessionOrAPIKey(middleware.SessionAuthConfig{Pool: pool}, "documents:read")
 }
 
 func (h *OCRHandler) Register(mux *http.ServeMux) {
@@ -84,12 +167,28 @@ func (h *OCRHandler) list(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, vdmserr.ErrUnauthorized)
 		return
 	}
+	docID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, r, vdmserr.Validation("document_id", "not a uuid"))
+		return
+	}
 	versionID, err := uuid.Parse(r.PathValue("vid"))
 	if err != nil {
 		writeErr(w, r, vdmserr.Validation("version_id", "not a uuid"))
 		return
 	}
-	pages, status, err := h.queryOCR(r.Context(), tenantID, versionID)
+	// DEF-15: authorise like a raw version download, before any read.
+	// No permission, or policy unavailable, gives 404 (the service does not
+	// reveal that the document exists). A redaction source the caller may
+	// not see unredacted gives 403.
+	if !h.requireAuthz(w, r) {
+		return
+	}
+	if err := h.authz.EnsureCanDownloadVersion(r.Context(), docID, versionID); err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	pages, status, err := h.queryOCR(r.Context(), tenantID, docID, versionID)
 	if err != nil {
 		h.log.Error().Err(err).Str("version", versionID.String()).Msg("ocr list query failed")
 		writeErr(w, r, err)
@@ -114,10 +213,26 @@ func (h *OCRHandler) list(w http.ResponseWriter, r *http.Request) {
 // ocr_processed_events status row (if any) so the frontend can show
 // "OCR queued / running / completed / failed" without polling two
 // endpoints.
-func (h *OCRHandler) queryOCR(ctx context.Context, tenantID, versionID uuid.UUID) ([]OCRPage, string, error) {
+//
+// The version must belong to docID (the document the permission check ran
+// on): keyed on the version alone, /documents/{A}/versions/{versionOfB}/ocr
+// returned B's text to anyone allowed to see A. A mismatch is ErrNotFound.
+// This is the same binding as the storage proxy (M-2) and decrypt-stream.
+func (h *OCRHandler) queryOCR(ctx context.Context, tenantID, docID, versionID uuid.UUID) ([]OCRPage, string, error) {
 	pages := []OCRPage{}
 	status := "unknown"
 	err := database.WithTenantTx(ctx, h.pool, tenantID, func(tx pgx.Tx) error {
+		var bound bool
+		if berr := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+			    SELECT 1 FROM document_versions
+			     WHERE tenant_id = $1 AND document_id = $2 AND id = $3
+			)`, tenantID, docID, versionID).Scan(&bound); berr != nil {
+			return berr
+		}
+		if !bound {
+			return vdmserr.ErrNotFound
+		}
 		rows, qerr := tx.Query(ctx, `
 			SELECT id::text, version_id::text, page_number,
 			       text_content, confidence,
@@ -157,6 +272,12 @@ func (h *OCRHandler) queryOCR(ctx context.Context, tenantID, versionID uuid.UUID
 			ORDER BY processed_at DESC
 			LIMIT 1
 		`, tenantID, versionID).Scan(&raw)
+		if serr != nil && !errors.Is(serr, pgx.ErrNoRows) {
+			// Any other failure aborted the transaction: report it
+			// instead of reading on, which ended in an opaque "commit
+			// unexpectedly resulted in rollback" 500.
+			return serr
+		}
 		if serr == nil {
 			switch raw {
 			case "enqueued":
@@ -187,9 +308,12 @@ func (h *OCRHandler) queryOCR(ctx context.Context, tenantID, versionID uuid.UUID
 // OCR again. Idempotency: ocr_processed_events dedupes on
 // (tenant_id, event_id), so a fresh event_id forces a re-process.
 //
-// Permission: requires admin/owner role on the tenant for now —
-// re-OCR is expensive (Surya can take ~30s/page) and shouldn't be
-// triggerable by every member.
+// Permission: the owner / admin / compliance_officer role (re-OCR is
+// expensive: Surya can take ~30 s a page, so not every member may trigger
+// it). On top of that, the caller needs edit on this document, the same
+// action POST /documents/{id}/reprocess checks, and the version must belong
+// to the document. Before, any admin could re-OCR any version by id,
+// including through another document's URL.
 func (h *OCRHandler) rerun(w http.ResponseWriter, r *http.Request) {
 	tenantID, err := auth.GetTenantID(r.Context())
 	if err != nil || tenantID == uuid.Nil {
@@ -209,6 +333,13 @@ func (h *OCRHandler) rerun(w http.ResponseWriter, r *http.Request) {
 	versionID, err := uuid.Parse(r.PathValue("vid"))
 	if err != nil {
 		writeErr(w, r, vdmserr.Validation("version_id", "not a uuid"))
+		return
+	}
+	if !h.requireAuthz(w, r) {
+		return
+	}
+	if err := h.authz.AuthorizeOCRRerun(r.Context(), docID, versionID); err != nil {
+		writeErr(w, r, err)
 		return
 	}
 	// Build the SAME event payload shape the document service emits
@@ -244,8 +375,8 @@ func (h *OCRHandler) rerun(w http.ResponseWriter, r *http.Request) {
 			       v.version_number
 			FROM document_versions v
 			JOIN content_blobs b ON b.tenant_id = v.tenant_id AND b.id = v.content_blob_id
-			WHERE v.tenant_id = $1 AND v.id = $2
-		`, tenantID, versionID).Scan(&blobID, &mimeType, &sizeBytes, &sha256Hash,
+			WHERE v.tenant_id = $1 AND v.id = $2 AND v.document_id = $3
+		`, tenantID, versionID, docID).Scan(&blobID, &mimeType, &sizeBytes, &sha256Hash,
 			&bucket, &storageKey, &versionNum)
 	})
 	if err != nil {
@@ -299,10 +430,16 @@ func (h *OCRHandler) rerun(w http.ResponseWriter, r *http.Request) {
 
 // correct stores a human-corrected transcription for one OCR page. The
 // engine output in text_content is left untouched; corrected_text +
-// corrected_by + corrected_at capture the override. Gated to the same
-// roles as rerun (review is an admin/compliance action); tenant isolation
-// is enforced by RLS. A document-level edit-permission check is a follow-up
-// (this handler isn't wired to the document service).
+// corrected_by + corrected_at capture the override.
+//
+// Gates, in order:
+//   - the same roles as rerun (review is an admin/compliance action);
+//   - edit on this document;
+//   - the version belongs to the document;
+//   - the document is not under legal hold. A held document's transcription
+//     is as frozen as its content.
+//
+// Tenant isolation is enforced by RLS.
 //
 //	PATCH /api/v1/documents/{id}/versions/{vid}/ocr/{page}
 //	body: {"corrected_text": "..."}
@@ -317,6 +454,11 @@ func (h *OCRHandler) correct(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, vdmserr.ErrForbidden)
 		return
 	}
+	docID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, r, vdmserr.Validation("document_id", "not a uuid"))
+		return
+	}
 	versionID, err := uuid.Parse(r.PathValue("vid"))
 	if err != nil {
 		writeErr(w, r, vdmserr.Validation("version_id", "not a uuid"))
@@ -325,6 +467,13 @@ func (h *OCRHandler) correct(w http.ResponseWriter, r *http.Request) {
 	pageNo, err := strconv.Atoi(r.PathValue("page"))
 	if err != nil || pageNo < 1 {
 		writeErr(w, r, vdmserr.Validation("page", "must be a positive integer"))
+		return
+	}
+	if !h.requireAuthz(w, r) {
+		return
+	}
+	if err := h.authz.AuthorizeOCRCorrection(r.Context(), docID, versionID); err != nil {
+		writeErr(w, r, err)
 		return
 	}
 	var body struct {

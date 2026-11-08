@@ -62,6 +62,15 @@ type signedAttrSet struct {
 	Raw asn1.RawContent
 }
 
+// How verifyCMS failed decides what a report says. A digest or signature
+// that does not verify is evidence of change. An algorithm this verifier does
+// not implement is not: that signature is unverified, not broken. Anything
+// else (a CMS that does not parse) is treated as broken, failing closed.
+var (
+	errDigestMismatch = errors.New("cms: messageDigest does not match document digest (tampered)")
+	errCMSUnsupported = errors.New("cms: unsupported algorithm")
+)
+
 // verifyCMS parses a detached SignedData blob, finds the signer
 // cert, hashes the signed bytes, and verifies the signature against
 // signedAttrs. Returns the signer cert + the chain certs found
@@ -138,7 +147,7 @@ func verifyCMS(cmsBytes, signedDocBytes []byte) (*x509.Certificate, []*x509.Cert
 	// Verify the document digest matches messageDigest in signedAttrs.
 	docDigest := hashFn(signedDocBytes)
 	if !signedAttrsCarryDigest(si.AuthenticatedAttrs.Bytes, docDigest) {
-		return signer, chain, errors.New("cms: messageDigest does not match document digest (tampered)")
+		return signer, chain, errDigestMismatch
 	}
 
 	// Hash the signedAttrs and verify the signature.
@@ -175,7 +184,7 @@ func hashByOID(oid asn1.ObjectIdentifier) (func([]byte) []byte, crypto.Hash, err
 	case oid.Equal(oidSHA512):
 		return func(b []byte) []byte { h := sha512.Sum512(b); return h[:] }, crypto.SHA512, nil
 	}
-	return nil, 0, fmt.Errorf("unsupported digest algorithm %v", oid)
+	return nil, 0, fmt.Errorf("%w: digest %v", errCMSUnsupported, oid)
 }
 
 func verifySignature(cert *x509.Certificate, sigAlgOID asn1.ObjectIdentifier, hashID crypto.Hash, digest, sig []byte) error {
@@ -193,7 +202,7 @@ func verifySignature(cert *x509.Certificate, sigAlgOID asn1.ObjectIdentifier, ha
 		}
 		return nil
 	}
-	return fmt.Errorf("unsupported (key, algorithm) for signature verification: %v", sigAlgOID)
+	return fmt.Errorf("%w: signature %v", errCMSUnsupported, sigAlgOID)
 }
 
 // signedAttrsCarryDigest looks for the messageDigest attribute (OID

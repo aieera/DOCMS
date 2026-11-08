@@ -1,7 +1,8 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { toast } from 'sonner'
 import { getDocuments, getDocument, updateDocument, deleteDocument, moveDocument, copyDocument } from '@/api/documents'
-import { readErrorMessage } from '@/api/client'
+import { toast } from 'sonner'
+import i18n from '@/i18n'
+import { refusalMessage } from '@/lib/refusals'
 import { useAppMutation } from './useAppMutation'
 import { invalidateDocuments, invalidateTrash } from './queryInvalidation'
 
@@ -24,6 +25,14 @@ export function useDocumentsInfinite(
   workspaceId: string,
   params: Record<string, string> = {},
   enabled: boolean = true,
+  /**
+   * While a request for new `params` is in flight, keep showing the rows of the previous request
+   * (as `placeholderData`) when this says the two belong together: `previous` is the params of the
+   * last list that had rows, in the same workspace. Omitted, a new key shows nothing until it answers.
+   */
+  keepPreviousWhen?: (previous: Record<string, string>, next: Record<string, string>) => boolean,
+  /** `suppressErrorToast`: the caller reports a list that failed to load itself (the client's own toast is off). */
+  opts?: { suppressErrorToast?: boolean },
 ) {
   return useInfiniteQuery({
     queryKey: ['documents', 'infinite', workspaceId, params],
@@ -33,11 +42,11 @@ export function useDocumentsInfinite(
     // — a plain `?page_token=` is silently DROPPED and the server replays
     // page 1 forever (an infinite loop of identical rows, which is exactly
     // what a naive spelling produces here).
-    queryFn: ({ pageParam }) =>
-      getDocuments(
-        workspaceId,
-        pageParam ? { ...params, 'pagination.page_token': pageParam as string } : params,
-      ),
+    queryFn: ({ pageParam }) => {
+      const page = pageParam ? { ...params, 'pagination.page_token': pageParam as string } : params
+      // The third argument only when asked for: every other caller's request is exactly as it was.
+      return opts?.suppressErrorToast ? getDocuments(workspaceId, page, { suppressErrorToast: true }) : getDocuments(workspaceId, page)
+    },
     // An empty/absent token means the server has no more rows. Also stop if
     // the token did not advance — otherwise a server that echoes the same
     // cursor turns this into an unbounded fetch loop.
@@ -47,6 +56,12 @@ export function useDocumentsInfinite(
       return next
     },
     enabled: !!workspaceId && enabled,
+    placeholderData: keepPreviousWhen
+      ? (previous, previousQuery) => {
+          const key = previousQuery?.queryKey
+          return previous && key && key[2] === workspaceId && keepPreviousWhen(key[3] as Record<string, string>, params) ? previous : undefined
+        }
+      : undefined,
   })
 }
 
@@ -75,65 +90,80 @@ export function useDocument(id: string) {
 // Wave 5 pattern 1 — useUpdateDocument migrated to useAppMutation.
 // The previous version had NO onError, so 423-Locked / 403 / 5xx all
 // vanished silently. onSuccess (both invalidations) preserved.
-export function useUpdateDocument() {
+//
+// `opts.onError` is for a caller that reports a failure in its own words (and language): the
+// request then goes out with `suppressErrorToast`, so the client interceptor stays quiet, and the
+// caller's handler replaces the default toast. Without it nothing changes: the call is
+// `updateDocument(id, body)` and the default toast reports the failure.
+export function useUpdateDocument(opts?: { onError?: (e: unknown) => void }) {
   const qc = useQueryClient()
+  const onError = opts?.onError
   return useAppMutation({
-    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) => updateDocument(id, body),
+    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
+      onError ? updateDocument(id, body, { suppressErrorToast: true }) : updateDocument(id, body),
     onSuccess: (_, { id }) => {
       qc.invalidateQueries({ queryKey: ['document', id] })
       qc.invalidateQueries({ queryKey: ['documents'] })
     },
-    defaultErrorMessage: 'Could not update document',
+    onError: onError ? (e: unknown) => onError(e) : undefined,
+    defaultErrorMessage: i18n.t('explorer.menu.doc_update_failed', { ns: 'common' }),
   })
 }
 
-// useDeleteDocument + useMoveDocument were already onError'd in H-7.
-// Migration keeps each handler intact rather than collapsing them
-// into the default; H-7's `readErrorMessage(e) ?? '<action specific>'`
-// logic was already what useAppMutation injects, so passing the
-// caller's onError keeps the exact same behavior (toast preserves
-// the H-7 fallback strings) and proves the wrapper's "caller wins"
-// branch on a real site. Toast/error semantics: unchanged.
-export function useDeleteDocument() {
+// The failure of a delete or a move is the mutation's: the request opts out of the client's own
+// toast (`suppressErrorToast`), so one failure raises one toast. That toast is the default one
+// (the server's reason, else the fallback) unless the caller passes `opts.onError`, which REPLACES
+// it. A hook-level option rather than a `mutate` callback: react-query runs both, and a per-call
+// handler would add a second toast to the default.
+const QUIET = { suppressErrorToast: true }
+
+// `opts.workspaceId` and `opts.folderId` say where the document lived, when the caller knows: the
+// workspace's folder cards and summary count it, so they are refreshed with the lists.
+export function useDeleteDocument(opts?: { onError?: (e: unknown) => void; workspaceId?: string; folderId?: string }) {
   const qc = useQueryClient()
+  const workspaceId = opts?.workspaceId
+  const folderId = opts?.folderId
   return useAppMutation({
-    mutationFn: deleteDocument,
+    // An arrow, not `deleteDocument` itself: react-query hands mutationFn a second argument (its
+    // context), which deleteDocument would read as its request options.
+    mutationFn: (id: string) => deleteDocument(id, QUIET),
     // BUG-10: a soft delete moves the row INTO the trash, so the two
     // trash listings (['my-trash'] / ['admin-trash']) are as stale as
     // the document lists — bare ['documents'] reached neither, and
     // /trash kept showing a pre-delete list until a reload.
     onSuccess: () => {
-      void invalidateDocuments(qc)
+      void invalidateDocuments(qc, { workspaceId, folderId })
       void invalidateTrash(qc)
     },
-    onError: (e: unknown) =>
-      toast.error(readErrorMessage(e) ?? 'Could not delete document'),
+    // A held, declared or WORM-locked refusal in the user's language (B-M4, lib/refusals), else
+    // the server's reason, else the fallback; a caller's `onError` replaces it.
+    onError: opts?.onError ?? ((e: unknown) => toast.error(refusalMessage(e, i18n.t('explorer.menu.doc_delete_failed', { ns: 'common' })))),
   })
 }
 
-export function useMoveDocument() {
+export function useMoveDocument(opts?: { onError?: (e: unknown) => void }) {
   const qc = useQueryClient()
   return useAppMutation({
-    mutationFn: ({ id, folderId }: { id: string; folderId: string }) => moveDocument(id, folderId),
+    mutationFn: ({ id, folderId }: { id: string; folderId: string }) => moveDocument(id, folderId, QUIET),
     // Source and target folder cards both change document_count.
     onSuccess: () => {
       void invalidateDocuments(qc)
       void qc.invalidateQueries({ queryKey: ['folders'] })
     },
-    onError: (e: unknown) =>
-      toast.error(readErrorMessage(e) ?? 'Could not move document'),
+    onError: opts?.onError,
+    defaultErrorMessage: 'Could not move document',
   })
 }
 
-export function useCopyDocument() {
+export function useCopyDocument(opts?: { onError?: (e: unknown) => void }) {
   const qc = useQueryClient()
   return useAppMutation({
-    mutationFn: ({ id, folderId }: { id: string; folderId: string }) => copyDocument(id, folderId),
+    mutationFn: ({ id, folderId }: { id: string; folderId: string }) => copyDocument(id, folderId, QUIET),
     onSuccess: () => {
       void invalidateDocuments(qc)
       void qc.invalidateQueries({ queryKey: ['folders'] })
     },
-    onError: (e: unknown) =>
-      toast.error(readErrorMessage(e) ?? 'Could not copy document'),
+    onError: opts?.onError,
+    defaultErrorMessage: 'Could not copy document',
   })
 }

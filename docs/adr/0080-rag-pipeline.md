@@ -106,6 +106,23 @@ ACL grants that don't fit cleanly in `readable_by` group payloads
 defense-in-depth case where a doc moved between workspaces between
 embed and query.
 
+**As implemented (note, 2026-11-04).** The pre-filter is not a
+`policy.BatchCheckPermission` call. It is `rag_persist.list_allowed_doc_ids`,
+a SQL rule: workspace membership, not soft-deleted, and not disposed
+unless the caller's org role is owner or admin (as in policy.rego). It does
+not yet apply the classification/clearance gate. That is a known gap
+(backlog P1); see the ADR 0055 amendment of 2026-11-04.
+
+**`/rag/query` citations (note, 2026-11-04).** `workspace_query` returns
+only the citations the answer cites. They are renumbered `1..k` with the
+answer's markers rewritten to match, so `citations[i].marker == i + 1`.
+A "not found" answer (`I don't know.`) has none. This is the same
+`reconcile` contract as `/qa`, described in the ADR 0055 amendment of
+2026-11-04. The `rag_query_log.citations` snapshot stores that reconciled
+list. An answer that cites nothing now ships no citations, including a
+"which documents are available?" answer that lists titles without
+markers.
+
 ### Rate limiting
 
 Stored in `rag_query_log`. The handler counts rows for

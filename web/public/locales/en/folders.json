@@ -1,35 +1,13 @@
 {
   "actions": {
-    "open": "Open",
-    "rename": "Rename",
-    "delete": "Delete",
     "cancel": "Cancel",
-    "save": "Save",
     "create": "Create folder",
-    "new_folder": "New folder",
-    "make_private": "Make private",
-    "make_shared": "Make shared",
-    "manage_access": "Manage access"
+    "new_folder": "New folder"
   },
-  "actions_aria_label": "Folder actions",
-  "breadcrumb_label": "Folder breadcrumb",
-  "card_aria_label": "Open folder {{name}}",
-  "delete_confirm": {
-    "title": "Delete folder?",
-    "description": "Delete \"{{name}}\"? It must be empty (no documents and no subfolders) before deletion.",
-    "confirm": "Delete folder"
-  },
-  "empty_folder": "Empty folder",
   "empty_state": {
     "title": "This folder is empty",
     "description": "Drop files to upload them here or create a subfolder."
   },
-  "item_count_few": "{{count}} items",
-  "item_count_many": "{{count}} items",
-  "item_count_one": "1 item",
-  "item_count_other": "{{count}} items",
-  "item_count_two": "{{count}} items",
-  "item_count_zero": "No items",
   "manage_access_dialog": {
     "title": "Manage folder access",
     "description": "These users and groups can see and act on this folder. The owner always has access.",
@@ -50,23 +28,6 @@
     "name_label": "Folder name",
     "name_placeholder": "e.g. Contracts",
     "visibility_label": "Who can see this folder?"
-  },
-  "private_label": "Private",
-  "private_tooltip": "Visible only to you and people you grant access",
-  "rename_dialog": {
-    "title": "Rename folder",
-    "name_label": "New folder name"
-  },
-  "shared_with_me": {
-    "title": "Shared with me",
-    "description": "Folders other people have granted you access to, across all workspaces.",
-    "empty_title": "Nothing shared yet",
-    "empty_description": "Folders shared with you — directly or via a group — will appear here.",
-    "error": "Could not load shared folders.",
-    "via_user": "Shared with you",
-    "via_group": "Via group",
-    "via_group_tooltip": "You can see this folder because a group you belong to was granted access.",
-    "open_aria": "Open shared folder {{name}}"
   },
   "toasts": {
     "created": "Folder created",

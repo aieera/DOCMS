@@ -9,6 +9,7 @@ import { LifecycleRing } from '../LifecycleDonut'
 import { LIFECYCLE_COLORS, lifecycleColor } from '../chartTheme'
 import * as metricsHook from '../useDashboardMetrics'
 import { withOther, type Slice } from '../metrics'
+import { toneVar } from '@/lib/tones'
 import enCommon from '../../../../public/locales/en/common.json'
 import arCommon from '../../../../public/locales/ar/common.json'
 
@@ -28,7 +29,7 @@ const emptyMetrics = {
 }
 
 const LIFECYCLE: Slice[] = [
-  { key: 'active', label: 'Active', value: 30, share: 0.6 },
+  { key: 'active', label: 'Approved', value: 30, share: 0.6 },
   { key: 'draft', label: 'Draft', value: 15, share: 0.3 },
   { key: 'archived', label: 'Archived', value: 5, share: 0.1 },
 ]
@@ -107,7 +108,7 @@ describe('LibraryBreakdown', () => {
     render(<LibraryBreakdown />)
     expect(within(column('Top contributors')).getByText('No contributors yet')).toBeInTheDocument()
     expect(within(column('File types')).getByText('PDF')).toBeInTheDocument()
-    expect(within(column('Lifecycle')).getByText('Active', { selector: 'li span' })).toBeInTheDocument()
+    expect(within(column('Lifecycle')).getByText('Approved', { selector: 'li span' })).toBeInTheDocument()
   })
 
   it('renders a skeleton, no column and no empty copy while loading', () => {
@@ -157,7 +158,7 @@ describe('LibraryBreakdown', () => {
       vi.spyOn(metricsHook, 'useDashboardMetrics').mockReturnValue(loaded)
       render(<LibraryBreakdown />)
       const col = column('Lifecycle')
-      for (const [label, count] of [['Active', '30'], ['Draft', '15'], ['Archived', '5']]) {
+      for (const [label, count] of [['Approved', '30'], ['Draft', '15'], ['Archived', '5']]) {
         // Each state is also a cell in the accessible table, so scope to the legend.
         const row = within(col).getByText(label, { selector: 'li span' }).closest('li') as HTMLElement
         expect(row).toHaveTextContent(count)
@@ -207,6 +208,19 @@ describe('LibraryBreakdown', () => {
       expect(bob).toHaveTextContent('30%')
     })
 
+    // QA #14 / #17.6: a contributor's name is the user's own text (its own direction in an Arabic
+    // page), and every truncated label of the card reads whole in a tooltip.
+    it('gives a contributor\'s name its own direction, and every label a tooltip with its full text', () => {
+      vi.spyOn(metricsHook, 'useDashboardMetrics').mockReturnValue(loaded)
+      render(<LibraryBreakdown />)
+      const alice = within(column('Top contributors')).getByText('Alice Mason')
+      expect(alice).toHaveAttribute('dir', 'auto')
+      expect(alice).toHaveAttribute('title', 'Alice Mason')
+      // The first match is the legend's label; the hidden data table repeats it in a cell.
+      expect(within(column('Lifecycle')).getAllByText('Approved')[0]).toHaveAttribute('title', 'Approved')
+      expect(within(column('File types')).getAllByText('PDF')[0]).toHaveAttribute('title', 'PDF')
+    })
+
     it('gives each contributor an initial and a progress bar at their share', () => {
       vi.spyOn(metricsHook, 'useDashboardMetrics').mockReturnValue(loaded)
       render(<LibraryBreakdown />)
@@ -229,15 +243,16 @@ describe('LibraryBreakdown', () => {
 describe('lifecycle colours are keyed by state, not by position', () => {
   it('maps each lifecycle state to its own token, and anything unknown to the border colour', () => {
     expect(LIFECYCLE_COLORS).toEqual({
-      draft: 'var(--chart-4)',
-      in_review: 'var(--chart-5)',
-      active: 'var(--chart-1)',
-      superseded: 'var(--chart-3)',
-      retained: 'var(--chart-2)',
-      archived: 'var(--muted-foreground)',
-      disposed: 'var(--ring)',
+      draft: toneVar('muted'),
+      in_review: toneVar('chart-5'),
+      active: toneVar('chart-2'),
+      superseded: toneVar('chart-3'),
+      retained: toneVar('chart-1'),
+      archived: toneVar('chart-4'),
+      disposed: toneVar('destructive'),
+      legal_hold: toneVar('foreground'),
     })
-    expect(lifecycleColor('active')).toBe('var(--chart-1)')
+    expect(lifecycleColor('active')).toBe('var(--chart-2)')
     expect(lifecycleColor('quarantined')).toBe('var(--border)')
     expect(lifecycleColor('constructor')).toBe('var(--border)')
   })
@@ -248,7 +263,7 @@ describe('lifecycle colours are keyed by state, not by position', () => {
       { key: 'draft', label: 'Draft', value: 5, share: 0.1 },
       { key: 'in_review', label: 'In review', value: 5, share: 0.1 },
       { key: 'archived', label: 'Archived', value: 5, share: 0.1 },
-      { key: 'active', label: 'Active', value: 5, share: 0.1 },
+      { key: 'active', label: 'Approved', value: 5, share: 0.1 },
       { key: 'disposed', label: 'Disposed', value: 5, share: 0.1 },
       { key: 'superseded', label: 'Superseded', value: 5, share: 0.1 },
       { key: 'mystery', label: 'Mystery', value: 5, share: 0.1 },
@@ -256,8 +271,8 @@ describe('lifecycle colours are keyed by state, not by position', () => {
     const { container } = render(<LifecycleRing slices={slices} total={35} />)
     const fills = [...container.querySelectorAll('.recharts-pie-sector path')].map((p) => p.getAttribute('fill'))
     expect(fills).toEqual([
-      'var(--chart-4)', 'var(--chart-5)', 'var(--muted-foreground)', 'var(--chart-1)',
-      'var(--ring)', 'var(--chart-3)', 'var(--border)',
+      toneVar('muted'), toneVar('chart-5'), toneVar('chart-4'), toneVar('chart-2'),
+      toneVar('destructive'), toneVar('chart-3'), 'var(--border)',
     ])
   })
 
@@ -266,7 +281,7 @@ describe('lifecycle colours are keyed by state, not by position', () => {
       ...loaded,
       lifecycle: [
         { key: 'archived', label: 'Archived', value: 9, share: 0.5 },
-        { key: 'active', label: 'Active', value: 5, share: 0.3 },
+        { key: 'active', label: 'Approved', value: 5, share: 0.3 },
         { key: 'draft', label: 'Draft', value: 4, share: 0.2 },
       ],
     })
@@ -274,9 +289,9 @@ describe('lifecycle colours are keyed by state, not by position', () => {
     const dot = (label: string) =>
       (within(column('Lifecycle')).getByText(label, { selector: 'li span' }).closest('li') as HTMLElement)
         .querySelector('[data-testid="legend-dot"]') as HTMLElement
-    expect(dot('Active').style.backgroundColor).toBe('var(--chart-1)')
-    expect(dot('Draft').style.backgroundColor).toBe('var(--chart-4)')
-    expect(dot('Archived').style.backgroundColor).toBe('var(--muted-foreground)')
+    expect(dot('Approved').style.backgroundColor).toBe(toneVar('chart-2'))
+    expect(dot('Draft').style.backgroundColor).toBe(toneVar('muted'))
+    expect(dot('Archived').style.backgroundColor).toBe(toneVar('chart-4'))
   })
 })
 

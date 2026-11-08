@@ -45,6 +45,7 @@ from app.metrics import (
     embed_duration_seconds,
 )
 from app.models.embedder import embed
+from app.ocr_text import join_page_texts
 from app.worker import celery_app
 from app.events.subjects import EMBED_COMPLETED_SUBJECT
 
@@ -107,7 +108,7 @@ async def _load_workspace_id(tenant_id: str, document_id: str) -> str | None:
     except Exception:
         return None
     try:
-        async with pool.acquire() as conn:
+        async with pool.acquire() as conn, conn.transaction():
             await conn.execute(
                 "SELECT set_config('app.current_tenant', $1, true)", tenant_id,
             )
@@ -135,7 +136,7 @@ async def _load_document_title(tenant_id: str, document_id: str) -> str | None:
     except Exception:
         return None
     try:
-        async with pool.acquire() as conn:
+        async with pool.acquire() as conn, conn.transaction():
             await conn.execute(
                 "SELECT set_config('app.current_tenant', $1, true)", tenant_id,
             )
@@ -149,22 +150,27 @@ async def _load_document_title(tenant_id: str, document_id: str) -> str | None:
         return None
 
 
-async def _load_pages_for_version(tenant_id: str, version_id: str) -> list[dict]:
+async def _load_pages_for_version(
+    tenant_id: str, version_id: str, *, strict: bool = False,
+) -> list[dict]:
     """Fetch ocr_results rows in page order so the chunker can map
     char offsets back to page numbers + ride along the
     "\n\n".join(pages) shape OCR emits to NER. Returns [] when no
     OCR data exists yet — the chunker treats that as "no page
-    info" and emits page_number=None on every chunk."""
+    info" and emits page_number=None on every chunk.
+
+    Lenient by default (page numbers are an enrichment). With
+    ``strict=True`` a DB failure raises instead: the caller is about to
+    build the document text from these pages (the ocr_completed claim
+    check), and swallowing the error would embed an empty document and
+    mark it done."""
     try:
         from app.persist import get_pool
-    except ImportError:
-        return []
-    try:
         pool = await get_pool()
-    except Exception:
-        return []
-    try:
-        async with pool.acquire() as conn:
+        # set_config(..., true) is transaction-local: without the explicit
+        # transaction it expired before the SELECT, and under the NOBYPASSRLS
+        # role ocr_results returned no rows (chunks lost their page numbers).
+        async with pool.acquire() as conn, conn.transaction():
             await conn.execute(
                 "SELECT set_config('app.current_tenant', $1, true)", tenant_id,
             )
@@ -180,6 +186,8 @@ async def _load_pages_for_version(tenant_id: str, version_id: str) -> list[dict]
                 for r in rows
             ]
     except Exception:
+        if strict:
+            raise
         return []
 
 
@@ -299,7 +307,17 @@ def generate_embeddings(
         # resolve section_path + page_number for each emitted chunk.
         # Falls through with pages=[] for callers that pass plain
         # text (e.g. the unit tests); chunker handles None/[] safely.
-        pages = asyncio.run(_load_pages_for_version(tenant_id, version_id))
+        #
+        # ocr_completed is a reference (ADR 0124), so text is usually "":
+        # build it from these same pages — one ocr_results read, so the
+        # text and the page map cannot come from different OCR runs. That
+        # read must not fail silently (strict), or an empty document would
+        # be embedded and marked done.
+        pages = asyncio.run(_load_pages_for_version(
+            tenant_id, version_id, strict=not text,
+        ))
+        if not text:
+            text = join_page_texts(p["text_content"] for p in pages)
         workspace_id = asyncio.run(_load_workspace_id(tenant_id, document_id))
         document_title = asyncio.run(_load_document_title(tenant_id, document_id))
 

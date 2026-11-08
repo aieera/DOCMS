@@ -38,7 +38,7 @@ func (h *Handler) putM365Config(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	userID := auth.UserIDString(r)
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "tenant required")
+		writeError(w, http.StatusUnauthorized, "tenant required")
 		return
 	}
 	if !requireConnectorAdmin(w, r) {
@@ -59,7 +59,7 @@ func (h *Handler) putM365Config(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) m365AuthURL(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "tenant required")
+		writeError(w, http.StatusUnauthorized, "tenant required")
 		return
 	}
 	if !requireConnectorAdmin(w, r) {
@@ -78,7 +78,7 @@ func (h *Handler) m365AuthURL(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) disconnectM365(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "tenant required")
+		writeError(w, http.StatusUnauthorized, "tenant required")
 		return
 	}
 	if !requireConnectorAdmin(w, r) {
@@ -95,7 +95,7 @@ func (h *Handler) disconnectM365(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) listM365Sites(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "tenant required")
+		writeError(w, http.StatusUnauthorized, "tenant required")
 		return
 	}
 	if !requireConnectorAdmin(w, r) {
@@ -115,7 +115,7 @@ func (h *Handler) listM365Sites(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) listM365DriveItems(w http.ResponseWriter, r *http.Request) {
 	tenantID := auth.TenantIDString(r)
 	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "tenant required")
+		writeError(w, http.StatusUnauthorized, "tenant required")
 		return
 	}
 	if !requireConnectorAdmin(w, r) {

@@ -1,0 +1,19 @@
+-- QA2 — document_entities.confidence is NULL when the producer has no score.
+--
+-- spaCy's transition-based NER assigns no score to an entity. The wrapper
+-- filled the column with a constant 0.9, so every entity on every document
+-- read "90%" in the UI, and that number was indistinguishable from a real
+-- one. The producer now writes NULL (services/intelligence/app/models/
+-- ner_model.py) and the API returns null; this file makes the column accept
+-- it.
+--
+-- Clearing the rows already written is 000119, on purpose not here:
+-- golang-migrate sends a file as one implicit transaction, so an UPDATE in this
+-- file would run with the table under this ALTER's ACCESS EXCLUSIVE lock,
+-- closed to readers until the last row.
+--
+-- MUST run before the new intelligence and document binaries roll out: new
+-- intelligence INSERTs NULL (refused by the old constraint, which would fail
+-- every NER task), and the new document binary is the one that can read it.
+-- DROP NOT NULL is metadata only. Idempotent.
+ALTER TABLE document_entities ALTER COLUMN confidence DROP NOT NULL;

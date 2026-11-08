@@ -6,6 +6,8 @@
 
 import { test, expect } from '@playwright/test'
 
+import { signInWithPassword } from './support/auth'
+
 const TENANT_ID    = '00000000-0000-0000-0000-000000000100'
 const USER_ID      = '00000000-0000-0000-0000-000000000001'
 const WORKSPACE_ID = '00000000-0000-0000-0000-000000000200'
@@ -53,9 +55,7 @@ test.describe('Journey 37 — Workspace RAG (/ask)', () => {
     )
 
     await page.goto('/login')
-    await page.getByLabel(/email/i).fill('alice@example.com')
-    await page.getByLabel('Password', { exact: true }).fill('correct-horse-battery-staple')
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    await signInWithPassword(page, { email: 'alice@example.com', password: 'correct-horse-battery-staple' })
   })
 
   test('renders answer with clickable inline citations', async ({ page }) => {
@@ -114,7 +114,10 @@ test.describe('Journey 37 — Workspace RAG (/ask)', () => {
     const chip = answer.getByRole('link', { name: /Vendor Agreement\.pdf/ })
     await expect(chip).toBeVisible()
     await expect(chip).toHaveAttribute('href', `/workspaces/${WORKSPACE_ID}/documents/${DOCUMENT_ID}`)
-    await expect(chip).toContainText('p.3')
+    await expect(chip).toContainText('p. 3')
+    // Only the cited source has a chip, and the answer's [1] is a way to it (QA #2).
+    await expect(answer.getByRole('list', { name: 'Sources' }).getByRole('listitem')).toHaveCount(1)
+    await expect(answer.getByRole('button', { name: /^Source 1:/ })).toBeVisible()
 
     // Body posted to the backend carries the question; "All workspaces"
     // (the default scope) asks globally.
@@ -190,9 +193,9 @@ test.describe('Journey 37 — Workspace RAG (/ask)', () => {
   })
 
   // OBSOLETE (UI changed): the chat streams through fetch(), not axios, so
-  // a 429 no longer reaches the axios "Rate limited" interceptor — it
-  // surfaces as a generic "qa stream failed: 429" toast. Whether quota
-  // exhaustion should get dedicated copy again is a product call.
+  // a 429 no longer reaches the axios "Rate limited" interceptor. The page
+  // words it inline with no toast; journey 62 ("a 429 says how long to wait")
+  // covers that on POST /intelligence/qa.
   test.fixme('429 quota response surfaces toast', async ({ page }) => {
     await page.route('**/api/v1/intelligence/rag/query', (route) =>
       route.fulfill({

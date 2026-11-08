@@ -95,8 +95,9 @@ type Config struct {
 	// without aborting the rest of the batch.
 	AuthServiceAddr string `mapstructure:"auth_service_addr"`
 
-	// S3PublicBase optionally overrides the S3 endpoint host in
-	// presigned URLs when the service is behind a reverse proxy.
+	// S3PublicBase is the address clients reach S3 at, which presigned
+	// URLs are signed against: host[:port], or a full URL when its scheme
+	// differs from the internal endpoint's. Empty = the internal endpoint.
 	// Env: SEDOC_S3_PUBLIC_BASE.
 	S3PublicBase string `mapstructure:"s3_public_base"`
 

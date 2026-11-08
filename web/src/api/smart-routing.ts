@@ -58,18 +58,26 @@ export async function listRouteSuggestions(documentId: string) {
   return data
 }
 
-export async function acceptRouteSuggestion(documentId: string, suggestionId: string) {
+export async function acceptRouteSuggestion(
+  documentId: string,
+  suggestionId: string,
+  opts?: { suppressErrorToast?: boolean },
+) {
   const { data } = await api.post<{
     suggestion: RouteSuggestion
     document_id: string
     folder_id: string
     workspace_id: string
-  }>(`/documents/${documentId}/route-suggestions/${suggestionId}/accept`)
+  }>(`/documents/${documentId}/route-suggestions/${suggestionId}/accept`, undefined, opts as Parameters<typeof api.post>[2])
   return data
 }
 
-export async function dismissRouteSuggestion(documentId: string, suggestionId: string) {
-  await api.post(`/documents/${documentId}/route-suggestions/${suggestionId}/dismiss`)
+export async function dismissRouteSuggestion(
+  documentId: string,
+  suggestionId: string,
+  opts?: { suppressErrorToast?: boolean },
+) {
+  await api.post(`/documents/${documentId}/route-suggestions/${suggestionId}/dismiss`, undefined, opts as Parameters<typeof api.post>[2])
 }
 
 export async function listRoutingRules() {

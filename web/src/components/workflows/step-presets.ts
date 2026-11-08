@@ -14,6 +14,10 @@ export interface StepPreset {
   // pill in the picker. Aligns with the theme tokens (success /
   // warning / info / primary) so dark mode + cream-bg both work.
   toneCls: string
+  // Whether the engine can run it. The Add step menu offers only these; a
+  // stored step of another type still opens, with an issue saying why it
+  // cannot be saved (the server refuses it: model.ValidateSteps).
+  runnable: boolean
 }
 
 export const STEP_PRESETS: readonly StepPreset[] = [
@@ -22,30 +26,35 @@ export const STEP_PRESETS: readonly StepPreset[] = [
     defaults: { sla_hours: 48, on_expire: 'escalate', allow_delegate: true },
     icon: CheckCircle2,
     toneCls: 'bg-success/15 text-success border-success/40',
+    runnable: true,
   },
   {
     type: 'signature',
     defaults: { sla_hours: 72, on_expire: 'auto_reject' },
     icon: PenLine,
     toneCls: 'bg-info/15 text-info border-info/40',
+    runnable: true,
   },
   {
     type: 'notification',
     defaults: {},
     icon: Bell,
     toneCls: 'bg-muted text-foreground border-border',
+    runnable: false,
   },
   {
     type: 'conditional',
     defaults: { condition_rego: 'true', on_true: [], on_false: [] },
     icon: GitFork,
     toneCls: 'bg-warning/15 text-warning border-warning/40',
+    runnable: true,
   },
   {
     type: 'parallel',
     defaults: { mode: 'require_all', sla_hours: 48, on_expire: 'auto_reject' },
     icon: Workflow,
     toneCls: 'bg-primary/15 text-primary border-primary/40',
+    runnable: false,
   },
 ] as const
 

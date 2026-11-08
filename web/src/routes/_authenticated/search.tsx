@@ -10,6 +10,8 @@ import {
   useCreateSavedSearch,
 } from '@/hooks/useSavedSearches'
 import { useWorkspaces } from '@/hooks/useWorkspaces'
+import { useTrashLocations } from '@/hooks/useTrash'
+import { SearchHitMeta } from '@/components/search/SearchHitMeta'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { Dialog } from '@/components/ui/Dialog'
 import { Input } from '@/components/ui/shadcn/input'
@@ -209,6 +211,14 @@ function SearchPage() {
   })
 
   const createSavedMut = useCreateSavedSearch()
+
+  // Where each hit lives, by name. The workspace list is shared with the filter sidebar's cache,
+  // and each distinct folder is looked up once (the same lookup the Trash rows use).
+  const hitPlaces = useMemo(
+    () => (data?.results ?? []).map((h) => ({ workspace_id: h.workspace_id, folder_id: h.folder_id })),
+    [data],
+  )
+  const locationOf = useTrashLocations(hitPlaces)
 
   const setQuery = (raw: string) => {
     const { free, fields } = parseFieldSyntax(raw)
@@ -626,6 +636,13 @@ function SearchPage() {
                     // the index still renders a line instead of a blank card.
                     <p className="truncate font-medium">{hit.title?.trim() || 'Untitled document'}</p>
                   )}
+                  {/* Workspace › folder and the modified date: what tells two documents with the same
+                      title apart (QA 2026-11-04 #13). */}
+                  <SearchHitMeta
+                    location={locationOf({ workspace_id: hit.workspace_id, folder_id: hit.folder_id })}
+                    updatedAt={hit.updated_at}
+                    createdAt={hit.created_at}
+                  />
                   {hit.highlights?.content?.[0] && (
                     <p
                       className="mt-1 line-clamp-2 text-sm text-muted-foreground"
@@ -641,19 +658,6 @@ function SearchPage() {
                     {Number(hit.size_bytes) > 0 && (
                       <span className="text-xs text-muted-foreground">{formatFileSize(hit.size_bytes)}</span>
                     )}
-                    {(() => {
-                      // The index can hand back a zero created_at (0001-01-01)
-                      // because the indexer doesn't populate it yet — that
-                      // rendered as a nonsense relative time. Treat the zero
-                      // value as absent and fall back to the indexed updated_at.
-                      const real = (s?: string) => {
-                        if (!s) return undefined
-                        const t = Date.parse(s)
-                        return Number.isNaN(t) || new Date(t).getUTCFullYear() < 1990 ? undefined : s
-                      }
-                      const when = real(hit.created_at) ?? real(hit.updated_at)
-                      return when ? <span className="text-xs text-muted-foreground">{formatRelativeTime(when)}</span> : null
-                    })()}
                     {(hit.version_count ?? 0) > 1 && (
                       <button
                         type="button"

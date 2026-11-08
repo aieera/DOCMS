@@ -7,6 +7,13 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+
+	"github.com/google/uuid"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
+
+	"github.com/aieera/sedoc/pkg/middleware"
+	sedocv1 "github.com/aieera/sedoc/proto/gen/go/sedoc/v1"
 )
 
 // fakeIngestClient is the in-process double the test uses. Records
@@ -79,6 +86,23 @@ func TestIngestPipeline_PutAndCreateVersion(t *testing.T) {
 	}
 	if fake.lastCreate.ChangeSummary != "signed via vendor X" {
 		t.Fatalf("change summary = %q", fake.lastCreate.ChangeSummary)
+	}
+}
+
+// The document service keeps an approval only for a signed copy of the head, so
+// the version the bytes were sealed from has to reach it.
+func TestIngestPipeline_PassesTheSealedVersionOn(t *testing.T) {
+	fake := &fakeIngestClient{}
+	p := &ingestPipeline{client: fake}
+	_, _, err := p.PutAndCreateVersion(context.Background(),
+		PutSignedBlobInput{
+			TenantID: "t-1", UserID: "u-1", Bytes: []byte("%PDF"), RegionPin: "us-east-1", SourceVersionID: "ver-1",
+		}, "doc-7", "u-1", "sealed")
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	if fake.lastCreate.SignedFromVersionID != "ver-1" {
+		t.Fatalf("signed from = %q", fake.lastCreate.SignedFromVersionID)
 	}
 }
 
@@ -216,5 +240,106 @@ func TestHashBytes_Stable(t *testing.T) {
 	c := hashBytes([]byte("world"))
 	if a == c {
 		t.Fatal("collision on different input")
+	}
+}
+
+// recordingDocumentClient captures the outgoing metadata of CreateVersion;
+// any other call panics through the nil embedded client.
+type recordingDocumentClient struct {
+	sedocv1.DocumentServiceClient
+	md metadata.MD
+}
+
+func (c *recordingDocumentClient) CreateVersion(ctx context.Context, _ *sedocv1.CreateVersionRequest, _ ...grpc.CallOption) (*sedocv1.Version, error) {
+	c.md, _ = metadata.FromOutgoingContext(ctx)
+	return &sedocv1.Version{Id: "v2"}, nil
+}
+
+// A sealed PDF is a signed copy of the content: the document service keeps an
+// approved document approved only because this says so.
+func TestCreateVersionFromBlob_MarksTheVersionAsASignedCopy(t *testing.T) {
+	doc := &recordingDocumentClient{}
+	c := &GRPCIngestClient{document: doc}
+
+	_, err := c.CreateVersionFromBlob(context.Background(), CreateVersionFromBlobInput{
+		TenantID: "t", UserID: "u", DocumentID: "d", ContentBlobID: "b", SignedFromVersionID: "v1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.md.Get(middleware.VersionOriginMetadataKey); len(got) != 1 || got[0] != middleware.VersionOriginSignature {
+		t.Fatalf("version origin = %v", got)
+	}
+	if got := doc.md.Get(middleware.VersionSignedFromMetadataKey); len(got) != 1 || got[0] != "v1" {
+		t.Fatalf("the sealed version must travel with the call: %v", got)
+	}
+	if got := doc.md.Get("x-tenant-id"); len(got) != 1 || got[0] != "t" {
+		t.Fatalf("the tenant metadata must survive: %v", got)
+	}
+}
+
+// See the same test in services/connector/internal/ingest.
+func TestPresignedPUT_HTTPSPublicBaseGoesInternal(t *testing.T) {
+	var host string
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host = r.Host
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer internal.Close()
+	t.Setenv("SEDOC_S3_PUBLIC_BASE", "https://s3.example.com")
+	t.Setenv("SEDOC_S3_ENDPOINT", internal.URL)
+
+	err := httpPutWithRetry(context.Background(), newPresignedPUTClient(), "https://s3.example.com/b/k", []byte("x"), nil)
+	if err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if host != "s3.example.com" {
+		t.Fatalf("Host = %q, want the signed public host", host)
+	}
+}
+
+// originStorage records the metadata of the two storage calls.
+type originStorage struct {
+	sedocv1.StorageServiceClient
+	putURL string
+	md     []metadata.MD
+}
+
+func (s *originStorage) InitiateUpload(ctx context.Context, _ *sedocv1.InitiateUploadRequest, _ ...grpc.CallOption) (*sedocv1.InitiateUploadResponse, error) {
+	md, _ := metadata.FromOutgoingContext(ctx)
+	s.md = append(s.md, md)
+	return &sedocv1.InitiateUploadResponse{UploadId: "u", PresignedPutUrl: s.putURL}, nil
+}
+
+func (s *originStorage) CompleteUpload(ctx context.Context, _ *sedocv1.CompleteUploadRequest, _ ...grpc.CallOption) (*sedocv1.CompleteUploadResponse, error) {
+	md, _ := metadata.FromOutgoingContext(ctx)
+	s.md = append(s.md, md)
+	return &sedocv1.CompleteUploadResponse{}, nil
+}
+
+// Every signed write funnels through PutSignedBlob, the ceremony and e-sign
+// copies and the certificate of completion alike. A seal adds bytes, so each
+// must reach storage marked at BOTH calls or a file near the tenant's limit
+// comes back unsealed.
+func TestPutSignedBlob_MarksBothStorageCalls(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer srv.Close()
+	st := &originStorage{putURL: srv.URL}
+	c := &GRPCIngestClient{storage: st, http: srv.Client()}
+
+	// The nil pool stops it at the blob lookup, after both calls.
+	_, _ = c.PutSignedBlob(context.Background(), PutSignedBlobInput{
+		TenantID: uuid.NewString(), UserID: uuid.NewString(), Filename: "signed.pdf",
+		MimeType: "application/pdf", Bytes: []byte("%PDF"), RegionPin: "us-east-1",
+	})
+
+	if len(st.md) != 2 {
+		t.Fatalf("storage calls = %d, want 2", len(st.md))
+	}
+	for i, md := range st.md {
+		got := md.Get(middleware.UploadOriginMetadataKey)
+		if len(got) != 1 || got[0] != middleware.UploadOriginSignature {
+			t.Fatalf("call %d: origin = %v", i, got)
+		}
 	}
 }

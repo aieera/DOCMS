@@ -11,6 +11,7 @@ export async function copyText(text: string): Promise<void> {
     await navigator.clipboard.writeText(text)
     return
   }
+  const opener = document.activeElement
   const ta = document.createElement('textarea')
   ta.value = text
   ta.setAttribute('readonly', '')
@@ -19,14 +20,19 @@ export async function copyText(text: string): Promise<void> {
   ta.style.position = 'fixed'
   ta.style.top = '0'
   ta.style.opacity = '0'
-  document.body.appendChild(ta)
-  ta.focus()
+  // A modal dialog traps focus: a textarea on <body> loses it at once, and
+  // execCommand then copies nothing and still answers true. So it goes inside
+  // the dialog that holds focus, and a textarea without focus is a failure.
+  const host = opener?.closest('[role="dialog"], [role="alertdialog"]') ?? document.body
+  host.appendChild(ta)
+  ta.focus({ preventScroll: true })
   ta.select()
   try {
-    if (!document.execCommand('copy')) {
-      throw new Error('execCommand("copy") returned false')
+    if (document.activeElement !== ta || !document.execCommand('copy')) {
+      throw new Error('execCommand("copy") did not copy')
     }
   } finally {
     ta.remove()
+    if (opener instanceof HTMLElement) opener.focus({ preventScroll: true })
   }
 }
