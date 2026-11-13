@@ -184,11 +184,29 @@ func (h *Handler) signalStep(w http.ResponseWriter, r *http.Request) {
 	}
 	signal.ActorID = auth.UserIDString(r)
 	if err := h.svc.CompleteStep(r.Context(), tenantID, id, signal); err != nil {
-		h.log.Error().Err(err).Msg("signal step")
-		writeError(w, http.StatusInternalServerError, err.Error())
+		h.writeSignalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "signaled"})
+}
+
+// writeSignalError maps a refused step decision: not the current approver
+// 403, a closed run 409, not a decision 400, an unknown run 404. Anything else
+// is a logged 500 with no internals.
+func (h *Handler) writeSignalError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, service.ErrNotCurrentApprover):
+		writeError(w, http.StatusForbidden, service.ErrNotCurrentApprover.Error())
+	case errors.Is(err, service.ErrRunEnded):
+		writeError(w, http.StatusConflict, service.ErrRunEnded.Error())
+	case errors.Is(err, service.ErrInvalidDecision):
+		writeError(w, http.StatusBadRequest, service.ErrInvalidDecision.Error())
+	case errors.Is(err, service.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not found")
+	default:
+		h.log.Error().Err(err).Msg("signal step")
+		writeError(w, http.StatusInternalServerError, "signal failed")
+	}
 }
 
 func (h *Handler) getDefinition(w http.ResponseWriter, r *http.Request) {

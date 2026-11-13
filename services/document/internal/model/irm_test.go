@@ -121,3 +121,15 @@ func TestPolicyHeaderSignVerify(t *testing.T) {
 		t.Fatal("wrong key must not verify")
 	}
 }
+
+// Hand-back decision 8: a disposed document's copy is cut off for good, as a
+// revoke (410), not as a trashed document's copy (404, which a restore brings
+// back).
+func TestValidateLicenseOpen_DisposedDocumentBlocksAsRevoked(t *testing.T) {
+	c := baseContainer()
+	c.DocumentDisposed = true
+	lic := IRMLicense{RecipientType: IRMRecipientEmail, RecipientRef: "bob@acme.com"}
+	if r := ValidateLicenseOpen(c, lic, time.Now(), uuid.Nil); r != LicenseRevoked {
+		t.Fatalf("a disposed document's copy must read as revoked, got %q", r)
+	}
+}

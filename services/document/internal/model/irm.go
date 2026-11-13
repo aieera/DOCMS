@@ -59,6 +59,10 @@ type IRMContainer struct {
 	// DocumentUnavailable: the source document is in the trash or no longer
 	// exists. The license lookup fills it in; it is not a column.
 	DocumentUnavailable bool
+	// DocumentDisposed: the source document was disposed. Its copies are cut
+	// off for good, whatever path disposed it and whether or not that path
+	// revoked the container. The license lookup fills it in.
+	DocumentDisposed bool
 }
 
 // IRMPurgedContainer is one container a purge reached. WasLive says the purge
@@ -140,7 +144,7 @@ const (
 // license additionally requires the matching authenticated session so a leaked
 // token alone cannot open it.
 func ValidateLicenseOpen(container IRMContainer, license IRMLicense, now time.Time, sessionUserID uuid.UUID) LicenseDenyReason {
-	if license.RevokedAt != nil || container.RevokedAt != nil {
+	if license.RevokedAt != nil || container.RevokedAt != nil || container.DocumentDisposed {
 		return LicenseRevoked
 	}
 	if container.DocumentUnavailable {

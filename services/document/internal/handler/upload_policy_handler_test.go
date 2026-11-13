@@ -24,7 +24,7 @@ func TestUploadPolicyPut_RejectsANonPositiveLimit(t *testing.T) {
 	NewUploadPolicyHandler(nil).Register(mux)
 	for _, limit := range []string{"0", "-1"} {
 		body := `{"allowed_mime_types":[],"allowed_extensions":[],"max_file_size_bytes":` + limit + `}`
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/tenant/upload-policy", strings.NewReader(body))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/admin/tenant/upload-policy", strings.NewReader(body))
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, uploadPolicyAs("owner", req.WithContext(context.Background())))
 		if rec.Code != http.StatusBadRequest {

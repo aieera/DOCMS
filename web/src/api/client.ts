@@ -204,6 +204,8 @@ const CATALOGUE_SENTENCES: Record<string, string> = {
   STILL_REFERENCED: 'errors.still_referenced',
   UPLOAD_EXECUTABLE: 'errors.upload_executable',
   UPLOAD_INFECTED: 'errors.upload_infected',
+  // The signature service's refusal of a request on a non-PDF (owner decision 6).
+  SIGNATURE_NOT_PDF: 'errors.signature_not_pdf',
 }
 
 // The server's fixed wording of a held refusal (pkg/errors) says nothing the catalogue doesn't.

@@ -41,6 +41,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { formatRelativeTime } from '@/lib/formatters'
 import { notify } from '@/lib/notify'
 import { PRIORITY_TONE, priorityLabel } from '@/lib/taskPriority'
+import { BidiText } from '@/components/shared/BidiText'
 
 export interface TaskDetailDrawerProps {
   taskId: string | null
@@ -186,7 +187,7 @@ function TaskDetailBody({
     <article className="space-y-4">
       <header className="flex items-start justify-between gap-2">
         <div>
-          <h2 className="text-lg font-semibold">{task.title}</h2>
+          <h2 dir="auto" className="text-lg font-semibold"><BidiText text={task.title} /></h2>
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
             <Badge>{task.status.replace('_', ' ')}</Badge>
             <StatusBadge tone={PRIORITY_TONE[task.priority]}>{priorityLabel(task.priority)}</StatusBadge>
@@ -203,7 +204,7 @@ function TaskDetailBody({
       </header>
 
       {task.description && (
-        <p className="whitespace-pre-wrap text-sm text-muted-foreground">{task.description}</p>
+        <p dir="auto" className="whitespace-pre-wrap text-sm text-muted-foreground"><BidiText text={task.description} /></p>
       )}
 
       {canTransition && (

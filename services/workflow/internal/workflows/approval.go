@@ -56,7 +56,7 @@ func ApprovalWorkflow(ctx workflow.Context, input model.ApprovalInput) (string, 
 }
 
 // runApprovalSteps walks the steps until one of them ends the run.
-func runApprovalSteps(ctx workflow.Context, input model.ApprovalInput) (string, error) {
+func runApprovalSteps(ctx workflow.Context, input model.ApprovalInput) (string, error) { //nolint:gocritic // hugeParam: read-only workflow input; value semantics keep replay free of aliasing
 	for i, step := range input.Steps {
 		// ADR 0064 — both `condition` (legacy) and `conditional` (new
 		// schema type) take the conditional branch. ConditionRego (new)
@@ -100,7 +100,7 @@ func runApprovalSteps(ctx workflow.Context, input model.ApprovalInput) (string, 
 // history recorded before it replays with the commands it recorded.
 // GetVersion cannot make an OLD worker replay a NEW history; a rolling deploy
 // still has to drain old workflow workers (see applyDocumentLifecycle).
-func endApproval(ctx workflow.Context, input model.ApprovalInput, outcome string, runErr error) (string, error) {
+func endApproval(ctx workflow.Context, input model.ApprovalInput, outcome string, runErr error) (string, error) { //nolint:gocritic // hugeParam: read-only workflow input; value semantics keep replay free of aliasing
 	ctx, _ = workflow.NewDisconnectedContext(ctx)
 	closesRun := workflow.GetVersion(ctx, runEndChangeID, workflow.DefaultVersion, 1) != workflow.DefaultVersion
 
@@ -112,6 +112,11 @@ func endApproval(ctx workflow.Context, input model.ApprovalInput, outcome string
 	switch outcome {
 	case outcomeApproved:
 		lifecycleErr = applyDocumentLifecycle(ctx, input.TenantID, input.InstanceID, input.DocumentID, "active")
+		if errors.Is(lifecycleErr, errRunClosed) {
+			// Closed under it (new content during review): nothing was approved.
+			outcome, lifecycleErr = outcomeCancelled, nil
+			break
+		}
 		publish("dms.workflow.completed.v1", map[string]string{"outcome": outcomeApproved})
 	case outcomeRejected:
 		lifecycleErr = applyDocumentLifecycle(ctx, input.TenantID, input.InstanceID, input.DocumentID, "draft")
@@ -149,7 +154,7 @@ func endApproval(ctx workflow.Context, input model.ApprovalInput, outcome string
 // finishInstance writes the run's end to workflow_instances, the row every
 // reader goes by. It outlasts a database blip: a lost write leaves the run
 // reading In progress for good.
-func finishInstance(ctx workflow.Context, input model.ApprovalInput, outcome, detail string) {
+func finishInstance(ctx workflow.Context, input model.ApprovalInput, outcome, detail string) { //nolint:gocritic // hugeParam: read-only workflow input; value semantics keep replay free of aliasing
 	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 30 * time.Second,
 		RetryPolicy: &temporal.RetryPolicy{
@@ -163,7 +168,7 @@ func finishInstance(ctx workflow.Context, input model.ApprovalInput, outcome, de
 	}
 }
 
-func executeStep(ctx workflow.Context, input model.ApprovalInput, idx int, step model.Step) (string, error) {
+func executeStep(ctx workflow.Context, input model.ApprovalInput, idx int, step model.Step) (string, error) { //nolint:gocritic // hugeParam: read-only workflow input; value semantics keep replay free of aliasing
 	logger := workflow.GetLogger(ctx)
 
 	// ADR 0064 — resolve tenant-wide forwarding before creating the
@@ -344,7 +349,7 @@ func executeStep(ctx workflow.Context, input model.ApprovalInput, idx int, step 
 }
 
 // stepLabel is what a person calls a step: its name, else its id.
-func stepLabel(step model.Step) string {
+func stepLabel(step model.Step) string { //nolint:gocritic // hugeParam: read-only workflow input; value semantics keep replay free of aliasing
 	if step.Name != "" {
 		return step.Name
 	}
@@ -362,7 +367,7 @@ type activitiesAssigneeResolution struct {
 
 // emitTransition is a small wrapper around the EmitStepTransition
 // activity that builds the dual-id audit payload.
-func emitTransition(ctx workflow.Context, input model.ApprovalInput, step model.Step, outcome, actor, delegator, kind string, fromStep, toStep int) {
+func emitTransition(ctx workflow.Context, input model.ApprovalInput, step model.Step, outcome, actor, delegator, kind string, fromStep, toStep int) { //nolint:gocritic // hugeParam: read-only workflow input; value semantics keep replay free of aliasing
 	stepID := step.ID
 	if stepID == "" {
 		stepID = step.Name

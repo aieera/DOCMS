@@ -170,6 +170,11 @@ func (a *Activities) RetentionTransition(ctx context.Context, tenantID, document
 		if holdErr := refuseIfHeld(ctx, tx, tenantUUID, docUUID, newState, documentID, newState); holdErr != nil {
 			return holdErr
 		}
+		if newState == "disposed" {
+			if err := a.revokeDisposedCopies(ctx, tx, tenantUUID, docUUID); err != nil {
+				return err
+			}
+		}
 		return a.Outbox.Insert(ctx, tx, evt)
 	})
 	// Unwrapped, as in SetDocumentLifecycle: the SDK's failure converter
@@ -180,6 +185,68 @@ func (a *Activities) RetentionTransition(ctx context.Context, tenantID, document
 		return appErr
 	}
 	return txErr
+}
+
+// irmRevokedReasonDisposal is the reason the document service records when a
+// disposal cuts off a document's protected copies
+// (repository.IRMRevokedByDisposal, services/document/internal/repository/
+// irm_revoke.go), which this module cannot import.
+const irmRevokedReasonDisposal = "document_disposed"
+
+// revokeDisposedCopies cuts off a disposed document's Protect & share copies
+// in the disposal's transaction, as the document service does on its own
+// paths to `disposed` (repository.RevokeDocumentIRMTx): every container
+// revoked, every wrapped key wiped, and for each container this revoked a
+// 'revoked' licence event and a dms.irm.revoked.v1 outbox row of the same
+// shape. Hand-back decision 8.
+func (a *Activities) revokeDisposedCopies(ctx context.Context, tx pgx.Tx, tenantID, docID uuid.UUID) error {
+	rows, err := tx.Query(ctx, `
+		UPDATE irm_containers SET revoked_at = now()
+		 WHERE tenant_id = $1 AND document_id = $2 AND revoked_at IS NULL
+		RETURNING id`, tenantID, docID)
+	if err != nil {
+		return fmt.Errorf("revoke protected copies: %w", err)
+	}
+	var revoked []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		revoked = append(revoked, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE irm_licenses l SET wrapped_dek = ''::bytea
+		  FROM irm_containers c
+		 WHERE l.tenant_id = $1 AND c.tenant_id = $1
+		   AND c.id = l.container_id AND c.document_id = $2`, tenantID, docID); err != nil {
+		return fmt.Errorf("wipe protected copy keys: %w", err)
+	}
+	for _, id := range revoked {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO irm_license_events (tenant_id, container_id, event_type, detail)
+			VALUES ($1, $2, 'revoked', $3)`,
+			tenantID, id, irmRevokedReasonDisposal+"_by:"+workflowActor); err != nil {
+			return fmt.Errorf("record revoked copy: %w", err)
+		}
+		payload, err := json.Marshal(map[string]any{
+			"tenant_id": tenantID.String(), "container_id": id.String(), "document_id": docID.String(),
+			"scope": "container", "reason": irmRevokedReasonDisposal, "revoked_by": workflowActor,
+			"revoked_at": time.Now().UTC().Format(time.RFC3339),
+		})
+		if err != nil {
+			return err
+		}
+		if err := a.Outbox.Insert(ctx, tx, database.NewOutboxEvent(tenantID, "dms.irm.revoked.v1", "irm_container", id, payload)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // EmitRetentionEvent writes a domain event without any state change.

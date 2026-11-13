@@ -26,7 +26,8 @@ spec:
       {{- with .Values.global.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
-      # SIGTERM flushes every room snapshot (up to 10 s) before exit.
+      # SIGTERM makes pending automatic note versions and flushes every
+      # room snapshot (up to 10 s in all) before exit.
       terminationGracePeriodSeconds: 30
       containers:
         - name: ws
@@ -55,6 +56,13 @@ spec:
             # /ws and /yjs upgrades (required).
             - name: SEDOC_ALLOWED_ORIGINS
               value: {{ include "sedoc.allowedOrigins" . | quote }}
+            # Automatic note versions: the internal save to the document
+            # service (X-Internal-Service-Key, DEC-3).
+            - name: SEDOC_INTERNAL_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.platformSecrets.existingSecret }}
+                  key: {{ .Values.global.platformSecrets.internalAPIKeyKey }}
             {{- include "sedoc.extraEnv" (dict "Values" .Values "local" (get .Values.collaboration "extraEnv")) | nindent 12 }}
           livenessProbe:
             tcpSocket: { port: ws }

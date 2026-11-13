@@ -71,7 +71,7 @@ async def _extract_external_key(tenant_id: str, document_class: str, text: str) 
         specs = await resolve_profile(tenant_id, document_class)
         if not specs:
             return "", 0.0
-        fields, _ = _extract_fields_for(text, specs, normalize_class(document_class), tenant_id)
+        fields, _, _ = _extract_fields_for(text, specs, normalize_class(document_class), tenant_id)
         return _best_doc_number(fields)
 
     best_key, best_conf = "", 0.0

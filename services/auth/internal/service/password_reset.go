@@ -64,14 +64,9 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email, tenantSlug, i
 		if uerr != nil || user == nil || user.Status != model.StatusActive {
 			return nil // no active account — silently no-op
 		}
-		rnd, rerr := randomToken(32)
-		if rerr != nil {
-			return rerr
-		}
-		token := org.ID.String() + "." + rnd
-		expiresAt := s.clock().Add(resetTokenTTL)
-		if ierr := s.users.InsertPasswordResetToken(ctx, tx, org.ID, user.ID, sha256Hex(token), expiresAt, ip); ierr != nil {
-			return ierr
+		token, expiresAt, merr := s.mintResetToken(ctx, tx, org.ID, user.ID, ip)
+		if merr != nil {
+			return merr
 		}
 		// N-1: the outbox event (relayed to NATS and, before the
 		// connector fix, to customer webhooks) never carries the token.
@@ -98,6 +93,25 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email, tenantSlug, i
 	}
 }
 
+// mintResetToken creates a reset token for the user inside tx: the plaintext
+// "<tenant_id>.<64 hex>" is returned to the caller and only its SHA-256 is
+// stored, with a resetTokenTTL expiry. It does no delivery: the caller
+// decides how the plaintext reaches the user (emailed through a parked
+// reference, or handed to an admin) and must never log it or put it in an
+// event.
+func (s *Service) mintResetToken(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, ip string) (token string, expiresAt time.Time, err error) {
+	rnd, err := randomToken(32)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	token = tenantID.String() + "." + rnd
+	expiresAt = s.clock().Add(resetTokenTTL)
+	if err := s.users.InsertPasswordResetToken(ctx, tx, tenantID, userID, sha256Hex(token), expiresAt, ip); err != nil {
+		return "", time.Time{}, err
+	}
+	return token, expiresAt, nil
+}
+
 // PasswordResetRefKey is the Redis key holding the plaintext reset token
 // for a dms.auth.password_reset_requested.v1 event's reset_ref. Contract
 // with the notification service, which GETDELs it (single read).
@@ -116,8 +130,9 @@ func (s *Service) allowResetRequest(ctx context.Context, tenantID uuid.UUID, ema
 	return n <= resetMaxPerWindow
 }
 
-// ResetPassword consumes a token, sets the new password, revokes all sessions,
-// and emits dms.auth.password_changed.v1. Replayed/expired tokens → ErrResetTokenGone.
+// ResetPassword consumes a token, sets the new password (which also clears the
+// must-change flag), revokes all sessions, emits dms.auth.password_changed.v1
+// and clears the user's login lockout. Replayed/expired tokens → ErrResetTokenGone.
 func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) error {
 	parts := strings.SplitN(token, ".", 2)
 	if len(parts) != 2 || parts[1] == "" {
@@ -127,8 +142,10 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 	if err != nil {
 		return vdmserr.ErrUnauthorized
 	}
-	if err := validatePassword(newPassword); err != nil {
-		return err
+	// Validated against the policy in force now, before the token is looked up
+	// or consumed: a refused password leaves the single-use token usable.
+	if verr := s.validatePasswordFor(ctx, tenantID, newPassword); verr != nil {
+		return verr
 	}
 	hash, err := bcryptHash(newPassword)
 	if err != nil {
@@ -136,7 +153,10 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 	}
 	tokenHash := sha256Hex(token)
 
-	var revokedHashes []string
+	var (
+		revokedHashes []string
+		email         string // the login-attempt counter is keyed on it
+	)
 	if err := database.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
 		rt, ferr := s.users.FindPasswordResetToken(ctx, tx, tenantID, tokenHash)
 		if ferr != nil {
@@ -145,11 +165,33 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 		if rt.UsedAt != nil || s.clock().After(rt.ExpiresAt) {
 			return ErrResetTokenGone
 		}
+		// The user row is locked from here to the commit: a delete that lands
+		// first hides the row (deleted_at), and one that comes later waits, so
+		// no password is ever written to an account deleted after this read.
+		user, uerr := s.users.GetByIDForUpdate(ctx, tx, tenantID, rt.UserID)
+		if errors.Is(uerr, vdmserr.ErrNotFound) {
+			return vdmserr.ErrUnauthorized // account deleted since the link was issued: same as any unusable token
+		}
+		if uerr != nil {
+			return uerr
+		}
+		email = strings.ToLower(strings.TrimSpace(user.Email))
+		// Single use is decided by the atomic consume below, not by the read
+		// of the token: two submissions of one link, or a link a newer one
+		// voided meanwhile, all pass that read. The user row is locked first
+		// (above), then the token row (the order IssueAdminResetLink takes
+		// them in, so the two cannot deadlock); the loser's consume finds the
+		// token spent, and returning ErrResetTokenGone rolls its password
+		// write back.
 		if serr := s.users.SetPasswordHash(ctx, tx, tenantID, rt.UserID, hash); serr != nil {
 			return serr
 		}
-		if merr := s.users.MarkPasswordResetTokenUsed(ctx, tx, tenantID, tokenHash); merr != nil {
+		spent, merr := s.users.ConsumePasswordResetToken(ctx, tx, tenantID, tokenHash, s.clock())
+		if merr != nil {
 			return merr
+		}
+		if !spent {
+			return ErrResetTokenGone
 		}
 		// Capture the live sessions before revoking so we can purge their Redis
 		// cache entries after commit — RevokeAllForUser only flips revoked_at,
@@ -175,6 +217,14 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 	// Immediate revocation: drop the cached sessions now, not at TTL.
 	for _, h := range revokedHashes {
 		s.deleteCachedSession(ctx, h)
+	}
+	// A user who forgot the password has often locked themselves out first, so a
+	// completed reset also clears the login-attempt counter. After the commit,
+	// so a refused or lost reset leaves it. The password has already changed:
+	// a Redis failure here is logged, not returned.
+	if err := s.rdb.Del(ctx, loginAttemptsKey(tenantID, email)).Err(); err != nil {
+		s.log.Warn().Err(err).Str("tenant_id", tenantID.String()).
+			Msg("clear login-attempt counter after password reset failed")
 	}
 	return nil
 }

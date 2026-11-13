@@ -17,10 +17,12 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
+	namespacepb "go.temporal.io/api/namespace/v1"
 	"go.temporal.io/api/serviceerror"
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/aieera/sedoc/pkg/database"
@@ -36,10 +38,27 @@ type fakeRun struct {
 }
 
 // fakeTemporal answers for the runs it holds and NotFound for the rest, as
-// Temporal does for a run past its namespace retention.
+// Temporal does for a run past its namespace retention. Its namespace keeps
+// closed runs for retention; nsErr is a namespace that cannot be described.
 type fakeTemporal struct {
-	runs  map[string]fakeRun
-	asked []string
+	runs      map[string]fakeRun
+	asked     []string
+	retention time.Duration
+	nsErr     error
+}
+
+func (f *fakeTemporal) DescribeNamespace(context.Context) (*workflowservice.DescribeNamespaceResponse, error) {
+	if f.nsErr != nil {
+		return nil, f.nsErr
+	}
+	cfg := &namespacepb.NamespaceConfig{}
+	if f.retention > 0 {
+		cfg.WorkflowExecutionRetentionTtl = durationpb.New(f.retention)
+	}
+	return &workflowservice.DescribeNamespaceResponse{
+		NamespaceInfo: &namespacepb.NamespaceInfo{Name: "default"},
+		Config:        cfg,
+	}, nil
 }
 
 func (f *fakeTemporal) DescribeWorkflowExecution(_ context.Context, workflowID, _ string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
@@ -89,7 +108,7 @@ func newReconcileFixture(t *testing.T) *reconcileFixture {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	t.Cleanup(cancel)
 	db := testutil.NewProdPostureDB(ctx, t, documentMigrationsDir)
-	temporal := &fakeTemporal{runs: map[string]fakeRun{}}
+	temporal := &fakeTemporal{runs: map[string]fakeRun{}, retention: 24 * time.Hour}
 	return &reconcileFixture{ctx: ctx, db: db, temporal: temporal, r: &RunReconciler{
 		Activities: &Activities{Pool: db.App, Outbox: database.NewOutboxRepository(), Log: zerolog.Nop()},
 		Temporal:   temporal,
@@ -235,4 +254,199 @@ func TestReconcileRuns_LeavesEverythingElseAlone(t *testing.T) {
 	res, err = f.r.Reconcile(f.ctx)
 	require.NoError(t, err)
 	require.Zero(t, res.Closed, "the pass is idempotent")
+}
+
+// ---- runs Temporal has purged (hand-back decision 10) ----------------------
+//
+// NotFound is what a run past the namespace's retention answers, and also what
+// every run answers from a wrong address or namespace. A row closes as expired
+// only when all three hold: Temporal answered NotFound for it, the same pass
+// proved this Temporal holds this deployment's runs, and the row started longer
+// ago than the retention Temporal reports plus a margin.
+
+// startedAgo backdates a row, as a run that began that long ago.
+func (f *reconcileFixture) startedAgo(t *testing.T, tenant, inst uuid.UUID, ago time.Duration) {
+	t.Helper()
+	_, err := f.db.Super.Exec(f.ctx, `
+		UPDATE workflow_instances SET started_at = now() - make_interval(secs => $3)
+		 WHERE tenant_id = $1 AND id = $2`, tenant, inst, ago.Seconds())
+	require.NoError(t, err)
+}
+
+// endedRecently is a row closed two hours ago, well inside the retention.
+func (f *reconcileFixture) endedRecently(t *testing.T, tenant, user uuid.UUID, runID string) uuid.UUID {
+	t.Helper()
+	inst := f.seedRun(t, tenant, user, "completed", runID)
+	_, err := f.db.Super.Exec(f.ctx, `
+		UPDATE workflow_instances SET completed_at = now() - interval '2 hours'
+		 WHERE tenant_id = $1 AND id = $2`, tenant, inst)
+	require.NoError(t, err)
+	return inst
+}
+
+// liveRun is a run Temporal still holds: what proves the address is right.
+func (f *reconcileFixture) liveRun(t *testing.T, tenant, user uuid.UUID) uuid.UUID {
+	t.Helper()
+	inst := f.seedRun(t, tenant, user, "running", "run-live-"+uuid.NewString()[:8])
+	f.temporal.runs[workflowIDOf(inst)] = fakeRun{status: enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING}
+	return inst
+}
+
+func requireExpired(t *testing.T, got reconciledRow) {
+	t.Helper()
+	require.Equal(t, "failed", got.status, "an ending nobody recorded is not a success")
+	require.NotNil(t, got.outcome)
+	require.Equal(t, "expired", *got.outcome)
+	require.NotNil(t, got.errMsg)
+	require.Contains(t, *got.errMsg, "purged")
+	require.NotNil(t, got.completedAt)
+	require.Zero(t, got.openTasks, "nobody can act on it any more")
+}
+
+func requireStillRunning(t *testing.T, got reconciledRow) {
+	t.Helper()
+	require.Equal(t, "running", got.status)
+	require.Nil(t, got.outcome)
+	require.Nil(t, got.completedAt)
+	require.Equal(t, 1, got.openTasks)
+}
+
+func TestReconcileRuns_ExpiresARunTemporalPurged(t *testing.T) {
+	f := newReconcileFixture(t)
+	tenant, user := f.tenant(t)
+	live := f.liveRun(t, tenant, user)
+	f.startedAgo(t, tenant, live, 30*24*time.Hour) // a live run is never old enough to close
+	purged := f.seedRun(t, tenant, user, "running", "run-purged")
+	f.startedAgo(t, tenant, purged, 10*24*time.Hour)
+
+	res, err := f.r.Reconcile(f.ctx)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Expired)
+	require.Zero(t, res.Unknown)
+	requireExpired(t, f.row(t, tenant, purged))
+	requireStillRunning(t, f.row(t, tenant, live))
+
+	res, err = f.r.Reconcile(f.ctx)
+	require.NoError(t, err)
+	require.Zero(t, res.Expired, "the pass is idempotent")
+}
+
+// The guard against a wrong address: nothing in the pass resolved, so NotFound
+// proves nothing about the run.
+func TestReconcileRuns_PurgedLookingRunStaysWhenNothingProvesTheAddress(t *testing.T) {
+	f := newReconcileFixture(t)
+	tenant, user := f.tenant(t)
+	a := f.seedRun(t, tenant, user, "running", "run-a")
+	b := f.seedRun(t, tenant, user, "running", "run-b")
+	f.startedAgo(t, tenant, a, 10*24*time.Hour)
+	f.startedAgo(t, tenant, b, 40*24*time.Hour)
+
+	res, err := f.r.Reconcile(f.ctx)
+
+	require.NoError(t, err)
+	require.Zero(t, res.Expired)
+	require.Equal(t, 2, res.Unknown)
+	requireStillRunning(t, f.row(t, tenant, a))
+	requireStillRunning(t, f.row(t, tenant, b))
+}
+
+// A run whose row says it ended recently is one Temporal must still hold. Its
+// answer proves the address when no open run is live.
+func TestReconcileRuns_ARecentlyEndedRunProvesTheAddress(t *testing.T) {
+	f := newReconcileFixture(t)
+	tenant, user := f.tenant(t)
+	purged := f.seedRun(t, tenant, user, "running", "run-purged")
+	f.startedAgo(t, tenant, purged, 10*24*time.Hour)
+	ended := f.endedRecently(t, tenant, user, "run-ended")
+	f.temporal.runs[workflowIDOf(ended)] = fakeRun{status: enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, result: "approved"}
+
+	res, err := f.r.Reconcile(f.ctx)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Expired)
+	requireExpired(t, f.row(t, tenant, purged))
+	require.Equal(t, "completed", f.row(t, tenant, ended).status, "the probe only reads")
+}
+
+// A probe only counts when Temporal holds it: an ended row Temporal does not
+// know proves nothing either.
+func TestReconcileRuns_AProbeTemporalDoesNotKnowProvesNothing(t *testing.T) {
+	f := newReconcileFixture(t)
+	tenant, user := f.tenant(t)
+	purged := f.seedRun(t, tenant, user, "running", "run-purged")
+	f.startedAgo(t, tenant, purged, 10*24*time.Hour)
+	f.endedRecently(t, tenant, user, "run-ended-unknown")
+
+	res, err := f.r.Reconcile(f.ctx)
+
+	require.NoError(t, err)
+	require.Zero(t, res.Expired)
+	requireStillRunning(t, f.row(t, tenant, purged))
+}
+
+// Without the namespace's retention there is no age that proves a purge.
+func TestReconcileRuns_PurgedLookingRunStaysWhenTheNamespaceCannotBeRead(t *testing.T) {
+	for name, set := range map[string]func(*fakeTemporal){
+		"describe fails": func(ft *fakeTemporal) { ft.nsErr = serviceerror.NewUnavailable("frontend down") },
+		"no retention":   func(ft *fakeTemporal) { ft.retention = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newReconcileFixture(t)
+			set(f.temporal)
+			tenant, user := f.tenant(t)
+			f.liveRun(t, tenant, user)
+			purged := f.seedRun(t, tenant, user, "running", "run-purged")
+			f.startedAgo(t, tenant, purged, 365*24*time.Hour)
+
+			res, err := f.r.Reconcile(f.ctx)
+
+			require.NoError(t, err)
+			require.Zero(t, res.Expired)
+			require.Equal(t, 1, res.Unknown)
+			requireStillRunning(t, f.row(t, tenant, purged))
+		})
+	}
+}
+
+// The retention is Temporal's, not a constant here: with 30 days a 10-day-old
+// row is too young, and a 40-day-old one is not.
+func TestReconcileRuns_AgeIsMeasuredAgainstTheNamespaceRetention(t *testing.T) {
+	f := newReconcileFixture(t)
+	f.temporal.retention = 30 * 24 * time.Hour
+	tenant, user := f.tenant(t)
+	f.liveRun(t, tenant, user)
+	young := f.seedRun(t, tenant, user, "running", "run-young")
+	f.startedAgo(t, tenant, young, 10*24*time.Hour)
+	inMargin := f.seedRun(t, tenant, user, "running", "run-margin")
+	f.startedAgo(t, tenant, inMargin, 30*24*time.Hour+time.Hour) // past retention, not past the margin
+	old := f.seedRun(t, tenant, user, "running", "run-old")
+	f.startedAgo(t, tenant, old, 40*24*time.Hour)
+
+	res, err := f.r.Reconcile(f.ctx)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Expired)
+	require.Equal(t, 2, res.Unknown)
+	requireStillRunning(t, f.row(t, tenant, young))
+	requireStillRunning(t, f.row(t, tenant, inMargin))
+	requireExpired(t, f.row(t, tenant, old))
+}
+
+// Only NotFound expires a row: a run Temporal could not be asked about, however
+// old, stays as it is.
+func TestReconcileRuns_AnUnreadableOldRunIsNotExpired(t *testing.T) {
+	f := newReconcileFixture(t)
+	tenant, user := f.tenant(t)
+	f.liveRun(t, tenant, user)
+	unreadable := f.seedRun(t, tenant, user, "running", "run-unreadable")
+	f.startedAgo(t, tenant, unreadable, 365*24*time.Hour)
+	f.temporal.runs[workflowIDOf(unreadable)] = fakeRun{askErr: serviceerror.NewUnavailable("shard busy")}
+
+	res, err := f.r.Reconcile(f.ctx)
+
+	require.NoError(t, err)
+	require.Zero(t, res.Expired)
+	require.Equal(t, 1, res.Errors)
+	requireStillRunning(t, f.row(t, tenant, unreadable))
 }

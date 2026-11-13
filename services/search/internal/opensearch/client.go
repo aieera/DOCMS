@@ -177,6 +177,78 @@ func (c *RealClient) Delete(ctx context.Context, tenantID, documentID string) er
 	return nil
 }
 
+// ScrollDocumentIDs pages through the id of every document in the tenant's
+// index, pageSize at a time, handing each page to fn. A scroll is a snapshot
+// taken when it opens, so fn may delete what it is given. A tenant with no
+// index has nothing to page through.
+func (c *RealClient) ScrollDocumentIDs(ctx context.Context, tenantID string, pageSize int, fn func(ids []string) error) error {
+	idx := indexName(tenantID)
+	b, err := json.Marshal(map[string]any{
+		"size":    pageSize,
+		"_source": false,
+		"sort":    []any{"_doc"},
+		"query":   map[string]any{"match_all": map[string]any{}},
+	})
+	if err != nil {
+		return err
+	}
+	resp, err := c.raw.do(ctx, http.MethodPost, fmt.Sprintf("/%s/_search?scroll=2m&routing=%s", idx, tenantID), bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("open scroll on %s: %d %s", idx, resp.StatusCode, string(raw[:min(len(raw), 500)]))
+	}
+	var page map[string]any
+	if err = json.Unmarshal(raw, &page); err != nil {
+		return fmt.Errorf("open scroll on %s: %w", idx, err)
+	}
+	scrollID, _ := page["_scroll_id"].(string)
+	defer func() {
+		if scrollID != "" {
+			// Best effort: an abandoned scroll expires by itself.
+			_, _ = c.raw.doJSON(context.WithoutCancel(ctx), http.MethodDelete, "/_search/scroll",
+				map[string]any{"scroll_id": []string{scrollID}})
+		}
+	}()
+	for {
+		ids := hitIDs(page)
+		if len(ids) == 0 {
+			return nil
+		}
+		if fnErr := fn(ids); fnErr != nil {
+			return fnErr
+		}
+		page, err = c.raw.doJSON(ctx, http.MethodPost, "/_search/scroll",
+			map[string]any{"scroll": "2m", "scroll_id": scrollID})
+		if err != nil {
+			return err
+		}
+		if next, _ := page["_scroll_id"].(string); next != "" {
+			scrollID = next
+		}
+	}
+}
+
+func hitIDs(page map[string]any) []string {
+	hits, _ := page["hits"].(map[string]any)
+	list, _ := hits["hits"].([]any)
+	ids := make([]string, 0, len(list))
+	for _, h := range list {
+		if m, ok := h.(map[string]any); ok {
+			if id, ok := m["_id"].(string); ok && id != "" {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
 // Search runs the full query and returns parsed hits + facets.
 func (c *RealClient) Search(ctx context.Context, tenantID string, query map[string]any) (*RawSearchResult, error) {
 	idx := indexName(tenantID)

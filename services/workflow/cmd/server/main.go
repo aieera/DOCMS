@@ -34,6 +34,10 @@ import (
 const serviceName = "workflow"
 const taskQueue = "vaultdms-workflow"
 
+// temporalNamespace is the namespace this service starts its runs in, and so
+// the one whose retention the run reconciler reads.
+const temporalNamespace = client.DefaultNamespace
+
 var version = "dev"
 
 func main() {
@@ -75,7 +79,7 @@ func main() {
 	defer nc.Close()
 
 	// ---- Temporal ----------------------------------------------------------
-	tc, err := client.Dial(client.Options{HostPort: cfg.TemporalAddr})
+	tc, err := client.Dial(client.Options{HostPort: cfg.TemporalAddr, Namespace: temporalNamespace})
 	if err != nil {
 		log.Fatal(ctx).Err(err).Msg("temporal connect")
 	}
@@ -134,11 +138,19 @@ func main() {
 
 	// Rows whose run ended without closing them. Read-mostly, and safe with
 	// several replicas: see activities.RunReconciler.
-	go (&activities.RunReconciler{Activities: acts, Temporal: tc}).Run(ctx, time.Hour)
+	go (&activities.RunReconciler{
+		Activities: acts, Temporal: activities.TemporalRunsFor(tc, temporalNamespace),
+	}).Run(ctx, time.Hour)
 
 	// ---- Service layer -----------------------------------------------------
 	repo := repository.New(pool)
 	svc := service.New(service.Config{Repo: repo, Temporal: tc, Logger: *log.Z()})
+
+	// New content during review: the document service closes the run's row
+	// and asks for the Temporal run to end (hand-back decision 4).
+	if err := service.NewApprovalCancelConsumer(js, svc, *log.Z()).Start(ctx); err != nil {
+		log.Error(ctx).Err(err).Msg("approval cancel consumer: subscribe failed; a run whose document took new content keeps its Temporal run until it ends")
+	}
 
 	// ---- Health ------------------------------------------------------------
 	hs := health.NewServerWithMeta("workflow", cfg.Region, pool, rdb, nc, nil)

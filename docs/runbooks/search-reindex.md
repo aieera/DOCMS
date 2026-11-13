@@ -115,8 +115,18 @@ the full search projection from source of truth, per live document:
 
 Each document is emitted as a `dms.document.reindexed.v1` event through
 the **transactional outbox** (never a direct NATS publish); the search
-indexer full-replaces the index doc from it. Batched at 200 docs per
-transaction; safe to re-run (idempotent upserts).
+indexer full-replaces the index doc from it, but only while Postgres still
+has a live row for it (a reindexed or created event for a document deleted
+since removes it instead). Batched at 200 docs per transaction; safe to
+re-run (idempotent upserts).
+
+A **whole-tenant** pass then emits one `dms.search.reconcile_requested.v1`.
+Search pages through the tenant's index and removes every index doc whose
+document is deleted or gone in Postgres, so one pass repairs drift both
+ways. It removes nothing if it cannot see any `documents` row for the tenant
+(a role or tenant-context fault would make every document look gone); look
+for `reconcile: the tenant shows no documents rows` in the search log. A
+single-document pass does not reconcile.
 
 ## Running it
 
@@ -176,7 +186,8 @@ from `.env`, and NATS monitoring is on `http://127.0.0.1:8222`.
    author / lifecycle facets have non-empty bucket values.
 5. Lifecycle: the facet matches
    `SELECT lifecycle_state, count(*) FROM documents WHERE tenant_id='…' AND deleted_at IS NULL GROUP BY 1`.
-   If the index counts more, see the note on deleted documents below.
+   If the index still counts more, the reconcile did not run: check the search
+   log (see How it works).
 
 ## Notes
 
@@ -187,10 +198,12 @@ from `.env`, and NATS monitoring is on `http://127.0.0.1:8222`.
   OCR re-emits content when it completes.
 - The event subject is covered by the `DOC_EVENTS` stream binding
   (`dms.document.>`), so no NATS topology change is needed.
-- **A pass only writes live documents.** An index doc whose row has since been
-  deleted stays and keeps counting. Compare the `_id`s in the index with
-  `SELECT id FROM documents WHERE tenant_id='…' AND deleted_at IS NULL`, and
-  delete the extras from the index, with `?routing=<tenant-uuid>` on the call.
+- **A whole-tenant pass also removes deleted documents** from the index (see
+  How it works). The search log line `reconcile: index docs with no live row
+  removed` gives the count. Before this, the orphan sweep (version-less uploads
+  older than 24 h) deleted documents without an event, and a delete handled
+  before its document's created event was lost; both left documents counted
+  in Reports.
 - **A pass drops `custom_metadata` from the index.** It is a full replace and
   the event does not carry the field, so searching by a metadata value stops
   finding a document until its metadata is next edited. Check first on a tenant

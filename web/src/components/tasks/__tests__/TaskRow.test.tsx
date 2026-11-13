@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
@@ -504,5 +504,20 @@ describe('TaskRow kebab', () => {
     expect(checkbox(markDone())).not.toHaveAttribute('aria-busy')
     call.resolve(task({ status: 'in_progress' }))
     await waitFor(() => expect(checkbox(markDone())).not.toHaveAttribute('aria-disabled'))
+  })
+})
+
+// QA 2026-11-07: "+971…" read "…971+" in Arabic. A phone number in a task's title or description
+// is held left to right as one unit (BidiText), in an RTL page as anywhere.
+describe('TaskRow in an RTL page', () => {
+  beforeEach(() => document.documentElement.setAttribute('dir', 'rtl'))
+  afterEach(() => document.documentElement.removeAttribute('dir'))
+
+  it('holds a phone number in the title and the description left to right', () => {
+    renderRow(task({ title: 'اتصل بالمورد +971 55 808 6462', description: 'الرقم البديل 04 123 4567' }))
+    const title = screen.getByTestId('task-open-t-1')
+    expect(title.querySelector('bdi[dir="ltr"]')?.textContent).toBe('+971 55 808 6462')
+    expect(title).toHaveTextContent('اتصل بالمورد +971 55 808 6462')
+    expect(meta().querySelector('bdi[dir="ltr"]')?.textContent).toBe('04 123 4567')
   })
 })

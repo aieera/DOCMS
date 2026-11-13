@@ -170,6 +170,60 @@ func TestUploadPolicy_SignedCopyIsNotHeldToTheSizeLimit(t *testing.T) {
 	requireValidationError(t, err, "1 KB")
 }
 
+// signedUpload runs the signing pipeline's upload: initiate and complete both
+// carry the signed-copy marker unless completeUnmarked.
+func (h *completeHarness) signedUpload(t *testing.T, filename, mime string, data []byte, completeUnmarked bool) (*InitiateUploadResult, error) {
+	t.Helper()
+	res, err := h.svc.InitiateUpload(h.ctx, InitiateUploadInput{
+		TenantID: h.tenant, UserID: uuid.Must(uuid.NewV7()),
+		Filename: filename, MimeType: mime, SizeBytes: int64(len(data)), SignedCopy: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	putObject(t, h, res.StorageBucket, res.StorageKey, data)
+	_, err = h.svc.CompleteUpload(h.ctx, CompleteUploadInput{TenantID: h.tenant, UploadID: res.UploadID, SignedCopy: !completeUnmarked})
+	return res, err
+}
+
+// Owner decision 7 follow-up: a tenant whose type lists leave out PDF would
+// lose every seal, since the sealed copy is a PDF. The signing pipeline's
+// copy is exempt from the lists as it is from the size limit, at both ends,
+// and only when it is a PDF: the marker admits nothing else.
+func TestUploadPolicy_SignedCopyIsNotHeldToTheTypeLists(t *testing.T) {
+	h := newHarness(t, harnessConfig{})
+	setPolicy(t, h, policy{mimes: []string{"image/png"}, exts: []string{".png"}})
+	signed := append([]byte("%PDF-1.7\n"), bytes.Repeat([]byte("x"), 512)...)
+
+	_, err := h.signedUpload(t, "sealed.pdf", "application/pdf", signed, false)
+	require.NoError(t, err, "the signed copy must be stored")
+
+	// The same PDF from anyone else is refused, at initiate...
+	_, err = h.initiate(t, "sealed.pdf", "application/pdf", len(signed))
+	requireValidationError(t, err, "not allowed")
+	// ...and at complete for a session the marker did not reach.
+	res, err := h.signedUpload(t, "sealed2.pdf", "application/pdf", signed, true)
+	requireValidationError(t, err, "not allowed")
+	var status string
+	require.NoError(t, h.pool.QueryRow(h.ctx,
+		`SELECT status FROM upload_sessions WHERE tenant_id=$1 AND id=$2`, h.tenant, res.UploadID).Scan(&status))
+	require.Equal(t, "failed", status)
+
+	// The marker does not admit what is not a PDF: a declared other type...
+	_, err = h.signedUpload(t, "notes.txt", "text/plain", []byte("plain text"), false)
+	requireValidationError(t, err, "not allowed")
+	// ...nor bytes that are not a PDF under a PDF's name and type.
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	f, err := w.Create("payload.bin")
+	require.NoError(t, err)
+	_, err = f.Write(bytes.Repeat([]byte("x"), 512))
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	_, err = h.signedUpload(t, "fake.pdf", "application/pdf", buf.Bytes(), false)
+	requireValidationError(t, err, "not allowed")
+}
+
 // staleSizeS3 reports one size at the first stat and another from then on, the
 // way a bucket does when the still-valid presigned URL overwrites the object
 // between CompleteUpload's stat and its read.

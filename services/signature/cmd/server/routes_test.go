@@ -60,6 +60,7 @@ func TestSignatureAPI_NoSession401WithForgedHeaders(t *testing.T) {
 		{http.MethodPost, fmt.Sprintf("/api/v1/signatures/requests/%s/sign/%s?token=x", reqID, signerID)},
 		{http.MethodPost, "/api/v1/signatures/requests/" + reqID + "/cancel"},
 		{http.MethodPost, "/api/v1/signatures/verify-bytes"},
+		{http.MethodGet, "/api/v1/signatures/documents/" + docID + "/versions/" + reqID + "/verification"},
 		{http.MethodPost, "/api/v1/signatures/requests/" + reqID + "/in-person/sign"},
 		{http.MethodPost, "/api/v1/signatures/qes/start"},
 		{http.MethodGet, "/api/v1/signatures/qes/return?session=s&state=s&code=c"},

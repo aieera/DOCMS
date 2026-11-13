@@ -49,6 +49,7 @@ export const EVENT_TYPES = [
   'workflow.step_assigned',
   'signature.requested',
   'signature.completed',
+  'signature.cancelled',
   'document.shared',
   'document.version_uploaded',
 ] as const

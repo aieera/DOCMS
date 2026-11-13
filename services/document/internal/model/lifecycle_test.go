@@ -31,7 +31,8 @@ func TestValidateTransition(t *testing.T) {
 		{"retained -> restore = active", model.StateRetained, model.ActionRestore, model.StateActive, false},
 		{"active -> revise = draft", model.StateActive, model.ActionRevise, model.StateDraft, false},
 		{"draft -> revise (invalid)", model.StateDraft, model.ActionRevise, "", true},
-		{"in_review -> revise (invalid)", model.StateInReview, model.ActionRevise, "", true},
+		// New content during an approval run's review (hand-back decision 4).
+		{"in_review -> revise = draft", model.StateInReview, model.ActionRevise, model.StateDraft, false},
 		{"archived -> dispose = disposed", model.StateArchived, model.ActionDispose, model.StateDisposed, false},
 
 		// legal hold: enterable from every non-disposed state

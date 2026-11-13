@@ -5,6 +5,7 @@ package service
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/aieera/sedoc/services/auth/internal/model"
@@ -32,7 +33,7 @@ func TestValidateEmail(t *testing.T) {
 func TestValidatePassword(t *testing.T) {
 	ok := []string{"Abcdef1@abcdef", "Aa1!aaaaaaaa", "Zz9$zzzzzzzz"}
 	for _, p := range ok {
-		require.NoError(t, validatePassword(p), p)
+		require.NoError(t, validatePasswordAgainst(DefaultPasswordPolicy, p), p)
 	}
 	bad := map[string]string{
 		"short":      "short1A!",
@@ -41,9 +42,11 @@ func TestValidatePassword(t *testing.T) {
 		"no_digit":   "Abcdefx!abcdef",
 		"no_special": "Abcdef1abcdef1",
 		"too_long":   string(make([]byte, 200)),
+		// 73..128 bytes used to pass here and then 500 in bcrypt (BB-641).
+		"over_bcrypt_limit": "Aa1!" + strings.Repeat("x", 100),
 	}
 	for name, p := range bad {
-		require.Error(t, validatePassword(p), name)
+		require.Error(t, validatePasswordAgainst(DefaultPasswordPolicy, p), name)
 	}
 }
 

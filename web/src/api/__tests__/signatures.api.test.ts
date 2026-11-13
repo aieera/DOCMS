@@ -74,6 +74,20 @@ describe('signatures API — ids-only contract', () => {
     expect(body).not.toHaveProperty('doc_hash_sha256')
   })
 
+  // The in-app invitation links to the page with no token: the signed-in
+  // signer is authorized by their session, and no empty token is sent.
+  it('recordSignature without a token sends no token parameter', async () => {
+    let url = ''
+    server.use(
+      http.post('*/api/v1/signatures/requests/:id/sign/:signerId', ({ request }) => {
+        url = request.url
+        return HttpResponse.json({ status: 'signed' })
+      }),
+    )
+    await recordSignature({ request_id: 'r-1', signer_id: 'sg-1', svg_path: 'M0 0', device_kind: 'desktop' })
+    expect(new URL(url).searchParams.has('token')).toBe(false)
+  })
+
   it('signInPerson sends no client hash', async () => {
     let body: Record<string, unknown> = {}
     server.use(

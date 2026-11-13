@@ -193,7 +193,7 @@ func TestSignatureRoutes_413OverLimit(t *testing.T) {
 // without opening the file, and nothing called it. POST /signatures/verify-bytes
 // is the verifier: a route that claims validity unchecked must not come back.
 func TestVerifyByDocumentRouteIsGone(t *testing.T) {
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/signatures/verify/"+uuid.NewString(), http.NoBody)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/signatures/verify/"+uuid.NewString(), http.NoBody)
 	if _, pattern := newMux(t).Handler(r); pattern != "" {
 		t.Fatalf("route still mounted as %q", pattern)
 	}

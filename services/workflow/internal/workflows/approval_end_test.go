@@ -325,7 +325,7 @@ func TestRunEnd_PreChangeHistoryWithAFailedWriteKeepsTheOldEnd(t *testing.T) {
 func TestRunEnd_CancelLandingWhileTheOutcomeIsApplied(t *testing.T) {
 	rec := newEndRecorder()
 	env := newLifecycleEnv(rec)
-	env.OnActivity("SetDocumentLifecycle", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+	env.OnActivity("SetDocumentLifecycleForRun", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		After(time.Minute).Return(nil)
 	signalAt(env, approve("legal"))
 	env.RegisterDelayedCallback(env.CancelWorkflow, 30*time.Second)

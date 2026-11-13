@@ -15,7 +15,7 @@ import (
 // live stack produced for the QA finding "the verifier cannot read the
 // signer's output": one in-person ceremony (signer revision + organizational
 // seal) through the DSS sidecar with its dev key, PAdES-B-B. Its only text is
-// a throwaway test agreement, so it needs no sanitising, and sanitising would
+// a throwaway test agreement, so it needs no sanitizing, and sanitizing would
 // break the very signatures it exists to exercise.
 const qaSealedSHA256 = "915c999a1b4755cbacbc461b93fcfa15a6f55824d097c8f3306d30327dc7daff"
 

@@ -3,17 +3,20 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { Notification } from '@/types/api'
+import { useAuthStore } from '@/store/authStore'
+import type { Notification, User } from '@/types/api'
 import { useOpenNotification } from '../useOpenNotification'
 
-const { navigate, getDocument, toastError } = vi.hoisted(() => ({
+const { navigate, getDocument, getRequest, toastError } = vi.hoisted(() => ({
   navigate: vi.fn(),
   getDocument: vi.fn(),
+  getRequest: vi.fn(),
   toastError: vi.fn(),
 }))
 
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
 vi.mock('@/api/documents', () => ({ getDocument }))
+vi.mock('@/api/signatures', () => ({ getRequest }))
 vi.mock('sonner', () => ({ toast: { error: toastError } }))
 
 const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111'
@@ -63,6 +66,55 @@ describe('useOpenNotification', () => {
 
     expect(toastError).toHaveBeenCalledOnce()
     expect(navigate).not.toHaveBeenCalled()
+  })
+
+  // services/signature: an invitation links to the request; the signing page
+  // is the reader's own signer row on it (no token: the session is theirs).
+  describe('a signing invitation', () => {
+    const REQUEST_ID = '33333333-3333-4333-8333-333333333333'
+    const request = {
+      id: REQUEST_ID, document_id: DOCUMENT_ID,
+      signers: [
+        { id: 'sg-done', email: 'me@x.test', status: 'signed' },
+        { id: 'sg-other', email: 'other@x.test', status: 'pending' },
+        { id: 'sg-me', email: 'Me@X.test', status: 'pending' },
+      ],
+    }
+    beforeEach(() => {
+      useAuthStore.setState({ user: { id: 'u-1', email: 'me@x.test' } as User })
+      getRequest.mockResolvedValue(request)
+      getDocument.mockResolvedValue({ id: DOCUMENT_ID, workspace_id: WORKSPACE_ID })
+    })
+
+    it('opens the signing page as the reader\'s pending signer', async () => {
+      await open(notification({ resource_type: 'signature_request', resource_id: REQUEST_ID }))
+
+      expect(getRequest).toHaveBeenCalledWith(REQUEST_ID, { suppressErrorToast: true })
+      expect(navigate).toHaveBeenCalledExactlyOnceWith({
+        to: '/sign/$requestId/$signerId',
+        params: { requestId: REQUEST_ID, signerId: 'sg-me' },
+      })
+    })
+
+    it('opens the document once the reader has nothing left to sign', async () => {
+      useAuthStore.setState({ user: { id: 'u-2', email: 'someone@x.test' } as User })
+
+      await open(notification({ resource_type: 'signature_request', resource_id: REQUEST_ID }))
+
+      expect(navigate).toHaveBeenCalledExactlyOnceWith({
+        to: '/workspaces/$workspaceId/documents/$documentId',
+        params: { workspaceId: WORKSPACE_ID, documentId: DOCUMENT_ID },
+      })
+    })
+
+    it('says so when the request cannot be read', async () => {
+      getRequest.mockRejectedValue(new Error('404'))
+
+      await open(notification({ resource_type: 'signature_request', resource_id: REQUEST_ID }))
+
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/signature request could not be opened/i))
+      expect(navigate).not.toHaveBeenCalled()
+    })
   })
 
   it('sends a task to the tasks page', async () => {

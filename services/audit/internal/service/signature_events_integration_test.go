@@ -39,6 +39,7 @@ func TestAuditConsumer_SignatureEventsLandOnTheDocument(t *testing.T) {
 		"dms.signature.signed.v1",
 		"dms.signature.completed.v1",
 		"dms.signature.applied.v1",
+		"dms.signature.cancelled.v1",
 	}
 	for _, subject := range subjects {
 		env, err := json.Marshal(map[string]any{

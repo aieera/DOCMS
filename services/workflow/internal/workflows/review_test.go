@@ -61,6 +61,9 @@ func (*stubActivities) DelegateTask(_ context.Context, _, _ string, _ int, _ str
 func (*stubActivities) SetDocumentLifecycle(_ context.Context, _, _, _ string) error {
 	return nil
 }
+func (*stubActivities) SetDocumentLifecycleForRun(_ context.Context, _, _, _, _ string) error {
+	return nil
+}
 func (*stubActivities) PublishEvent(_ context.Context, _, _ string, _ map[string]string) error {
 	return nil
 }

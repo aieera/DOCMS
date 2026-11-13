@@ -66,8 +66,9 @@ export async function createRequest(input: {
   return data
 }
 
-export async function getRequest(id: string): Promise<SignatureRequest> {
-  const { data } = await api.get<SignatureRequest>(`/signatures/requests/${id}`)
+// `suppressErrorToast` (client-side only): for a caller that reports the failure itself.
+export async function getRequest(id: string, opts?: { suppressErrorToast?: boolean }): Promise<SignatureRequest> {
+  const { data } = await api.get<SignatureRequest>(`/signatures/requests/${id}`, opts as Parameters<typeof api.get>[1])
   return data
 }
 
@@ -82,16 +83,18 @@ export interface RecordSignatureInput {
 
 // recordSignature posts the captured biometric path to the per-signer
 // endpoint. S-13: the per-signer token from the signing link
-// (/sign/{req}/{signer}?token=…) proves the caller is that signer — the
-// server answers 401 without it. S-14: no client-computed document hash
-// is sent; the document is identified by the request's own version.
+// (/sign/{req}/{signer}?token=…) proves the caller is that signer. Without
+// one (the in-app invitation's link), the server accepts only the signed-in
+// account whose address is the signer's, and answers 401 otherwise. S-14: no
+// client-computed document hash is sent; the document is identified by the
+// request's own version.
 export async function recordSignature(
-  input: RecordSignatureInput & { token: string },
+  input: RecordSignatureInput & { token?: string },
 ): Promise<void> {
   await api.post(
     `/signatures/requests/${encodeURIComponent(input.request_id)}/sign/${encodeURIComponent(input.signer_id)}`,
     { svg_path: input.svg_path, device_kind: input.device_kind },
-    { params: { token: input.token } },
+    { params: input.token ? { token: input.token } : undefined },
   )
 }
 
@@ -305,6 +308,9 @@ export interface PAdESSignatureInfo {
   chain_valid: boolean
   timestamp_valid: boolean
   tamper_evident: boolean
+  // The signer's certificate is itself a configured trust anchor (this server's own signer): a
+  // trust anchor is not checked for revocation, so cert_status is valid without OCSP or CRL.
+  trust_anchor?: boolean
   reason?: string
   location?: string
   errors?: string[]
@@ -321,8 +327,10 @@ export interface PAdESReport {
 }
 
 // validatePDF posts the raw file bytes to /signatures/verify-bytes
-// and returns the structured report. `suppressErrorToast` (client-side
-// only): for a caller that shows the failure in its own way.
+// and returns the structured report: for a file that is not stored. A
+// stored version is validated by the server (validateVersion).
+// `suppressErrorToast` (client-side only): for a caller that shows the
+// failure in its own way.
 export async function validatePDF(
   pdf: Blob | ArrayBuffer,
   opts?: { suppressErrorToast?: boolean },
@@ -335,15 +343,25 @@ export async function validatePDF(
   return data
 }
 
-// validateCurrentVersion runs the document's current version through
-// the verifier, whatever kind of file it is: the report says when it
-// is not a PDF.
-export async function validateCurrentVersion(
+// validateVersion asks the server to validate a stored version, whatever kind of file it is (the
+// report says when it is not a PDF). The server reads the bytes itself, as the caller, so the file
+// no longer travels to the browser and back.
+export async function validateVersion(
   documentId: string,
+  versionId: string,
   opts?: { suppressErrorToast?: boolean },
 ): Promise<PAdESReport> {
-  const { data } = await api.get<Blob>(`/documents/${documentId}/content`, { ...opts, responseType: 'blob' })
-  return validatePDF(data, opts)
+  const { data } = await api.get<PAdESReport>(
+    `/signatures/documents/${encodeURIComponent(documentId)}/versions/${encodeURIComponent(versionId)}/verification`,
+    opts as Parameters<typeof api.get>[1],
+  )
+  return data
+}
+
+// isPdfMime: only a PDF can be signed (owner decision 6; the server refuses the rest).
+export function isPdfMime(mime: string | undefined): boolean {
+  const base = (mime ?? '').split(';')[0].trim().toLowerCase()
+  return base === 'application/pdf' || base === 'application/x-pdf'
 }
 
 // SIGNATURE_TYPE_DESCRIPTIONS feeds the type-selector UI.

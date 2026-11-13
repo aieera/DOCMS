@@ -6,6 +6,7 @@
 // ArrayBuffer fields don't JSON-serialize, so we convert
 // arrayBuffer ↔ base64url at the boundary.
 
+import type { PasswordChangeOutcome } from './auth'
 import { SILENT, type CallOptions } from './callOptions'
 import { api } from './client'
 import { stripSessionToken } from '@/lib/stripSessionToken'
@@ -174,7 +175,7 @@ export async function loginWithPasskey(input: { tenant_slug: string; email: stri
   const cred = (await navigator.credentials.get(decodeRequestOptions(begin.data.options))) as PublicKeyCredential | null
   if (!cred) throw new DOMException('Passkey selection cancelled', 'NotAllowedError')
 
-  const finish = await api.post<{ user: unknown; expires_at?: string }>(
+  const finish = await api.post<{ user: unknown; expires_at?: string } & PasswordChangeOutcome>(
     '/auth/webauthn/login/finish',
     {
       session_token: begin.data.session_token,

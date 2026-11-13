@@ -337,6 +337,29 @@ func (r *Repository) MarkInstanceCancelled(ctx context.Context, tenantID, id, ac
 	})
 }
 
+// HoldsPendingTask reports whether assigneeID holds a pending task of the
+// instance: the step the run is waiting on, assigned to the approver it waits
+// for (after delegation and escalation, which reassign the task).
+func (r *Repository) HoldsPendingTask(ctx context.Context, tenantID, instanceID, assigneeID string) (bool, error) {
+	inst, err := uuid.Parse(instanceID)
+	if err != nil {
+		return false, nil
+	}
+	who, err := uuid.Parse(assigneeID)
+	if err != nil {
+		return false, nil
+	}
+	var holds bool
+	err = r.runTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT EXISTS (
+			    SELECT 1 FROM workflow_tasks
+			     WHERE tenant_id = $1 AND instance_id = $2 AND assignee_id = $3
+			       AND status = 'pending')`, tenantID, inst, who).Scan(&holds)
+	})
+	return holds, err
+}
+
 // ListActiveInstances returns every non-terminal instance for the
 // tenant. Used by the admin panel's active-instances table.
 func (r *Repository) ListActiveInstances(ctx context.Context, tenantID string) ([]*model.WorkflowInstance, error) {

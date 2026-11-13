@@ -39,10 +39,10 @@ export function WorkflowKeptTab() {
 }
 
 export function SignaturesTab() {
-  const { documentId } = useViewer()
+  const { documentId, versionId, doc } = useViewer()
   return (
     <InspectorSection data-testid="signatures-tab">
-      <SignaturesPanel documentId={documentId} />
+      <SignaturesPanel documentId={documentId} versionId={versionId} mimeType={doc.mime_type} />
     </InspectorSection>
   )
 }

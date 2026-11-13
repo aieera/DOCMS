@@ -3,8 +3,10 @@
 // Coverage:
 //   1. Badge renders the correct tone for valid / indeterminate /
 //      tampered / unsigned / not-a-PDF reports.
-//   2. Re-validate fetches the document bytes, POSTs them to
-//      /signatures/verify-bytes and updates the badge in place.
+//   2. Re-validate asks the server to validate the stored version
+//      (GET /signatures/documents/{id}/versions/{versionId}/verification;
+//      the file no longer round-trips through the browser) and updates
+//      the badge in place.
 //   3. LTV-age pill shows the human label.
 //
 // Drives the real SignatureValidityBadge where the app renders it: the
@@ -21,6 +23,8 @@ import { mockViewerHotPath } from './support/viewerMocks'
 const TENANT = 't-1'
 const WORKSPACE = 'w-1'
 const DOC = '00000000-0000-0000-0000-000000000abc'
+// The server-side validator of the document's current version (v-1 in mountBadge).
+const VERIFICATION = `**/api/v1/signatures/documents/${DOC}/versions/v-1/verification`
 
 const baseAuth = async (page: import('@playwright/test').Page) => {
   // The viewer's hot path, first: the catch-all abort (later routes win), the watermark status and
@@ -41,7 +45,7 @@ test.describe('Journey 54 — PAdES validity badge', () => {
   })
 
   test('renders Valid tone for a clean LTV report', async ({ page }) => {
-    await page.route('**/api/v1/signatures/verify-bytes', (r) =>
+    await page.route(VERIFICATION, (r) =>
       r.fulfill({
         status: 200, contentType: 'application/json',
         body: JSON.stringify({
@@ -56,8 +60,6 @@ test.describe('Journey 54 — PAdES validity badge', () => {
           }],
         }),
       }))
-    await page.route(`**/api/v1/documents/${DOC}/content`, (r) =>
-      r.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from('%PDF-test') }))
 
     await mountBadge(page)
     await page.getByTestId('signature-revalidate').click()
@@ -67,7 +69,7 @@ test.describe('Journey 54 — PAdES validity badge', () => {
   })
 
   test('renders Indeterminate tone when cert expired since signing', async ({ page }) => {
-    await page.route('**/api/v1/signatures/verify-bytes', (r) =>
+    await page.route(VERIFICATION, (r) =>
       r.fulfill({
         status: 200, contentType: 'application/json',
         body: JSON.stringify({
@@ -77,8 +79,6 @@ test.describe('Journey 54 — PAdES validity badge', () => {
                          chain_valid: true, timestamp_valid: true, tamper_evident: true }],
         }),
       }))
-    await page.route(`**/api/v1/documents/${DOC}/content`, (r) =>
-      r.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from('%PDF') }))
 
     await mountBadge(page)
     await page.getByTestId('signature-revalidate').click()
@@ -87,7 +87,7 @@ test.describe('Journey 54 — PAdES validity badge', () => {
   })
 
   test('renders Invalid tone on tamper', async ({ page }) => {
-    await page.route('**/api/v1/signatures/verify-bytes', (r) =>
+    await page.route(VERIFICATION, (r) =>
       r.fulfill({
         status: 200, contentType: 'application/json',
         body: JSON.stringify({
@@ -97,8 +97,6 @@ test.describe('Journey 54 — PAdES validity badge', () => {
                          chain_valid: true, timestamp_valid: false, tamper_evident: false }],
         }),
       }))
-    await page.route(`**/api/v1/documents/${DOC}/content`, (r) =>
-      r.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from('%PDF') }))
 
     await mountBadge(page)
     await page.getByTestId('signature-revalidate').click()
@@ -107,7 +105,7 @@ test.describe('Journey 54 — PAdES validity badge', () => {
   })
 
   test('renders Unsigned for a PDF with no signature', async ({ page }) => {
-    await page.route('**/api/v1/signatures/verify-bytes', (r) =>
+    await page.route(VERIFICATION, (r) =>
       r.fulfill({
         status: 200, contentType: 'application/json',
         body: JSON.stringify({
@@ -115,8 +113,6 @@ test.describe('Journey 54 — PAdES validity badge', () => {
           errors: ['no_signatures'], parsed_at: new Date().toISOString(),
         }),
       }))
-    await page.route(`**/api/v1/documents/${DOC}/content`, (r) =>
-      r.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from('%PDF') }))
 
     await mountBadge(page)
     await expect(page.getByTestId('signature-validity-badge')).toHaveAttribute('data-tone', 'unsigned')
@@ -124,7 +120,7 @@ test.describe('Journey 54 — PAdES validity badge', () => {
   })
 
   test('never reads a non-PDF as tampered', async ({ page }) => {
-    await page.route('**/api/v1/signatures/verify-bytes', (r) =>
+    await page.route(VERIFICATION, (r) =>
       r.fulfill({
         status: 200, contentType: 'application/json',
         body: JSON.stringify({
@@ -132,8 +128,6 @@ test.describe('Journey 54 — PAdES validity badge', () => {
           errors: ['not_a_pdf'], parsed_at: new Date().toISOString(),
         }),
       }))
-    await page.route(`**/api/v1/documents/${DOC}/content`, (r) =>
-      r.fulfill({ status: 200, contentType: 'image/jpeg', body: Buffer.from('not a pdf') }))
 
     await mountBadge(page)
     await expect(page.getByTestId('signature-validity-badge')).toHaveAttribute('data-tone', 'not_pdf')

@@ -189,6 +189,7 @@ func auditAction(action string, data map[string]any) string {
 // its aggregate, and the resource's trail keeps one row per occurrence.
 var linkOnlyResource = map[string]bool{
 	"dms.notify.signature_completed.v1": true, // beside dms.signature.completed.v1
+	"dms.notify.signature_cancelled.v1": true, // beside dms.signature.cancelled.v1
 }
 
 // eventResource is what an event is filed under. Resource type/id: prefer

@@ -13,6 +13,10 @@ indicators, cursor positions, share-link live state.
   online.
 - Sticky-session routed by ingress cookie affinity — a given user's
   connections always land on the same pod while the cookie is valid.
+- Save a note's text as a document version automatically once its room
+  has had no edits for 3 minutes, also after every client has left
+  (`src/note-autosave.js`), as the user who edited it, through the
+  document service's `POST /internal/v1/notes/{id}/versions`.
 
 ## API surface
 
@@ -44,6 +48,11 @@ connected clients.
 - `WS_PORT` (default 8083)
 - `REDIS_URL` (scheme-less `host:port`)
 - `AUTH_SERVICE_URL` (e.g. `http://auth:8080`)
+- `DOCUMENT_SERVICE_URL` (default `http://document:8080`): permissions,
+  comments, and the automatic note save
+- `SEDOC_INTERNAL_API_KEY`: the shared internal-service key the automatic
+  note save presents. Without it notes are saved only by the editor's Save
+  button (logged once at the first attempt).
 
 ## Running locally
 

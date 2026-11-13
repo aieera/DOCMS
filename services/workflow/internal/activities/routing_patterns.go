@@ -238,7 +238,7 @@ func (a *Activities) EmitStepTransition(ctx context.Context, tenantID string, t 
 	aggID := parseUUIDOrNew(t.InstanceID)
 	return database.WithTenantTx(ctx, a.Pool, tenantUUID, func(tx pgx.Tx) error {
 		// Temporal's cancel carries no identity, so the workflow cannot name
-		// who cancelled. CancelInstance left that on the row before cancelling.
+		// who cancelled. CancelInstance left that on the row before it canceled.
 		if t.Outcome == "cancel" && t.ActorID == "" {
 			err := tx.QueryRow(ctx,
 				`SELECT COALESCE(result->>'cancelled_by', '') FROM workflow_instances WHERE tenant_id = $1 AND id = $2`,

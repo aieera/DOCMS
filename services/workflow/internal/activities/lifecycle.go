@@ -34,6 +34,9 @@ const (
 	ErrTypeLegalHold                  = "LegalHold"
 	ErrTypeInvalidLifecycleTransition = "InvalidLifecycleTransition"
 	ErrTypeDocumentNotFound           = "DocumentNotFound"
+	// ErrTypeRunClosed: SetDocumentLifecycleForRun was asked to approve for a
+	// run whose own row is already closed.
+	ErrTypeRunClosed = "RunClosed"
 )
 
 // SubjectDocumentStateChanged is the event the document service emits for
@@ -195,6 +198,25 @@ func planRetention(from, target string) ([]lifecycleHop, bool) {
 // retry after a lost completion idempotent. Signature unchanged so
 // in-flight workflow histories still decode.
 func (a *Activities) SetDocumentLifecycle(ctx context.Context, tenantID, documentID, state string) error {
+	return a.setDocumentLifecycle(ctx, tenantID, "", documentID, state)
+}
+
+// SetDocumentLifecycleForRun is SetDocumentLifecycle for the run instanceID,
+// with one more refusal (hand-back decision 4): an approval (state active)
+// whose run's own workflow_instances row is already closed is refused with a
+// non-retryable ErrTypeRunClosed and nothing is written. The document service
+// closes the row, in the version's transaction, when new content arrives
+// during review; the run's approval was given to content that is no longer
+// the document's. The row is read after the document's row lock, in a
+// statement of its own, so that transaction either committed first (and is
+// seen) or waits behind this one. Going back to draft is never refused: it
+// approves nothing, and a cancel closes the row before the run ends. No row
+// yet is not a closed row (StartInstance writes it after the run starts).
+func (a *Activities) SetDocumentLifecycleForRun(ctx context.Context, tenantID, instanceID, documentID, state string) error {
+	return a.setDocumentLifecycle(ctx, tenantID, instanceID, documentID, state)
+}
+
+func (a *Activities) setDocumentLifecycle(ctx context.Context, tenantID, instanceID, documentID, state string) error {
 	tenantUUID, err := uuid.Parse(tenantID)
 	if err != nil {
 		return fmt.Errorf("tenant_id: %w", err)
@@ -212,6 +234,11 @@ func (a *Activities) SetDocumentLifecycle(ctx context.Context, tenantID, documen
 		}
 		if holdErr := refuseIfHeld(ctx, tx, tenantUUID, docUUID, current, documentID, state); holdErr != nil {
 			return holdErr
+		}
+		if state == "active" && instanceID != "" {
+			if closedErr := refuseIfRunClosed(ctx, tx, tenantUUID, instanceID, documentID); closedErr != nil {
+				return closedErr
+			}
 		}
 
 		hops, ok := planLifecycle(current, state)
@@ -324,6 +351,35 @@ func refuseIfHeld(ctx context.Context, tx pgx.Tx, tenantID, docID uuid.UUID, sta
 		return temporal.NewNonRetryableApplicationError(
 			fmt.Sprintf("document %s is under legal hold; lifecycle change to %s refused", documentID, target),
 			ErrTypeLegalHold, nil)
+	}
+	return nil
+}
+
+// refuseIfRunClosed returns a non-retryable ErrTypeRunClosed when the run's
+// workflow_instances row exists and is closed. An instance id that is not a
+// uuid names no row.
+func refuseIfRunClosed(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, instanceID, documentID string) error {
+	inst, err := uuid.Parse(instanceID)
+	if err != nil {
+		return nil
+	}
+	var status, why string
+	err = tx.QueryRow(ctx, `
+		SELECT status, COALESCE(error_message, '') FROM workflow_instances
+		 WHERE tenant_id = $1 AND id = $2`, tenantID, inst).Scan(&status, &why)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read run: %w", err)
+	}
+	switch status {
+	case "completed", "failed", "cancelled":
+		msg := fmt.Sprintf("run %s for document %s is %s; its approval is not applied", instanceID, documentID, status)
+		if why != "" {
+			msg += ": " + why
+		}
+		return temporal.NewNonRetryableApplicationError(msg, ErrTypeRunClosed, nil)
 	}
 	return nil
 }

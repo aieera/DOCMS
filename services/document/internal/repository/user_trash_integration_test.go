@@ -13,9 +13,9 @@
 // destroy content an admin may need back — silently, because the member's
 // UI would look identical either way.
 //
-// Run with:
+// Run with (self-contained, a disposable migrated Postgres):
 //
-//	go test -tags integration ./services/document/internal/repository/...
+//	go test -tags integration -run UserTrash ./internal/repository/...   (from services/document)
 
 package repository
 
@@ -47,36 +47,14 @@ func seedTrashDoc(ctx context.Context, t *testing.T, tx pgx.Tx, tenantID, worksp
 }
 
 func TestUserTrash_ClearHidesFromOwnerButNotAdmin(t *testing.T) {
-	pool := mustOpenPool(t)
-	defer pool.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	f := newRepoFixture(t)
+	ctx, cancel := context.WithTimeout(f.ctx, 30*time.Second)
 	defer cancel()
 
 	repo := &documentRepo{}
+	tenantID, workspaceID, folderID, alice, bob := f.tenant, f.workspace, f.folder, f.alice, f.bob
 
-	var (
-		tenantID    uuid.UUID
-		workspaceID uuid.UUID
-		folderID    uuid.UUID
-		alice       uuid.UUID
-		bob         uuid.UUID
-	)
-	// Find a tenant that has a workspace, a folder and two distinct users.
-	row := pool.QueryRow(ctx, `
-		SELECT w.tenant_id, w.id, f.id,
-		       (SELECT id FROM users u WHERE u.tenant_id = w.tenant_id ORDER BY u.created_at     LIMIT 1),
-		       (SELECT id FROM users u WHERE u.tenant_id = w.tenant_id ORDER BY u.created_at DESC LIMIT 1)
-		  FROM workspaces w
-		  JOIN folders f ON f.tenant_id = w.tenant_id AND f.workspace_id = w.id
-		 WHERE (SELECT count(*) FROM users u WHERE u.tenant_id = w.tenant_id) >= 2
-		 LIMIT 1`)
-	if err := row.Scan(&tenantID, &workspaceID, &folderID, &alice, &bob); err != nil {
-		t.Skipf("no seed tenant with 2+ users available: %v", err)
-	}
-
-	// Everything runs in one tx that is always rolled back, so the test
-	// leaves no residue in the shared dev database.
-	tx, err := pool.Begin(ctx)
+	tx, err := f.pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}

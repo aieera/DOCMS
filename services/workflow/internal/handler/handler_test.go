@@ -107,7 +107,7 @@ func postDefinition(t *testing.T, body string) *httptest.ResponseRecorder {
 	mux := http.NewServeMux()
 	h.Register(mux)
 	tenant, user := uuid.New(), uuid.New()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/workflows/definitions", bytes.NewBufferString(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/workflows/definitions", bytes.NewBufferString(body))
 	ctx := auth.WithUser(req.Context(), auth.UserInfo{ID: user, TenantID: tenant, Role: "member"})
 	req = req.WithContext(auth.SetTenantID(ctx, tenant))
 	w := httptest.NewRecorder()
@@ -228,6 +228,32 @@ func TestDefinitionWriteErrorMapping(t *testing.T) {
 	for _, tc := range cases {
 		w := httptest.NewRecorder()
 		h.writeDefinitionWriteError(w, tc.err, "update")
+		if w.Code != tc.want {
+			t.Errorf("%v: got %d, want %d", tc.err, w.Code, tc.want)
+		}
+		if strings.Contains(w.Body.String(), "10.0.0.5") {
+			t.Errorf("%v: response leaks internals: %s", tc.err, w.Body.String())
+		}
+	}
+}
+
+// A refused step decision says why with its own status: not the current
+// approver 403, a closed run 409, not a decision 400, an unknown run 404.
+func TestSignalStepErrorMapping(t *testing.T) {
+	h := &Handler{log: zerolog.Nop()}
+	cases := []struct {
+		err  error
+		want int
+	}{
+		{service.ErrNotCurrentApprover, http.StatusForbidden},
+		{service.ErrRunEnded, http.StatusConflict},
+		{service.ErrInvalidDecision, http.StatusBadRequest},
+		{service.ErrNotFound, http.StatusNotFound},
+		{errors.New("temporal: dial tcp 10.0.0.5:7233"), http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		w := httptest.NewRecorder()
+		h.writeSignalError(w, tc.err)
 		if w.Code != tc.want {
 			t.Errorf("%v: got %d, want %d", tc.err, w.Code, tc.want)
 		}

@@ -514,8 +514,8 @@ func (s *Service) linkBlobVersion(ctx context.Context, tx pgx.Tx, tenantID, user
 		return nil
 	}
 	// A real new version from here on, so the record and WORM gates apply.
-	if err := s.guard.AssertNotLockedTx(ctx, tx, tenantID, docID); err != nil {
-		return err
+	if lockErr := s.guard.AssertNotLockedTx(ctx, tx, tenantID, docID); lockErr != nil {
+		return lockErr
 	}
 	blob, err := s.guard.ClaimBlobTx(ctx, tx, tenantID, userID, blobID)
 	if err != nil {

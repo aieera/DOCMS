@@ -32,18 +32,19 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*model.User, 
 	if err != nil {
 		return nil, err
 	}
-	if err := validatePassword(in.Password); err != nil {
-		return nil, err
-	}
 	displayName, err := validateDisplayName(in.DisplayName)
 	if err != nil {
 		return nil, err
 	}
 
-	// Tenant lookup is outside any tenant-scoped transaction.
+	// Tenant lookup is outside any tenant-scoped transaction. It comes before
+	// the password check because the tenant's policy decides what is acceptable.
 	org, err := s.users.FindOrganizationBySlug(ctx, s.pool, in.TenantSlug)
 	if err != nil || org == nil {
 		return nil, vdmserr.Validation("tenant_slug", "unknown tenant")
+	}
+	if verr := s.validatePasswordFor(ctx, org.ID, in.Password); verr != nil {
+		return nil, verr
 	}
 
 	hash, err := bcryptHash(in.Password)

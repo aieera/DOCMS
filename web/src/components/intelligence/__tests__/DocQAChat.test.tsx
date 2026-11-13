@@ -7,8 +7,10 @@ import i18n from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/api/doc-qa', () => ({ getQAHistory: vi.fn(), streamQA: vi.fn() }))
+vi.mock('@/api/ai-disclosure', () => ({ getAIDisclosure: vi.fn() }))
 
 import { getQAHistory, streamQA, type Citation, type QAStreamEvent } from '@/api/doc-qa'
+import { getAIDisclosure } from '@/api/ai-disclosure'
 import { DocQAChat } from '@/components/intelligence/DocQAChat'
 import { AXE_MODES, expectNoAxeViolations, inMode } from '@/test/axe'
 import { renderWithProviders } from '@/test/renderWithProviders'
@@ -51,6 +53,13 @@ beforeEach(() => {
   vi.mocked(streamQA).mockReset()
   vi.mocked(getQAHistory).mockReset()
   vi.mocked(getQAHistory).mockResolvedValue({ conversations: [] } as never)
+  vi.mocked(getAIDisclosure).mockResolvedValue({
+    air_gapped: false,
+    automatic_llm_allowed: true,
+    default: { provider: 'openai', model: 'openai/gpt-4o', external: true },
+    translation: { enabled: true, provider: 'openai', model: 'openai/gpt-4o', external: true },
+    ner_llm: { enabled: false, provider: 'anthropic', model: 'claude-haiku-4-5', external: true },
+  })
 })
 
 afterEach(async () => {
@@ -64,6 +73,12 @@ describe('<DocQAChat> the question box', () => {
     expect(box()).toHaveAttribute('rows', '3')
     expect(box()).toHaveAttribute('placeholder', 'e.g. Summarize the first chapter')
     expect(screen.getByText('Ask a question to start. Answers cite the document.')).toBeInTheDocument()
+  })
+
+  it('says where the question goes, by the Ask button', async () => {
+    renderWithProviders(<DocQAChat documentId="doc-1" />)
+    expect(await screen.findByTestId('ai-data-notice')).toHaveTextContent(
+      'Your question and excerpts from this document are sent to OpenAI (gpt-4o) to answer.')
   })
 
   it('keeps Ask off until there is a question', async () => {

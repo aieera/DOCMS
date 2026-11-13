@@ -33,6 +33,7 @@ import (
 	"github.com/aieera/sedoc/pkg/signing/tsp"
 	"github.com/aieera/sedoc/pkg/storage"
 	"github.com/aieera/sedoc/services/signature/internal/handler"
+	"github.com/aieera/sedoc/services/signature/internal/pades"
 	"github.com/aieera/sedoc/services/signature/internal/repository"
 	"github.com/aieera/sedoc/services/signature/internal/service"
 	"github.com/aieera/sedoc/services/signature/internal/signer"
@@ -151,6 +152,21 @@ func main() {
 	// DEC-17 — QES start and e-sign send read the request's own version bytes
 	// from the document service (as the calling user), never client bytes.
 	svc.AddDocumentFetcher(docHTTP, os.Getenv("SEDOC_INTERNAL_API_KEY"), os.Getenv("SEDOC_GATEWAY_SECRET"))
+
+	// ADR 0072 / owner decision 6 — PAdES trust anchors added to the system
+	// roots, so this server's own seals can read valid. A configured bundle
+	// that cannot be read is fatal: running without the trust the operator
+	// asked for would turn every seal into "signer not verified" silently.
+	trustRoots, terr := service.LoadPAdESTrustRoots(os.Getenv("SEDOC_PADES_TRUST_ROOTS"))
+	if terr != nil {
+		log.Fatal(ctx).Err(terr).Str("path", os.Getenv("SEDOC_PADES_TRUST_ROOTS")).Msg("pades trust roots")
+	}
+	for _, c := range trustRoots {
+		fp := sha256.Sum256(c.Raw)
+		log.Info(ctx).Str("subject", c.Subject.String()).Str("sha256", hex.EncodeToString(fp[:])).
+			Time("not_after", c.NotAfter).Bool("ca", c.IsCA).Msg("pades trust anchor")
+	}
+	svc.ConfigurePAdES(pades.VerifierOptions{ExtraRoots: trustRoots})
 	log.Info(ctx).Str("signer", os.Getenv("SEDOC_SIGNER")).Str("doc_http", docHTTP).Bool("tsa_configured", tsaURL != "").Str("seal_level", string(sealLevel)).Msg("server-seal pipeline wired")
 
 	// ADR 0025 increment 2 — auto-seal on workflow signature completion. The

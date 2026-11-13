@@ -569,7 +569,7 @@ test.describe('RTL regressions pinned by name', () => {
     const box = await page.evaluate(() => {
       const header = document.querySelector('header[role="banner"]')
       const kbd = header?.querySelector('kbd')
-      const form = kbd?.closest('[data-testid="header-search-trigger"]')
+      const form = kbd?.closest('[data-testid="header-search-bar"]')
       if (!kbd || !form) return null
       const k = kbd.getBoundingClientRect()
       const f = form.getBoundingClientRect()

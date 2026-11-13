@@ -9,7 +9,7 @@
 import { test, expect, type Page } from '@playwright/test'
 
 import { mockAskRich } from './support/ask-mocks'
-import { AUTH_PAGES, openAuthPage, openSettingsPage, SETTINGS_PAGES, settleAuthCard, settlePage } from './support/auth-pages'
+import { AUTH_PAGES, openAuthPage, openSettingsPage, RESET_TOKEN, SETTINGS_PAGES, settleAuthCard, settlePage } from './support/auth-pages'
 import { forceDark, scan, scanArabicContrast } from './support/axe'
 import { ARABIC_NAME, INDEMNITY, LONG_NAME, mockClauses, row, seed, uuid } from './support/clauses-mocks'
 import { FILE, FOLDER, MSA_TITLE, mockExplorer } from './support/explorer-mocks'
@@ -267,11 +267,11 @@ async function mockUsers(page: Page) {
   })))
 }
 
-// ---- Command palette (spec SP1 8.2) ----------------------------------------
+// ---- Header search dropdown (the field in the header, its list under it) ----
 // Scanned OPEN and populated: the default view is three lists - recent
 // searches (browser storage), saved searches (the server) and Go to (the
 // sidebar's nav) - and each draws its own row shape (a recent search is a
-// three-option grid row with Save and Remove icons), so an empty palette
+// three-option grid row with Save and Remove icons), so an empty dropdown
 // would leave most of that unscanned.
 async function mockPalette(page: Page) {
   await page.addInitScript(() => {
@@ -287,14 +287,14 @@ async function mockPalette(page: Page) {
   }])))
 }
 
-// Ctrl+K once the shell (which mounts the palette and its key handler) is on
-// screen; then wait until the dialog holds focus and all three lists are drawn,
-// so the scan never samples the palette mid-open or before its data arrives.
+// Ctrl+K once the shell (which holds the search field and its key handler) is on
+// screen; then wait until the field holds focus and all three lists are drawn,
+// so the scan never samples the dropdown mid-open or before its data arrives.
 async function openPalette(page: Page) {
-  await expect(page.getByTestId('header-search-trigger')).toBeVisible()
+  await expect(page.getByTestId('header-search-bar')).toBeVisible()
   await page.keyboard.press('Control+k')
-  await expect(page.getByTestId('command-palette')).toBeVisible()
-  await expect(page.getByTestId('command-palette-input')).toBeFocused()
+  await expect(page.getByTestId('search-dropdown')).toBeVisible()
+  await expect(page.getByTestId('header-search-input')).toBeFocused()
   await expect(page.getByTestId('palette-group-recent')).toBeVisible()
   await expect(page.getByTestId('palette-group-saved')).toBeVisible()
   await expect(page.getByTestId('suggest-group-nav')).toBeVisible()
@@ -679,14 +679,31 @@ test.describe('Journey 70 — accessibility (axe AA)', () => {
     await scan(page, '/ dashboard, search down')
   })
 
-  // The shell's command palette, open over the page (Ctrl+K). Dark and Arabic
+  // The header's search dropdown, open under its field (Ctrl+K). Dark and Arabic
   // scans of the same view are in their own describe blocks below.
-  test('shell with the command palette open', async ({ page }) => {
+  test('shell with the search dropdown open', async ({ page }) => {
     await mockCore(page)
     await mockPalette(page)
     await page.goto('/')
     await openPalette(page)
-    await scan(page, '/ with the command palette open')
+    await scan(page, '/ with the search dropdown open')
+  })
+
+  // Below the wide breakpoint the header's search is an icon button; pressing it lays the
+  // field over the header row (with a close button) and the dropdown spans the viewport
+  // under it. Scanned open at the phone width, where that layout is drawn.
+  test('phone: the search field over the header row, dropdown open', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await mockCore(page)
+    await mockPalette(page)
+    await page.goto('/')
+    await page.getByTestId('header-search-open').click()
+    await expect(page.getByTestId('search-dropdown')).toBeVisible()
+    await expect(page.getByTestId('header-search-input')).toBeFocused()
+    await expect(page.getByTestId('header-search-close')).toBeVisible()
+    await expect(page.getByTestId('palette-group-saved')).toBeVisible()
+    await expect(page.getByTestId('suggest-group-nav')).toBeVisible()
+    await scan(page, '/ phone, search field open')
   })
 
   // ---- Unauthenticated routes ------------------------------------------
@@ -822,13 +839,13 @@ test.describe('Journey 70 — accessibility (axe AA, dark palette)', () => {
     await scan(page, 'dark /admin/users')
   })
 
-  test('dark: shell with the command palette open', async ({ page }) => {
+  test('dark: shell with the search dropdown open', async ({ page }) => {
     await mockCore(page)
     await mockPalette(page)
     await page.goto('/')
     await openPalette(page)
     await forceDark(page)
-    await scan(page, 'dark / with the command palette open')
+    await scan(page, 'dark / with the search dropdown open')
   })
 
   test('dark: login', async ({ page }) => {
@@ -864,7 +881,7 @@ test.describe('Journey 70 — accessibility (axe AA, dark palette)', () => {
 
 // Arabic (RTL). The same populated dashboard with every card mirrored: the
 // translated copy is longer and set in IBM Plex Sans Arabic, and the chart
-// axes and progress fills run from the inline start. The command palette is
+// axes and progress fills run from the inline start. The header search dropdown is
 // scanned open as well. Light palette.
 test.describe('Journey 70 — accessibility (axe AA, Arabic RTL)', () => {
   test('rtl: dashboard (populated)', async ({ page }) => {
@@ -926,9 +943,9 @@ test.describe('Journey 70 — accessibility (axe AA, Arabic RTL)', () => {
     await scan(page, 'rtl / shared with me (documents, folders, the People card)')
   })
 
-  // The palette open in Arabic: the translated placeholder, headings and
-  // hints, the Save / Remove icons at the row's inline end.
-  test('rtl: shell with the command palette open', async ({ page }) => {
+  // The dropdown open in Arabic: the translated placeholder and headings,
+  // the Save / Remove icons at the row's inline end.
+  test('rtl: shell with the search dropdown open', async ({ page }) => {
     await page.context().addCookies([{ name: 'dms_locale', value: 'ar', url: 'http://localhost:4173' }])
     await mockCore(page)
     await mockPalette(page)
@@ -937,7 +954,7 @@ test.describe('Journey 70 — accessibility (axe AA, Arabic RTL)', () => {
     await expect(page.locator('html')).toHaveAttribute('lang', 'ar')
     await openPalette(page)
     await page.evaluate(() => document.fonts.ready)
-    await scan(page, 'rtl / with the command palette open')
+    await scan(page, 'rtl / with the search dropdown open')
   })
 })
 
@@ -1122,8 +1139,9 @@ test.describe('Journey 70 — accessibility: knowledge pages', () => {
 })
 
 // Sign-in and My settings (SP6). Every sign-in step (start, password, SSO, the MFA picker, the code and
-// the recovery code), the three link pages (accept invite, forgot, reset: the last two are the "ask your
-// administrator" state while `auth.passwordReset` is off, BB-604) and the four settings sections, with Notifications once more with its unsaved-changes bar open, at the widths the spec
+// the recovery code, and "Choose a new password" after a password an administrator set), the three link pages (accept invite, forgot, reset: forgot is the "ask your
+// administrator" state while `auth.passwordReset` is off, BB-604; reset is its form) and the four
+// settings sections, with Notifications once more with its unsaved-changes bar open, at the widths the spec
 // names (1440, 1180, 390), in light, dark and Arabic. The heights keep the product panel's sample card
 // laid out at the two wide widths (it hides under 760px tall: at 1280x720 the quick scans above never
 // draw it, so its contrast was never measured). Each state is opened by support/auth-pages.ts, which
@@ -1166,4 +1184,159 @@ for (const { width, height } of IDENTITY_VIEWPORTS) {
       }
     })
   }
+}
+
+// Admin password management (2026-11-08): the tenant's password policy page, the users table's Reset
+// password dialog, the create-user dialog with its "must choose a new password" box, and the sign-in's
+// "Choose a new password" step, in light and in Arabic (RTL). The step's quiet state is scanned with
+// the other sign-in steps in the matrix above (it is one of AUTH_PAGES, so in dark and at the three
+// widths too); what is added here are the states that draw something more: a field refused, a dialog
+// open, a link that is gone. Everything is mocked, so no live gateway is reached. In Arabic each page
+// is scanned twice, as in the matrix: axe never measures contrast on Arabic-only text, so a last pass
+// swaps the letters for Latin ones (scanArabicContrast), which is why every state is its own test.
+const PASSWORD_MODES = ['light', 'rtl'] as const
+
+// A policy that is not the default in each of its kinds: a longer minimum, a class switched off
+// (digit), one on (special) and the forced-change default on.
+const ADMIN_POLICY = {
+  min_length: 14,
+  require_upper: true,
+  require_lower: true,
+  require_digit: false,
+  require_special: true,
+  require_change_on_admin_set: true,
+}
+
+async function mockAdminPolicy(page: Page) {
+  await page.route('**/api/v1/admin/password-policy', (r) => r.fulfill(json(ADMIN_POLICY)))
+}
+
+// The users table with an owner signed in (mockCore) and an ordinary active member to reset. The
+// reset-link route is registered AFTER the users glob, which would otherwise answer it too
+// (`**` spans the slashes), and Playwright tries the last-registered route first.
+async function mockPasswordUsers(page: Page) {
+  await mockCore(page)
+  const at = new Date().toISOString()
+  await page.route('**/api/v1/admin/users**', (r) => r.fulfill(json({
+    users: [
+      { id: 'u-1', email: 'me@example.com', display_name: 'Me', role: 'owner', status: 'active', mfa_enabled: true, created_at: at, last_login_at: at },
+      { id: 'u-2', email: 'bob@example.com', display_name: 'Bob Member', role: 'member', status: 'active', mfa_enabled: false, created_at: at, last_login_at: null },
+    ],
+    next_cursor: '',
+  })))
+  await page.route('**/api/v1/admin/users/u-2/reset-link', (r) => r.fulfill(json({
+    reset_token: RESET_TOKEN,
+    expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+  })))
+  await mockAdminPolicy(page)
+}
+
+// Both scans of a state: axe over everything, then, in Arabic, over the Arabic text it skips.
+async function scanPasswordState(page: Page, mode: 'light' | 'rtl', context: string) {
+  await scan(page, `${mode} ${context}`)
+  if (mode === 'rtl') await scanArabicContrast(page, `${mode} ${context}`)
+}
+
+for (const mode of PASSWORD_MODES) {
+  test.describe(`Journey 70 — accessibility: admin password management, ${mode}`, () => {
+    test('/admin/password-policy: the policy card', async ({ page }) => {
+      await mockCore(page)
+      await mockAdminPolicy(page)
+      await visitKnowledge(page, mode, '/admin/password-policy', async () => {
+        await expect(page.locator('input[type="number"]')).toHaveValue('14')
+        await expect(page.getByRole('switch')).toHaveCount(5)
+      })
+      await scanPasswordState(page, mode, '/admin/password-policy')
+    })
+
+    // A length outside 8..72 is refused where it is typed: the destructive message under the field and
+    // the Save button off.
+    test('/admin/password-policy: the length refused', async ({ page }) => {
+      await mockCore(page)
+      await mockAdminPolicy(page)
+      await visitKnowledge(page, mode, '/admin/password-policy', async () => {
+        await expect(page.locator('input[type="number"]')).toHaveValue('14')
+      })
+      await page.locator('input[type="number"]').fill('3')
+      await expect(page.locator('input[type="number"]')).toHaveAttribute('aria-invalid', 'true')
+      await settle(page)
+      await scanPasswordState(page, mode, '/admin/password-policy with the length refused')
+    })
+
+    // Reset password, from a member's row: the dialog holds the minted link, a copy button, the expiry
+    // and the note that using it signs the user out. The row menu is closed again once the item is chosen.
+    test('/admin/users: the Reset password dialog', async ({ page }) => {
+      await mockPasswordUsers(page)
+      await visitKnowledge(page, mode, '/admin/users', async () => {
+        await expect(page.getByTestId('user-actions-u-2')).toBeVisible()
+      })
+      await page.getByTestId('user-actions-u-2').click()
+      await page.getByTestId('reset-password-u-2').click()
+      const dialog = page.getByRole('dialog')
+      await expect(dialog.locator('input[readonly]')).toHaveValue(new RegExp(`/reset-password\\?token=${RESET_TOKEN}$`))
+      await settle(page)
+      await scanPasswordState(page, mode, '/admin/users Reset password dialog')
+    })
+
+    // Create with password: the "must choose a new password" box, ticked from the tenant's default.
+    test('/admin/users: the create-user dialog with the new box', async ({ page }) => {
+      await mockPasswordUsers(page)
+      await visitKnowledge(page, mode, '/admin/users', async () => {
+        await expect(page.getByTestId('add-user')).toBeVisible()
+      })
+      await page.getByTestId('add-user').click()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByRole('tab').nth(1).click()
+      await expect(dialog.getByRole('checkbox')).toBeChecked()
+      await settle(page)
+      await scanPasswordState(page, mode, '/admin/users create-user dialog (password mode)')
+    })
+
+    // The same dialog with a password under the tenant's minimum: the refusal draws under the field.
+    test('/admin/users: the create-user dialog with the password refused', async ({ page }) => {
+      await mockPasswordUsers(page)
+      await visitKnowledge(page, mode, '/admin/users', async () => {
+        await expect(page.getByTestId('add-user')).toBeVisible()
+      })
+      await page.getByTestId('add-user').click()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByRole('tab').nth(1).click()
+      await expect(dialog.getByRole('checkbox')).toBeChecked()
+      await dialog.locator('input[autocomplete="new-password"]').fill('short')
+      await expect(dialog.locator('input[autocomplete="new-password"]')).toHaveAttribute('aria-invalid', 'true')
+      await settle(page)
+      await scanPasswordState(page, mode, '/admin/users create-user dialog (password refused)')
+    })
+
+    // Choose a new password: a password under the tenant's rules is refused by the page, with its alert
+    // above the fields and the first field marked.
+    test('/login: Choose a new password, a password refused', async ({ page }) => {
+      if (mode === 'rtl') await page.context().addCookies([{ name: 'dms_locale', value: 'ar', url: 'http://localhost:4173' }])
+      await openAuthPage(page, 'change-password')
+      await settlePage(page, mode === 'rtl')
+      await page.locator('input[name="new-password"]').fill('short')
+      await page.locator('input[name="confirm-password"]').fill('short')
+      await page.getByTestId('auth-card').locator('button[type="submit"]').click()
+      await expect(page.getByTestId('auth-alert')).toBeVisible()
+      await expect(page.locator('input[name="new-password"]')).toHaveAttribute('aria-invalid', 'true')
+      await settle(page)
+      await scanPasswordState(page, mode, '/login Choose a new password (refused)')
+    })
+
+    // The token is gone (expired, used or burned): the fields give way to "Sign in again".
+    test('/login: Choose a new password, the token gone', async ({ page }) => {
+      if (mode === 'rtl') await page.context().addCookies([{ name: 'dms_locale', value: 'ar', url: 'http://localhost:4173' }])
+      await openAuthPage(page, 'change-password')
+      await page.route('**/api/v1/auth/password/change-required', (r) =>
+        r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'unauthorized' }) }))
+      await settlePage(page, mode === 'rtl')
+      await page.locator('input[name="new-password"]').fill('Correct-Horse-Battery-9!')
+      await page.locator('input[name="confirm-password"]').fill('Correct-Horse-Battery-9!')
+      await page.getByTestId('auth-card').locator('button[type="submit"]').click()
+      await expect(page.getByTestId('change-sign-in-again')).toBeVisible()
+      await expect(page.getByTestId('auth-alert')).toBeVisible()
+      await settle(page)
+      await scanPasswordState(page, mode, '/login Choose a new password (token gone)')
+    })
+  })
 }

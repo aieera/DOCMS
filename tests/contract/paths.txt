@@ -9,6 +9,8 @@ POST /api/v1/auth/register
 POST /api/v1/auth/logout
 POST /api/v1/auth/mfa/verify
 POST /api/v1/auth/mfa/recovery-codes
+GET /api/v1/auth/password-policy
+POST /api/v1/auth/password/change-required
 
 # Permissions (new in 04b)
 GET /api/v1/permissions/document/{uuid}
@@ -21,6 +23,11 @@ GET /api/v1/admin/users
 POST /api/v1/admin/users/invite
 POST /api/v1/admin/users/{uuid}/suspend
 POST /api/v1/admin/users/{uuid}/reset-mfa
+POST /api/v1/admin/users/{uuid}/reset-link
+
+# Admin password policy
+GET /api/v1/admin/password-policy
+PUT /api/v1/admin/password-policy
 
 # Admin settings (new in 04b)
 GET /api/v1/admin/settings

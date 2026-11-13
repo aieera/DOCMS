@@ -533,6 +533,12 @@ func (s *Service) DeleteDocument(ctx context.Context, tenantID, documentID strin
 	return s.os.Delete(ctx, tenantID, documentID)
 }
 
+// IndexedDocumentIDs pages through the ids of every document in the tenant's
+// index (see opensearch.RealClient.ScrollDocumentIDs).
+func (s *Service) IndexedDocumentIDs(ctx context.Context, tenantID string, pageSize int, fn func(ids []string) error) error {
+	return s.os.ScrollDocumentIDs(ctx, tenantID, pageSize, fn)
+}
+
 // PartialUpdate applies a partial update to an indexed document.
 func (s *Service) PartialUpdate(ctx context.Context, tenantID, documentID string, fields map[string]any) error {
 	return s.os.PartialUpdate(ctx, tenantID, documentID, fields)

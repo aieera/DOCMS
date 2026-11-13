@@ -17,3 +17,15 @@ export function tenantHint(value: unknown): string | undefined {
 export function tenantFromSearch(value: unknown): string | undefined {
   return tenantHint(Number.isSafeInteger(value) ? String(value) : value)
 }
+
+const TENANT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * The tenant id a reset token starts with: tokens are "<tenant_id>.<secret>" (service/password_reset.go).
+ * Only a well-formed id comes back, so the secret half, or a token that has no id in front of it,
+ * is never handed on as a tenant (to a URL, say).
+ */
+export function tenantOfResetToken(token: string): string | null {
+  const id = token.split('.')[0]
+  return token.includes('.') && TENANT_ID_RE.test(id) ? id : null
+}

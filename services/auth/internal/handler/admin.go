@@ -1,4 +1,4 @@
-// Admin HTTP handlers — list/invite/suspend/reset-MFA.
+// Admin HTTP handlers — list/invite/suspend/reset-MFA/reset-link.
 // All routes are mounted at /api/v1/admin/users and wrapped in
 // h.AuthMiddleware + h.RequireRole("admin", "owner").
 package handler
@@ -194,6 +194,9 @@ type createUserRequest struct {
 	Password    string `json:"password"`
 	DisplayName string `json:"display_name"`
 	Role        string `json:"role"`
+	// MustChangePassword is optional: absent decodes to nil, which means
+	// "use the tenant default" (require_change_on_admin_set).
+	MustChangePassword *bool `json:"must_change_password"`
 }
 
 type createUserResponse struct {
@@ -220,6 +223,8 @@ func (h *Handler) CreateUserAdmin(w http.ResponseWriter, r *http.Request) {
 		Role:        req.Role,
 		TenantID:    tenantID,
 		CreatedBy:   actorID,
+
+		MustChangePassword: req.MustChangePassword,
 	})
 	if err != nil {
 		h.writeError(w, r, err)
@@ -324,6 +329,51 @@ func (h *Handler) ResetUserMFAAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- POST /api/v1/admin/users/:id/reset-link ------------------------------
+
+// resetLinkResponse is the whole answer: the token and when it stops working.
+// No URL is built here; the web composes the link from the token.
+type resetLinkResponse struct {
+	ResetToken string `json:"reset_token"`
+	ExpiresAt  string `json:"expires_at"`
+}
+
+// IssueResetLinkAdmin handles POST /api/v1/admin/users/{id}/reset-link
+// (spec §7). The admin gets a single-use, 30-minute reset token for another
+// user and hands it over; nothing is emailed. The actor, tenant and role come
+// from the verified session and never from the request, the target from the
+// path. The token appears only in the success body, so no answer may be
+// cached, success or failure.
+func (h *Handler) IssueResetLinkAdmin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	tenantID, actorID, actorRole, err := requireUser(r)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	targetID, err := parseUserID(r)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	ip, _ := clientMeta(r)
+	link, err := h.svc.IssueAdminResetLink(r.Context(), &service.IssueResetLinkInput{
+		TenantID:  tenantID,
+		ActorID:   actorID,
+		TargetID:  targetID,
+		ActorRole: actorRole,
+		IP:        ip,
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	h.writeJSON(w, http.StatusOK, resetLinkResponse{
+		ResetToken: link.Token,
+		ExpiresAt:  link.ExpiresAt.UTC().Format(time.RFC3339),
+	})
 }
 
 // ---- helpers --------------------------------------------------------------

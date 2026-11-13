@@ -16,7 +16,7 @@ import (
 func TestStorageProxy_RefusedUploadKeepsItsReason(t *testing.T) {
 	for _, refused := range []*vdmserr.Error{vdmserr.ErrUploadExecutable, vdmserr.ErrUploadInfected} {
 		rec := httptest.NewRecorder()
-		writeGRPCErr(rec, httptest.NewRequest(http.MethodPost, "/", nil), vdmserr.ToGRPCError(refused))
+		writeGRPCErr(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil), vdmserr.ToGRPCError(refused))
 
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		var body struct {

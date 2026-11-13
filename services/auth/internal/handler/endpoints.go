@@ -132,6 +132,11 @@ type loginResponse struct {
 	// to render the strongest-first method choice. Empty array means
 	// "TOTP only" (legacy single-factor path).
 	MFAMethods []service.EnrolledMethod `json:"mfa_methods,omitempty"`
+	// Forced change (spec §6): every factor passed but the user must pick a
+	// new password first. No session was issued; the client spends the token
+	// at /auth/password/change-required. Set only by writeError.
+	PasswordChangeRequired bool   `json:"password_change_required,omitempty"`
+	PasswordChangeToken    string `json:"password_change_token,omitempty"`
 }
 
 // Login handles POST /api/v1/auth/login.

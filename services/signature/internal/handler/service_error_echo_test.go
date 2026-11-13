@@ -44,3 +44,13 @@ func TestWriteServiceError_4xxSentinelsKeepTheirMessage(t *testing.T) {
 		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// A signer later in the order is told to wait, not that something broke.
+func TestWriteServiceError_NotYourTurnIs409(t *testing.T) {
+	h := &Handler{log: zerolog.Nop()}
+	rec := httptest.NewRecorder()
+	h.writeServiceError(rec, fmt.Errorf("%w: signer %q signs after the signers in order 1", service.ErrNotYourTurn, "b@test.local"), "x")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "signs after the signers in order 1") {
+		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+	}
+}

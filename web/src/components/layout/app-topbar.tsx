@@ -1,9 +1,8 @@
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { CheckSquare, LogOut, PanelLeft, Search, UserCog } from 'lucide-react'
+import { CheckSquare, LogOut, PanelLeft, UserCog } from 'lucide-react'
 import { useAuthStore } from '@/store/authStore'
-import { useUIStore } from '@/store/uiStore'
 import { useLogout } from '@/hooks/useAuth'
 import { listMyTasks, taskKeys } from '@/api/tasks'
 import { Breadcrumbs } from './breadcrumbs'
@@ -11,14 +10,13 @@ import { CORNER_BADGE } from './cornerBadge'
 import { useRailCollapsed, useToggleRail } from './route-shell'
 import { ThemeToggle } from './theme-toggle'
 import { NotificationsMenu } from '@/components/notifications/NotificationsMenu'
+import { SearchCombobox } from '@/components/search/SearchCombobox'
 import { LanguageSelector } from '@/components/shared/LanguageSelector'
-import { shortcutLabel } from '@/lib/platform'
 import { isolate } from '@/lib/bidi'
 import { initialsOf } from '@/lib/initials'
 import { cn } from '@/lib/cn'
 import { Button, buttonVariants } from '@/components/ui/shadcn/button'
 import { CountPill } from '@/components/ui/CountPill'
-import { Kbd } from '@/components/ui/shadcn/kbd'
 import { Separator } from '@/components/ui/shadcn/separator'
 import {
   DropdownMenu,
@@ -75,12 +73,12 @@ export function AppTopbar({ onOpenMobileNav }: AppTopbarProps) {
       </div>
       <div className="flex-1 shell:hidden" />
 
-      {/* Below the `wide` breakpoint the 260px search trigger gives way to an
-          icon button and the language control drops its text label: with the
-          240px rail beside it, the full cluster overflowed the header from
-          801px up to about 930px. */}
+      {/* Below the `wide` breakpoint the search field (200px, 260px from `xl`) gives
+          way to an icon button that opens it over the header row, and the language
+          control drops its text label: with the 240px rail beside it, the full
+          cluster overflowed the header from 801px up to about 930px. */}
       <div className="flex items-center gap-2">
-        <SearchTrigger />
+        <SearchCombobox />
         <MyTasksBadge />
         <NotificationsMenu />
         <div className="hidden shell:block">
@@ -91,43 +89,6 @@ export function AppTopbar({ onOpenMobileNav }: AppTopbarProps) {
         <UserMenu />
       </div>
     </header>
-  )
-}
-
-// The header's one search control (spec 8.1). It does not take input: typing
-// happens in the command palette, which this opens (Ctrl/Cmd+K and `/` open it
-// from anywhere; the key handling lives with the palette). Below `wide` it is a
-// 36px ghost icon button, which is also how a phone reaches full search through
-// the palette's first option; from `wide` it is an outline box carrying the
-// shortcut chip at the end, 200px up to 1279px so the breadcrumb keeps its room
-// beside the 240px rail, 260px from `xl`. One element, one accessible name.
-function SearchTrigger() {
-  const { t } = useTranslation('common')
-  const setOpen = useUIStore((s) => s.setCommandPaletteOpen)
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon"
-      onClick={() => setOpen(true)}
-      aria-label={t('header.search_documents')}
-      aria-haspopup="dialog"
-      data-testid="header-search-trigger"
-      className={cn(
-        'wide:w-[200px] xl:w-[260px] wide:justify-start wide:border wide:border-input wide:bg-outline-bg',
-        'wide:shadow-xs wide:ps-3 wide:pe-1.5',
-      )}
-    >
-      <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
-      <span className="hidden min-w-0 flex-1 truncate text-start font-normal text-muted-foreground wide:inline">
-        {t('header.search_documents')}
-      </span>
-      {/* dir=ltr: the chord re-ordered under RTL (QA SD-07); a keyboard
-          shortcut is always LTR. Announced by the name above, so hidden from AT. */}
-      <Kbd aria-hidden="true" dir="ltr" className="hidden select-none wide:inline-flex">
-        {shortcutLabel('K')}
-      </Kbd>
-    </Button>
   )
 }
 

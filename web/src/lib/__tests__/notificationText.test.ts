@@ -25,9 +25,13 @@ describe('notificationText in English', () => {
     ['task.overdue', 'Task is overdue', 'Check the contract'],
     ['task.completed', 'Task completed', 'Check the contract'],
     ['workflow.step_assigned', 'Workflow task assigned', 'You have a new workflow task: Approval'],
+    ['workflow.cancelled', 'Approval cancelled', '"report.pdf" v3 was added during review, so its approval was cancelled.'],
     ['saved_search_match', 'New match for "Invoices"', '1 new match in your saved search'],
     ['saved_search_match', 'New matches for "Invoices"', '3 new matches in your saved search'],
     ['report_ready', 'Report "Q3" is ready', '12 rows — open the report to view or export.'],
+    ['signature.requested', 'Signature Requested', 'Please sign "Contract.pdf".'],
+    ['signature.cancelled', 'Signature request cancelled', 'The signature request for "Contract.pdf" was cancelled.'],
+    ['signature.cancelled', 'Signature request cancelled', 'A signature request was cancelled.'],
   ])('reads as the server wrote it: %s %s %s', (type, title, body) => {
     const text = notificationText(row(type, title, body))
     expect(text.body.replace(/[⁦-⁩]/g, '')).toBe(body)
@@ -67,9 +71,33 @@ describe('notificationText in Arabic', () => {
     expect(body).not.toMatch(/is ready/)
   })
 
+  // Hand-back decision 4: the initiator of a run that new content cancelled hears of it in-app.
+  it('translates a cancelled approval, keeping the file name isolated', () => {
+    const { title, body } = notificationText(
+      row('workflow.cancelled', 'Approval cancelled', '"report.pdf" v3 was added during review, so its approval was cancelled.'),
+    )
+    expect(title).toBe(arCommon.notif_text.title.approval_cancelled)
+    expect(body).toContain(isolate('report.pdf'))
+    expect(body).toContain(formatNumber(3))
+    expect(body).not.toMatch(/during review/)
+  })
+
   it('keeps a user\'s own words, the task\'s title and a comment, untouched', () => {
     expect(notificationText(row('task.overdue', 'Task is overdue', 'Check the contract')).body).toBe('Check the contract')
     expect(notificationText(row('comment.mention', 'You were mentioned in a comment', 'see p. 3')).body).toBe('see p. 3')
+  })
+
+  // services/signature lifecycle_events.go: the invitation and the cancel name the document.
+  it('says a signing invitation and a cancel in the language', () => {
+    const asked = notificationText(row('signature.requested', 'Signature Requested', 'Please sign "Contract.pdf".'))
+    expect(asked.title).toBe(arCommon.notif_text.title.signature_requested)
+    expect(asked.body).toBe(arCommon.notif_text.body.sign_titled.replace('{{file}}', isolate('Contract.pdf')))
+
+    const cancelled = notificationText(row('signature.cancelled', 'Signature request cancelled', 'The signature request for "Contract.pdf" was cancelled.'))
+    expect(cancelled.title).toBe(arCommon.notif_text.title.signature_cancelled)
+    expect(cancelled.body).toBe(arCommon.notif_text.body.signature_cancelled.replace('{{file}}', isolate('Contract.pdf')))
+    expect(notificationText(row('signature.cancelled', 'Signature request cancelled', 'A signature request was cancelled.')).body)
+      .toBe(arCommon.notif_text.body.signature_cancelled_untitled)
   })
 
   it('isolates an address so it stays left to right', () => {

@@ -90,6 +90,33 @@ export async function createNote(
   return data
 }
 
+/** The version that holds a note's saved text. `created` is false when the text was already the
+ *  current version's: no version was made, and `version_id` names that one. */
+export interface NoteVersionSaved {
+  version_id: string
+  version_number: number
+  created: boolean
+  created_at: string
+}
+
+/**
+ * Saves a note's (or wiki page's) text as its next version: the document service uploads it as
+ * markdown through storage and writes the version like any upload (owner decision 5). A refusal
+ * (legal hold, record, WORM, no edit right) rejects with the server's reason.
+ */
+export async function saveNoteVersion(
+  documentId: string,
+  input: { content: string; base_version_id?: string },
+  opts?: { suppressErrorToast?: boolean },
+) {
+  const { data } = await api.post<NoteVersionSaved>(
+    `/notes/${documentId}/versions`,
+    input,
+    opts as Parameters<typeof api.post>[2],
+  )
+  return data
+}
+
 // `suppressErrorToast`: the upload flow reports its own failure ("<file> — <reason>"), so the
 // client's generic toast would be a second message for the same thing (SD-08). Client-side only.
 export async function createVersion(

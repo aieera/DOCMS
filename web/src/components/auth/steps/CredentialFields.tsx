@@ -41,9 +41,12 @@ export function CredentialFields({ c, f }: { c: SignInController; f: CredentialF
 }
 
 // Kinds whose words live outside `auth:error.*`. A refused TOTP code says what My settings says for
-// the same server answer (T14), so it is that one key.
+// the same server answer (T14), so it is that one key. The only password the server refuses on this
+// page is the change step's (`password_policy`), which it answers alike for the tenant's rules and for
+// the temporary password reused, so its sentence names both.
 const ALERT_KEY: Partial<Record<SignInAlert['kind'], string>> = {
   totp_refused: 'common:settings.totp.code_refused',
+  password_policy: 'change.policy_refused',
   email_resent: 'mfa.resent_email',
   sms_resent: 'mfa.resent_sms',
 }

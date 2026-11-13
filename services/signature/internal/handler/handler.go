@@ -20,6 +20,8 @@ import (
 type Handler struct {
 	svc *service.Service
 	log zerolog.Logger
+	// pdfCheck replaces svc.RequirePDFVersion in tests (pdf_only.go).
+	pdfCheck pdfCheckFunc
 }
 
 func New(svc *service.Service, log zerolog.Logger) *Handler {
@@ -36,6 +38,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// content-type is application/pdf. Used by the "Re-validate"
 	// UX in the signature panel.
 	mux.HandleFunc("POST /api/v1/signatures/verify-bytes", limitBody(documentBodyLimit, h.verifyBytes))
+	// The same validator over a stored version, read server-side as the
+	// caller (verify_version.go): the panel no longer round-trips the file.
+	mux.HandleFunc("GET /api/v1/signatures/documents/{documentId}/versions/{versionId}/verification", h.verifyVersion)
 }
 
 func (h *Handler) verifyBytes(w http.ResponseWriter, r *http.Request) {
@@ -88,8 +93,22 @@ func (h *Handler) createRequest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "at least one signer is required")
 		return
 	}
+	// Cheap input checks first: a bad address needs no database read to refuse.
+	if err := service.ValidateSignerEmails(body.Signers); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Only a PDF can carry the seal (owner decision 6).
+	if !h.requireSignablePDF(w, r, tenantID, body.DocumentID, body.VersionID) {
+		return
+	}
 	req, err := h.svc.CreateRequest(r.Context(), tenantID, body.DocumentID, body.VersionID, userID, body.Provider, body.SigningMode, body.Signers)
 	if err != nil {
+		if errors.Is(err, service.ErrInvalidRequest) {
+			// e.g. a signer address that mail cannot reach.
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		// 23503 = foreign_key_violation. The signature_requests table
 		// FKs onto (tenant_id, version_id) and (tenant_id, document_id);
 		// either pointing at a row that doesn't exist is a client error,
@@ -159,7 +178,10 @@ func (h *Handler) recordSignature(w http.ResponseWriter, r *http.Request) {
 		SignerID:  signerID,
 		// The per-signer token from the signing URL proves the caller is the
 		// signer; the service rejects a missing/mismatched token.
-		Token:      r.URL.Query().Get("token"),
+		Token: r.URL.Query().Get("token"),
+		// Without a token, the signed-in account must be the signer's
+		// (the in-app invitation's link carries none).
+		ActorEmail: actorFromRequest(r).Email,
 		IPAddress:  ip,
 		SVGPath:    body.SVGPath,
 		DeviceKind: body.DeviceKind,
@@ -185,7 +207,8 @@ func (h *Handler) writeServiceError(w http.ResponseWriter, err error, fallback s
 		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, service.ErrRequestNotFound), errors.Is(err, service.ErrSignerNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, service.ErrRequestNotSignable), errors.Is(err, service.ErrAlreadySigned):
+	case errors.Is(err, service.ErrRequestNotSignable), errors.Is(err, service.ErrAlreadySigned),
+		errors.Is(err, service.ErrNotYourTurn):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, service.ErrInvalidRequest):
 		writeError(w, http.StatusBadRequest, err.Error())

@@ -39,10 +39,21 @@ export const authBody = {
   inviteTokenRequired: { type: 'INVALID_ARGUMENT', message: 'required', field: 'token', ...reported },
   inviteTokenFailed: { type: 'INVALID_ARGUMENT', message: 'invitation invalid or expired', field: 'token', ...reported },
   inviteTenantUnknown: { type: 'INVALID_ARGUMENT', message: 'unknown tenant', field: 'tenant_slug', ...reported },
-  passwordLength: { type: 'INVALID_ARGUMENT', message: 'length must be 12..128', field: 'password', ...reported },
+  // password_policy.go:231-236 (validatePasswordAgainst), reached from invite (admin.go:357) and reset
+  // (password_reset.go:132). The default policy's minimum is 12 bytes; a tenant's own minimum replaces
+  // the 12, and past 72 bytes the message is "must be at most 72 bytes".
+  passwordLength: { type: 'INVALID_ARGUMENT', message: 'must be at least 12 bytes', field: 'password', ...reported },
+  // password_policy.go:268-270: the rules the policy requires, here all four.
   passwordMix: {
     type: 'INVALID_ARGUMENT',
     message: 'must include upper, lower, digit, and one of !@#$%^&*',
+    field: 'password',
+    ...reported,
+  },
+  // service/password_change.go:142: the same field as the policy refusals, for the temporary password reused.
+  passwordSameAsTemporary: {
+    type: 'INVALID_ARGUMENT',
+    message: 'must differ from the temporary password',
     field: 'password',
     ...reported,
   },
@@ -120,6 +131,15 @@ export const mfaMethod = {
   email: { method: 'email', strength: 2, destination: 'a***e@example.com' },
   sms: { method: 'sms', strength: 1, destination: '***2671' },
 } as const
+
+/**
+ * What every sign-in route answers for a user whose password an administrator set (handler/endpoints.go
+ * `loginResponse`): 200, every factor passed, no user and no session cookie, only the token that
+ * POST /auth/password/change-required spends. `omitempty`: a broken answer has the flag and no token.
+ */
+export function passwordChangeWith(token: string | null = 'change-token') {
+  return { password_change_required: true, ...(token === null ? {} : { password_change_token: token }) }
+}
 
 /** A challenge on the token `tok` (endpoints.go:157-163). `mfa_methods` is `omitempty`: none is absent. */
 export function mfaChallengeWith(methods: readonly { method: string; strength: number; destination?: string }[]) {

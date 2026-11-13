@@ -14,9 +14,9 @@
 // workspace never appeared in their list. Access granted, nothing to click,
 // and no error anywhere to explain it.
 //
-// Run with:
+// Run with (self-contained, a disposable migrated Postgres):
 //
-//	go test -tags integration ./services/document/internal/repository/...
+//	go test -tags integration -run WorkspaceGrant ./internal/repository/...   (from services/document)
 
 package repository
 
@@ -29,24 +29,13 @@ import (
 )
 
 func TestWorkspaceGrant_MakesWorkspaceVisibleAndListConsistentWithHasAccess(t *testing.T) {
-	pool := mustOpenPool(t)
-	defer pool.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	f := newRepoFixture(t)
+	pool := f.pool
+	ctx, cancel := context.WithTimeout(f.ctx, 30*time.Second)
 	defer cancel()
 
 	repo := &workspaceRepo{}
-
-	var tenantID, creator, grantee uuid.UUID
-	row := pool.QueryRow(ctx, `
-		SELECT o.id,
-		       (SELECT id FROM users u WHERE u.tenant_id = o.id ORDER BY u.created_at      LIMIT 1),
-		       (SELECT id FROM users u WHERE u.tenant_id = o.id ORDER BY u.created_at DESC LIMIT 1)
-		  FROM organizations o
-		 WHERE (SELECT count(*) FROM users u WHERE u.tenant_id = o.id) >= 2
-		 LIMIT 1`)
-	if err := row.Scan(&tenantID, &creator, &grantee); err != nil {
-		t.Skipf("no tenant with 2+ users: %v", err)
-	}
+	tenantID, creator, grantee := f.tenant, f.alice, f.bob
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {

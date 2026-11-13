@@ -42,6 +42,14 @@ func (h *Handler) Router(saml *SAMLHandler, oidc *OIDCHandler, sc *SCIMWiring, g
 		// adds a per-email throttle + a constant-time floor for enumeration).
 		r.With(vdmsmw.NewIPRateLimiter(5, 3, time.Minute)).Post("/forgot-password", h.ForgotPassword)
 		r.With(vdmsmw.NewIPRateLimiter(10, 5, time.Minute)).Post("/reset-password", h.ResetPassword)
+		// Forced change at sign-in (spec §6): spends the change token the
+		// sign-in answered with. Same per-IP limiter as reset-password; the
+		// service burns a token after five refused passwords.
+		r.With(vdmsmw.NewIPRateLimiter(10, 5, time.Minute)).Post("/password/change-required", h.ChangeRequiredPassword)
+		// The sign-in / reset / invite pages show the tenant's password rules
+		// before anyone is signed in. Read-only; an unknown tenant gets the
+		// defaults rather than a 404.
+		r.With(vdmsmw.NewIPRateLimiter(30, 10, time.Minute)).Get("/password-policy", h.PublicPasswordPolicy)
 		// TOTP (6-digit) + recovery-code brute-force surface — the per-session
 		// 3-guess counter resets on each new login, so an IP limiter is the
 		// route-level backstop.
@@ -179,6 +187,7 @@ func (h *Handler) Router(saml *SAMLHandler, oidc *OIDCHandler, sc *SCIMWiring, g
 		r.Post("/{id}/suspend", h.SuspendUserAdmin)
 		r.Post("/{id}/reactivate", h.ReactivateUserAdmin)
 		r.Post("/{id}/reset-mfa", h.ResetUserMFAAdmin)
+		r.Post("/{id}/reset-link", h.IssueResetLinkAdmin)
 		r.Patch("/{id}/role", h.ChangeUserRoleAdmin)
 	})
 
@@ -229,6 +238,15 @@ func (h *Handler) Router(saml *SAMLHandler, oidc *OIDCHandler, sc *SCIMWiring, g
 		r.Use(h.RequireRole("admin", "owner"))
 		r.Get("/policy", h.MFAGetPolicy)
 		r.Put("/policy", h.MFAPutPolicy)
+	})
+
+	// ---- Admin password policy ------------------------------------------
+	r.Route("/api/v1/admin/password-policy", func(r chi.Router) {
+		r.Use(h.AuthMiddleware)
+		r.Use(vdmsmw.CSRFDoubleSubmit())
+		r.Use(h.RequireRole("admin", "owner"))
+		r.Get("/", h.GetPasswordPolicy)
+		r.Put("/", h.PutPasswordPolicy)
 	})
 
 	// Per-tenant notification provider credentials (Twilio, SMTP).

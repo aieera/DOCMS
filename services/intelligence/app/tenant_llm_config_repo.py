@@ -55,7 +55,7 @@ async def get_full_config(tenant_id: str) -> dict[str, Any]:
                        COALESCE(api_key_encrypted, '') AS api_key_encrypted,
                        api_key_set_at, base_url,
                        rate_limit_rpm, daily_budget_usd, air_gapped,
-                       updated_at
+                       automatic_llm_allowed, updated_at
                   FROM tenant_llm_config
                  WHERE tenant_id = $1
                 """,
@@ -72,6 +72,7 @@ async def get_full_config(tenant_id: str) -> dict[str, Any]:
             "rate_limit_rpm": 60,
             "daily_budget_usd": 0.0,
             "air_gapped": False,
+            "automatic_llm_allowed": True,
             "updated_at": None,
         }
     return {
@@ -84,6 +85,7 @@ async def get_full_config(tenant_id: str) -> dict[str, Any]:
         "rate_limit_rpm": int(row["rate_limit_rpm"]),
         "daily_budget_usd": float(row["daily_budget_usd"]),
         "air_gapped": bool(row["air_gapped"]),
+        "automatic_llm_allowed": bool(row["automatic_llm_allowed"]),
         "updated_at": row["updated_at"].isoformat() if row["updated_at"] else None,
     }
 
@@ -99,6 +101,7 @@ async def upsert_config(
     rate_limit_rpm: Optional[int] = None,
     daily_budget_usd: Optional[float] = None,
     air_gapped: Optional[bool] = None,
+    automatic_llm_allowed: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Patch any subset of fields. api_key_plaintext is encrypted via
     AES-256-GCM at write time; passing None leaves the existing key
@@ -133,7 +136,7 @@ async def upsert_config(
                     (tenant_id, provider, model, fallback_model,
                      api_key_encrypted, api_key_set_at,
                      base_url, rate_limit_rpm, daily_budget_usd, air_gapped,
-                     updated_at)
+                     automatic_llm_allowed, updated_at)
                 VALUES ($1,
                         COALESCE($2, 'anthropic'),
                         COALESCE($3, ''),
@@ -148,6 +151,7 @@ async def upsert_config(
                         COALESCE($7, 60),
                         COALESCE($8, 0),
                         COALESCE($9, FALSE),
+                        COALESCE($10, TRUE),
                         now())
                 ON CONFLICT (tenant_id) DO UPDATE
                    SET provider          = COALESCE($2, tenant_llm_config.provider),
@@ -167,11 +171,13 @@ async def upsert_config(
                        rate_limit_rpm    = COALESCE($7, tenant_llm_config.rate_limit_rpm),
                        daily_budget_usd  = COALESCE($8, tenant_llm_config.daily_budget_usd),
                        air_gapped        = COALESCE($9, tenant_llm_config.air_gapped),
+                       automatic_llm_allowed = COALESCE($10, tenant_llm_config.automatic_llm_allowed),
                        updated_at        = now()
                 """,
                 tenant_id, provider, model, fallback_model,
                 api_key_encrypted_param,
                 base_url, rate_limit_rpm, daily_budget_usd, air_gapped,
+                automatic_llm_allowed,
             )
 
     # Bust the cache so the next /completions call reads fresh.
@@ -199,7 +205,8 @@ def _with_plaintext_key(cached: dict[str, Any]) -> dict[str, Any]:
 async def load_for_gateway(tenant_id: str) -> dict[str, Any]:
     """Used by the gateway on the completion hot path. Returns the
     decrypted view: provider/model/fallback_model/api_key (plaintext)/
-    base_url/rate_limit_rpm/daily_budget_usd/air_gapped.
+    base_url/rate_limit_rpm/daily_budget_usd/air_gapped/
+    automatic_llm_allowed.
 
     Reads through the 30 s Redis cache; on miss, hits the DB. M-22: the
     cache holds ONLY non-secret config plus the key's ciphertext
@@ -229,7 +236,8 @@ async def load_for_gateway(tenant_id: str) -> dict[str, Any]:
                 """
                 SELECT provider, model, fallback_model,
                        COALESCE(api_key_encrypted, '') AS api_key_encrypted,
-                       base_url, rate_limit_rpm, daily_budget_usd, air_gapped
+                       base_url, rate_limit_rpm, daily_budget_usd, air_gapped,
+                       automatic_llm_allowed
                   FROM tenant_llm_config
                  WHERE tenant_id = $1
                 """,
@@ -245,6 +253,7 @@ async def load_for_gateway(tenant_id: str) -> dict[str, Any]:
             "rate_limit_rpm": 60,
             "daily_budget_usd": 0.0,
             "air_gapped": False,
+            "automatic_llm_allowed": True,
         }
     else:
         cached = {
@@ -256,6 +265,7 @@ async def load_for_gateway(tenant_id: str) -> dict[str, Any]:
             "rate_limit_rpm": int(row["rate_limit_rpm"]),
             "daily_budget_usd": float(row["daily_budget_usd"]),
             "air_gapped": bool(row["air_gapped"]),
+            "automatic_llm_allowed": bool(row["automatic_llm_allowed"]),
         }
     try:
         from app.llm_gateway import _get_redis

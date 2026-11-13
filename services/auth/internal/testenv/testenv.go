@@ -134,6 +134,8 @@ type UserSpec struct {
 	PasswordHash string
 	MFAEnabled   bool
 	MFASecretEnc string
+	// MustChangePassword seeds users.password_must_change.
+	MustChangePassword bool
 }
 
 // SeedUser inserts a user row as the superuser and returns its id.
@@ -152,10 +154,10 @@ func SeedUser(ctx context.Context, t testing.TB, super *pgxpool.Pool, tenantID u
 	}
 	if _, err := super.Exec(ctx, `
 		INSERT INTO users (tenant_id, id, email, display_name, password_hash, role, status,
-		                   mfa_enabled, mfa_secret_encrypted)
-		VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, $8, $9)`,
+		                   mfa_enabled, mfa_secret_encrypted, password_must_change)
+		VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, $8, $9, $10)`,
 		tenantID, id, u.Email, u.Email, u.PasswordHash, u.Role, u.Status,
-		u.MFAEnabled, secret); err != nil {
+		u.MFAEnabled, secret, u.MustChangePassword); err != nil {
 		t.Fatalf("seed user %s: %v", u.Email, err)
 	}
 	return id

@@ -25,10 +25,20 @@ type UserRepository interface {
 	GetOrganizationByID(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) (*model.Organization, error)
 	Create(ctx context.Context, tx pgx.Tx, u *model.User) error
 	GetByID(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (*model.User, error)
+	// GetByIDForUpdate is GetByID taking a row lock held until tx ends:
+	// transactions that lock the same user run one after another, and each
+	// sees what the one before it committed.
+	GetByIDForUpdate(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (*model.User, error)
 	GetByEmail(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, email string) (*model.User, error)
 	GetByInviteTokenHash(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, hash string) (*model.User, error)
 	UpdateLastLogin(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, at time.Time) error
 	SetPasswordHash(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, hash string) error
+	// ReplaceTemporaryPasswordHash is SetPasswordHash for the forced change:
+	// it writes only while password_must_change is set and the stored hash
+	// is still temporaryHash, and reports whether it did. Of two concurrent
+	// forced changes exactly one lands, and a temporary password an admin
+	// re-issued meanwhile is never overwritten.
+	ReplaceTemporaryPasswordHash(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, temporaryHash, newHash string) (bool, error)
 	ClearInviteToken(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) error
 	// SetMFASecret returns ErrMFAEnabled instead of replacing an enabled
 	// factor's secret.
@@ -57,11 +67,16 @@ type UserRepository interface {
 	SetLocale(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, locale string) error
 
 	// ---- Password reset (audit-2026-05 Track 2) -------------------------
-	// All three run inside WithTenantTx — the reset token carries its tenant
+	// All of them run inside WithTenantTx — the reset token carries its tenant
 	// so the caller resolves it before the lookup; no cross-tenant query.
 	InsertPasswordResetToken(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, tokenHash string, expiresAt time.Time, ip string) error
 	FindPasswordResetToken(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, tokenHash string) (*model.PasswordResetToken, error)
-	MarkPasswordResetTokenUsed(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, tokenHash string) error
+	// ConsumePasswordResetToken is the single-use gate: true for exactly one
+	// caller, and only while the token is unused and unexpired at now.
+	ConsumePasswordResetToken(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, tokenHash string, now time.Time) (bool, error)
+	// InvalidatePasswordResetTokens voids every unused reset token of the
+	// user (used_at = now()), so a newly minted one is the only live link.
+	InvalidatePasswordResetTokens(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) error
 }
 
 type userRepo struct{}
@@ -127,17 +142,17 @@ func (r *userRepo) Create(ctx context.Context, tx pgx.Tx, u *model.User) error {
 	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO users (
-			tenant_id, id, email, display_name, password_hash, avatar_url,
+			tenant_id, id, email, display_name, password_hash, password_must_change, avatar_url,
 			role, status, mfa_enabled, mfa_secret_encrypted, mfa_recovery_hashes,
 			locale, timezone, settings,
 			created_at, updated_at
 		) VALUES (
-			$1, $2, $3, $4, $5, $6,
-			$7, $8, $9, $10, $11,
-			$12, $13, $14,
-			$15, $15
+			$1, $2, $3, $4, $5, $6, $7,
+			$8, $9, $10, $11, $12,
+			$13, $14, $15,
+			$16, $16
 		)`,
-		u.TenantID, u.ID, strings.ToLower(u.Email), u.DisplayName, nullableStr(u.PasswordHash), nullableStr(u.AvatarURL),
+		u.TenantID, u.ID, strings.ToLower(u.Email), u.DisplayName, nullableStr(u.PasswordHash), u.PasswordMustChange, nullableStr(u.AvatarURL),
 		string(u.Role), string(u.Status), u.MFAEnabled, nullableStr(u.MFASecretEnc), u.MFARecoveryHashes,
 		u.Locale, u.Timezone, settings,
 		time.Now().UTC(),
@@ -147,6 +162,11 @@ func (r *userRepo) Create(ctx context.Context, tx pgx.Tx, u *model.User) error {
 
 func (r *userRepo) GetByID(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (*model.User, error) {
 	row := tx.QueryRow(ctx, selectUserSQL+` WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, tenantID, id)
+	return scanUser(row)
+}
+
+func (r *userRepo) GetByIDForUpdate(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (*model.User, error) {
+	row := tx.QueryRow(ctx, selectUserSQL+` WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`, tenantID, id)
 	return scanUser(row)
 }
 
@@ -183,10 +203,24 @@ func (r *userRepo) UpdateLastLogin(ctx context.Context, tx pgx.Tx, tenantID, id 
 	return mapPgError(err)
 }
 
+// SetPasswordHash stores a password the user chose themselves (accept-invite,
+// reset), so it also clears password_must_change. The forced change uses
+// ReplaceTemporaryPasswordHash.
 func (r *userRepo) SetPasswordHash(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, hash string) error {
-	_, err := tx.Exec(ctx, `UPDATE users SET password_hash = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2`,
+	_, err := tx.Exec(ctx, `UPDATE users SET password_hash = $3, password_must_change = false, updated_at = now() WHERE tenant_id = $1 AND id = $2`,
 		tenantID, id, hash)
 	return mapPgError(err)
+}
+
+func (r *userRepo) ReplaceTemporaryPasswordHash(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, temporaryHash, newHash string) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE users SET password_hash = $4, password_must_change = false, updated_at = now()
+		WHERE tenant_id = $1 AND id = $2 AND password_must_change AND password_hash = $3`,
+		tenantID, id, temporaryHash, newHash)
+	if err != nil {
+		return false, mapPgError(err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // SetMFASecret stores a pending TOTP secret + recovery hashes. It never
@@ -296,7 +330,7 @@ func (r *userRepo) CountActive(ctx context.Context, tx pgx.Tx, tenantID uuid.UUI
 
 const selectUserSQL = `
 	SELECT tenant_id, id, email, display_name,
-	       COALESCE(password_hash, ''), COALESCE(avatar_url, ''),
+	       COALESCE(password_hash, ''), password_must_change, COALESCE(avatar_url, ''),
 	       role, status, mfa_enabled,
 	       COALESCE(mfa_secret_encrypted, ''),
 	       COALESCE(mfa_recovery_hashes, '{}'::text[]),
@@ -316,7 +350,7 @@ func scanUser(s scanner) (*model.User, error) {
 	)
 	if err := s.Scan(
 		&u.TenantID, &u.ID, &u.Email, &u.DisplayName,
-		&u.PasswordHash, &u.AvatarURL,
+		&u.PasswordHash, &u.PasswordMustChange, &u.AvatarURL,
 		&role, &st, &u.MFAEnabled,
 		&u.MFASecretEnc, &u.MFARecoveryHashes,
 		&last, &u.Locale, &u.Timezone, &settings,

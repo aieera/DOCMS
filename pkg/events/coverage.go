@@ -83,6 +83,7 @@ var PublishedSubjects = []string{
 	"dms.auth.login_success.v1",
 	"dms.auth.api_key_issued.v1",
 	"dms.auth.api_key_revoked.v1",
+	"dms.auth.password_policy_changed.v1",
 	"dms.auth.password_reset_requested.v1",
 	"dms.auth.password_changed.v1",
 	// annotation (§17.3 / D10)
@@ -92,6 +93,7 @@ var PublishedSubjects = []string{
 	// connector
 	"dms.connector.synced.v1",
 	// document
+	"dms.document.approval_cancelled.v1", // new content during review ended the run (workflow consumes)
 	"dms.document.created.v1",
 	"dms.document.deleted.v1",
 	"dms.document.edited.v1", // collaborative-edit snapshot (collaboration svc, §17.4)
@@ -125,15 +127,18 @@ var PublishedSubjects = []string{
 	"dms.notify.document.uploaded.v1",
 	"dms.notify.document_shared.v1",
 	"dms.notify.dsr_verify.v1",
+	"dms.notify.signature_cancelled.v1",
 	"dms.notify.signature_completed.v1",
 	"dms.notify.signature_requested.v1",
 	"dms.notify.workflow_assigned.v1",
+	"dms.notify.workflow_cancelled.v1",
 	// residency
 	"dms.residency.migrated.v1",
 	// sharelink
 	"dms.sharelink.created.v1",
 	// signature
 	"dms.signature.applied.v1",
+	"dms.signature.cancelled.v1",
 	"dms.signature.completed.v1",
 	"dms.signature.requested.v1",
 	"dms.signature.signed.v1",
@@ -156,6 +161,7 @@ var PublishedSubjects = []string{
 	"dms.user.invited.v1",
 	"dms.user.mfa_reset.v1",
 	"dms.user.mfa_changed.v1",
+	"dms.user.password_reset_issued.v1",
 	"dms.user.suspended.v1",
 	// version
 	"dms.version.restored.v1",
@@ -258,6 +264,8 @@ var PublishedSubjects = []string{
 	// routing
 	"dms.routing.accepted.v1",
 	"dms.routing.dismissed.v1",
+	// search: the end of a whole-tenant reindex (document → search)
+	"dms.search.reconcile_requested.v1",
 	// siem
 	"dms.siem.test.v1",
 	// signature

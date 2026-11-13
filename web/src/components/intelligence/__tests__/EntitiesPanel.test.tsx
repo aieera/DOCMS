@@ -105,3 +105,19 @@ describe('<EntitiesPanel> with nothing extracted', () => {
     }
   })
 })
+
+// QA 2026-11-07: "+971…" read "…971+" in Arabic. An entity value that mixes Arabic with a phone
+// number keeps the number left to right as one unit.
+describe('entity values in an RTL page', () => {
+  it('holds the phone number inside an Arabic value left to right', async () => {
+    document.documentElement.setAttribute('dir', 'rtl')
+    vi.mocked(listEntities).mockResolvedValue({
+      entities: [entity({ entity_type: 'party_name', entity_value: 'شركة أكمي +971 4 123 4567', end_offset: 24 })],
+      total: 1, limit: 500, offset: 0,
+    })
+    renderWithProviders(<EntitiesPanel documentId="d1" versionId="v1" />)
+    const value = await screen.findByText(/شركة أكمي/)
+    expect(value.querySelector('bdi[dir="ltr"]')?.textContent).toBe('+971 4 123 4567')
+    document.documentElement.removeAttribute('dir')
+  })
+})

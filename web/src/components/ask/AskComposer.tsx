@@ -1,4 +1,4 @@
-import { useId, useState, type RefObject } from 'react'
+import { useId, useState, type ReactNode, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowUp, Folder } from 'lucide-react'
 
@@ -27,6 +27,8 @@ interface AskComposerProps {
   scopeLabel: string
   /** The question box, for the page to focus. */
   inputRef: RefObject<HTMLTextAreaElement>
+  /** A line under the card, pinned with it (the page's AI data notice). */
+  footer?: ReactNode
 }
 
 /**
@@ -34,7 +36,7 @@ interface AskComposerProps {
  * Ask card (composer.ts); the whole card focuses the box. On a short screen it scrolls with the
  * page: stuck there, it would cover most of the answer.
  */
-export function AskComposer({ value, onChange, onSend, busy, scopeLabel, inputRef }: AskComposerProps) {
+export function AskComposer({ value, onChange, onSend, busy, scopeLabel, inputRef, footer }: AskComposerProps) {
   const { t } = useTranslation('common')
   const inputId = useId()
   const hintId = useId()
@@ -104,6 +106,7 @@ export function AskComposer({ value, onChange, onSend, busy, scopeLabel, inputRe
           </div>
         </div>
       </div>
+      {footer && <div className="mx-auto mt-1.5 w-full max-w-[760px] px-1">{footer}</div>}
       <p role="status" className="sr-only">{spoken.text}</p>
     </div>
   )

@@ -383,6 +383,17 @@ describe('<DescriptionField>', () => {
       expect(screen.getByText('Description')).toBeInTheDocument()
     })
 
+    // QA 2026-11-07: "+971…" read "…971+" inside an Arabic sentence.
+    it('holds a phone number and an IBAN in an Arabic description left to right', () => {
+      renderField(d1({ description: 'للتواصل +971 55 808 6462 والدفع إلى AE07 0331 2345 6789 0123 456' }), { readOnly: true })
+      const text = screen.getByText(/للتواصل/)
+      expect(text.tagName).toBe('P')
+      expect([...text.querySelectorAll('bdi[dir="ltr"]')].map((b) => b.textContent)).toEqual([
+        '+971 55 808 6462',
+        'AE07 0331 2345 6789 0123 456',
+      ])
+    })
+
     it('shows a dash when there is no description', () => {
       renderField(d1({ description: '' }), { readOnly: true })
       expect(screen.getByText('—')).toBeInTheDocument()

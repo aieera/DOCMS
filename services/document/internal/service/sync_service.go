@@ -2,8 +2,12 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -24,6 +28,9 @@ type SyncDeltaResult struct {
 	Changes    []model.SyncChange
 	NextCursor string
 	HasMore    bool
+	// SelectionHash identifies the device's selective-sync folder set the
+	// feed was filtered by; empty when the feed was not narrowed.
+	SelectionHash string
 }
 
 // SyncDelta returns the changes (upserts + tombstones) since cursor, ordered by
@@ -54,6 +61,10 @@ func (s *DocumentService) SyncDelta(ctx context.Context, workspaceID, deviceID *
 	}); err != nil {
 		return nil, err
 	}
+	// The device's selective-sync folder set narrows the feed (empty = the
+	// whole workspace). It is read once here and used for both the filter
+	// and the returned hash, so the two always describe the same set.
+	var selected []uuid.UUID
 	if deviceID != nil {
 		err = s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 			dev, e := s.repos.Sync.GetDevice(ctx, tx, tenantID, *deviceID)
@@ -66,6 +77,7 @@ func (s *DocumentService) SyncDelta(ctx context.Context, workspaceID, deviceID *
 			if dev.RevokedAt != nil {
 				return vdmserr.Forbidden("sync device has been revoked")
 			}
+			selected = dev.SelectiveFolders
 			return nil
 		})
 		if err != nil {
@@ -88,7 +100,7 @@ func (s *DocumentService) SyncDelta(ctx context.Context, workspaceID, deviceID *
 	// exact; to avoid handing the client a run of empty pages we fetch up to
 	// syncMaxFilteredPages pages before returning an empty page with
 	// HasMore=true (the client simply continues from NextCursor).
-	var res SyncDeltaResult
+	res := SyncDeltaResult{SelectionHash: selectionHash(selected)}
 	cur := cursor
 	for i := 0; i < syncMaxFilteredPages; i++ {
 		var (
@@ -99,7 +111,7 @@ func (s *DocumentService) SyncDelta(ctx context.Context, workspaceID, deviceID *
 		)
 		err = s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 			var e error
-			changes, next, more, e = s.repos.Sync.Delta(ctx, tx, tenantID, workspaceID, cur, limit, reader)
+			changes, next, more, e = s.repos.Sync.Delta(ctx, tx, tenantID, workspaceID, cur, limit, reader, selected)
 			if e != nil {
 				return e
 			}
@@ -139,6 +151,25 @@ func (s *DocumentService) SyncDelta(ctx context.Context, workspaceID, deviceID *
 		}
 	}
 	return &res, nil
+}
+
+// selectionHash identifies a device's selective-sync folder set, independent
+// of order. A client compares it with the hash from its last full pull: when
+// it differs the cursor is stale for the new set (rows already behind the
+// cursor, in folders that just joined the set, would never arrive), so the
+// client restarts from an empty cursor. An empty set hashes to "" so servers
+// and clients that predate the field see no change.
+func selectionHash(ids []uuid.UUID) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	keys := make([]string, len(ids))
+	for i, id := range ids {
+		keys[i] = id.String()
+	}
+	sort.Strings(keys)
+	sum := sha256.Sum256([]byte(strings.Join(keys, ",")))
+	return hex.EncodeToString(sum[:16])
 }
 
 // ErrPolicyUnavailable: the per-document view check could not be evaluated

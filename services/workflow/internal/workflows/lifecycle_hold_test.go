@@ -41,6 +41,7 @@ type lifecycleRecorder struct {
 	lifecycleErr      error
 	lifecycleFailures int      // this many attempts fail before one lands
 	lifecycle         []string // target states requested, one entry per attempt
+	lifecycleRuns     []string // the run each SetDocumentLifecycleForRun attempt named
 	published         []publishedEvent
 }
 
@@ -52,6 +53,15 @@ func (r *lifecycleRecorder) SetDocumentLifecycle(_ context.Context, _, _, state 
 		return errors.New("connection refused")
 	}
 	return r.lifecycleErr
+}
+
+// SetDocumentLifecycleForRun is SetDocumentLifecycle with the run's guard: the
+// same recording and failures, plus the run it named.
+func (r *lifecycleRecorder) SetDocumentLifecycleForRun(ctx context.Context, tenant, instance, doc, state string) error {
+	r.lmu.Lock()
+	r.lifecycleRuns = append(r.lifecycleRuns, instance)
+	r.lmu.Unlock()
+	return r.SetDocumentLifecycle(ctx, tenant, doc, state)
 }
 
 func (r *lifecycleRecorder) PublishEvent(_ context.Context, _, subject string, data map[string]string) error {

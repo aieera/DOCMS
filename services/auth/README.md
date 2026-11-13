@@ -14,17 +14,26 @@ SAML + OIDC SSO, SCIM provisioning.
   SSO assertion.
 - SCIM v2 `/scim/v2/{tenant_slug}/*` for bulk user lifecycle.
 - Admin endpoints for tenant-level user management (list, invite,
-  suspend, reset-MFA) — see 04b remediation.
+  suspend, reset-MFA, reset-password link) — see 04b remediation.
+- Per-tenant password policy (length, character classes), applied to
+  every path that sets a password, and a forced change at first
+  sign-in for accounts an administrator creates with a password.
 
 ## API surface
 
 REST under `/api/v1/auth`: `register`, `login`, `logout`,
 `mfa/{setup,confirm,disable,verify,recovery}`, `sessions/*`,
 `api-keys/*`, `saml/{tenant}/{metadata,login,acs}`,
-`oidc/{tenant}/{login,callback}`.
+`oidc/{tenant}/{login,callback}`, and the password routes (public,
+per-IP rate limited): `password-policy` (the tenant's rules, `?tenant=`)
+and `password/change-required` (spends the change token a sign-in
+answers with when an administrator set the password).
 
 Admin: `/api/v1/admin/users`, `.../invite`, `.../{id}/suspend`,
-`.../{id}/reset-mfa`.
+`.../{id}/reset-mfa`, `.../{id}/reset-link` (single-use, 30-minute
+password reset token for the administrator to hand over; no email),
+`/api/v1/admin/password-policy` (`GET`, `PUT`). How-to:
+`docs/howto/admin-reset-user-password.md`.
 
 SCIM: `/scim/v2/{tenant_slug}/Users`, `.../Groups`.
 
@@ -33,12 +42,14 @@ NATS publishes (via outbox):
 - `dms.auth.user_registered.v1`
 - `dms.auth.login_success.v1` / `.login_failed.v1`
 - `dms.auth.mfa_enabled.v1` / `.mfa_disabled.v1`
-- `dms.user.invited.v1` / `.suspended.v1` / `.mfa_reset.v1`
+- `dms.user.invited.v1` / `.suspended.v1` / `.mfa_reset.v1` /
+  `.password_reset_issued.v1`
+- `dms.auth.password_policy_changed.v1`
 
 ## Dependencies
 
 - **Postgres** tables: `users`, `sessions`, `api_keys`, `sso_configs`,
-  `outbox`.
+  `tenant_password_policy`, `outbox`.
 - **Redis**: tenant-prefixed session cache
   (`session:{tenantID}:{hash}`), login-attempt counters, MFA session
   tokens.

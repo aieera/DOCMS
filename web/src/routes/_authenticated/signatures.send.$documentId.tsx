@@ -1,16 +1,19 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 import { useAppMutation } from '@/hooks/useAppMutation'
 import { toast } from 'sonner'
 import { Send, Trash2, Plus } from 'lucide-react'
 
+
 import {
-  createRequest, sendViaESign,
+  createRequest, isPdfMime, sendViaESign,
   type ESignProvider, type SignatureProvider, type SigningMode,
 } from '@/api/signatures'
 import { getVersions } from '@/api/documents'
 import { readErrorMessage } from '@/api/client'
+import { isEmailAddress } from '@/lib/email'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { Button } from '@/components/ui/shadcn/button'
 import { Input } from '@/components/ui/shadcn/input'
@@ -42,8 +45,10 @@ interface RecipientForm {
 }
 
 function SendForSignaturePage() {
+  const { t } = useTranslation('documents')
   const { documentId } = Route.useParams()
   const navigate = useNavigate()
+  const { t: tc } = useTranslation('common')
   const [provider, setProvider] = useState<SignatureProvider>('docusign')
   // ADR 0073 — signing mode picker. Defaults to 'remote' (the
   // legacy magic-link-per-signer behavior). 'mobile' is the same
@@ -64,9 +69,12 @@ function SendForSignaturePage() {
     queryKey: ['document-versions', documentId],
     queryFn: () => getVersions(documentId),
   })
-  const versionId = versionsQ.data && versionsQ.data.length > 0
-    ? [...versionsQ.data].sort((a, b) => b.version_number - a.version_number)[0].id
-    : ''
+  const current = versionsQ.data && versionsQ.data.length > 0
+    ? [...versionsQ.data].sort((a, b) => b.version_number - a.version_number)[0]
+    : undefined
+  const versionId = current?.id ?? ''
+  // Only a PDF can be signed (owner decision 6): the server refuses the rest with 422.
+  const notPdf = current?.mime_type !== undefined && !isPdfMime(current.mime_type)
 
   const sendMut = useAppMutation({
     mutationFn: async () => {
@@ -79,7 +87,7 @@ function SendForSignaturePage() {
         provider,
         signing_mode: signingMode,
         signers: recipients.map((r, i) => ({
-          email: r.email, name: r.name, role: r.role, order: i + 1,
+          email: r.email.trim(), name: r.name, role: r.role, order: i + 1,
         })),
       })
       // 2. Internal provider stops here — the in-app signing path
@@ -92,8 +100,8 @@ function SendForSignaturePage() {
       // minted (matched on signing order, then email).
       const embeddedIds = recipients
         .map((r, i) => (r.embedded
-          ? (req.signers.find((s) => s.order === i + 1 && s.email === r.email)
-              ?? req.signers.find((s) => s.email === r.email))?.id
+          ? (req.signers.find((s) => s.order === i + 1 && s.email === r.email.trim())
+              ?? req.signers.find((s) => s.email === r.email.trim()))?.id
           : undefined))
         .filter((id): id is string => !!id)
       await sendViaESign({
@@ -144,14 +152,24 @@ function SendForSignaturePage() {
     { id: 'adobe_sign',  label: 'Send via Adobe Sign' },
   ]
 
+  // The server refuses an address mail cannot reach (400); say so at the field
+  // first. An empty field is only incomplete, not wrong.
+  const emailInvalid = (r: RecipientForm) => r.email.trim() !== '' && !isEmailAddress(r.email)
   const canSend = recipients.length > 0
-    && recipients.every((r) => r.email && r.name)
+    && recipients.every((r) => isEmailAddress(r.email) && r.name)
     && !!versionId
+    && !notPdf
     && !versionsQ.isLoading
 
   return (
     <div className="mx-auto max-w-3xl p-6">
       <PageHeader title="Send for signature" description={`Document ${documentId}`} />
+
+      {notPdf && (
+        <p className="mb-6 rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground" data-testid="signatures-pdf-only">
+          {t('viewer.signature_validity.pdf_only')}
+        </p>
+      )}
 
       <section className="mb-6 rounded-lg border border-border bg-card p-4">
         <h2 className="mb-3 text-lg font-semibold">Signing mode</h2>
@@ -214,35 +232,44 @@ function SendForSignaturePage() {
         </header>
         <ul className="space-y-2" data-testid="recipient-list">
           {recipients.map((r, i) => (
-            <li key={i} className="flex items-center gap-2" data-testid={`recipient-row-${i}`}>
-              <Input
-                type="email" placeholder="email@example.com"
-                value={r.email}
-                onChange={(e) => updateRecipient(i, { email: e.target.value })}
-                className="flex-1"
-                data-testid={`recipient-email-${i}`}
-              />
-              <Input
-                placeholder="Full name"
-                value={r.name}
-                onChange={(e) => updateRecipient(i, { name: e.target.value })}
-                className="flex-1"
-                data-testid={`recipient-name-${i}`}
-              />
-              <select
-                value={r.role}
-                onChange={(e) => updateRecipient(i, { role: e.target.value as RecipientForm['role'] })}
-                className="h-9 rounded-md border border-border bg-background px-2 text-sm"
-                data-testid={`recipient-role-${i}`}
-              >
-                <option value="signer">Signer</option>
-                <option value="witness">Witness</option>
-                <option value="approver">Approver</option>
-                <option value="cc">CC</option>
-              </select>
-              <Button size="sm" variant="ghost" onClick={() => removeRecipient(i)} aria-label="Remove" data-testid={`recipient-remove-${i}`}>
-                <Trash2 className="h-4 w-4" />
-              </Button>
+            <li key={i} data-testid={`recipient-row-${i}`}>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="email" placeholder="email@example.com"
+                  value={r.email}
+                  onChange={(e) => updateRecipient(i, { email: e.target.value })}
+                  className="flex-1"
+                  aria-invalid={emailInvalid(r) || undefined}
+                  aria-describedby={emailInvalid(r) ? `recipient-email-error-${i}` : undefined}
+                  data-testid={`recipient-email-${i}`}
+                />
+                <Input
+                  placeholder="Full name"
+                  value={r.name}
+                  onChange={(e) => updateRecipient(i, { name: e.target.value })}
+                  className="flex-1"
+                  data-testid={`recipient-name-${i}`}
+                />
+                <select
+                  value={r.role}
+                  onChange={(e) => updateRecipient(i, { role: e.target.value as RecipientForm['role'] })}
+                  className="h-9 rounded-md border border-border bg-background px-2 text-sm"
+                  data-testid={`recipient-role-${i}`}
+                >
+                  <option value="signer">Signer</option>
+                  <option value="witness">Witness</option>
+                  <option value="approver">Approver</option>
+                  <option value="cc">CC</option>
+                </select>
+                <Button size="sm" variant="ghost" onClick={() => removeRecipient(i)} aria-label="Remove" data-testid={`recipient-remove-${i}`}>
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              </div>
+              {emailInvalid(r) && (
+                <p id={`recipient-email-error-${i}`} className="mt-1 text-xs text-destructive" data-testid={`recipient-email-error-${i}`}>
+                  {tc('signing.send.email_invalid')}
+                </p>
+              )}
             </li>
           ))}
         </ul>

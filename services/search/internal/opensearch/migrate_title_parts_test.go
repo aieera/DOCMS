@@ -39,14 +39,14 @@ func (f *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	key := r.Method + " " + r.URL.Path
 	reply := func(v any) { _ = json.NewEncoder(w).Encode(v) }
-	switch {
-	case key == "GET /_cat/indices/dms-documents-*":
+	switch key {
+	case "GET /_cat/indices/dms-documents-*":
 		if f.failList {
 			http.Error(w, `{"error":"boom"}`, http.StatusServiceUnavailable)
 			return
 		}
 		reply([]map[string]string{{"index": fakeIndex, "status": f.status}})
-	case key == "GET /"+fakeIndex+"/_settings":
+	case "GET /" + fakeIndex + "/_settings":
 		if f.failRead {
 			http.Error(w, `{"error":"boom"}`, http.StatusServiceUnavailable)
 			return
@@ -58,19 +58,19 @@ func (f *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(map[string]any{fakeIndex: map[string]any{"settings": map[string]any{"index": map[string]any{
 			"analysis": map[string]any{"analyzer": analyzers},
 		}}}})
-	case key == "GET /"+fakeIndex+"/_mapping/field/"+titlePartsField:
+	case "GET /" + fakeIndex + "/_mapping/field/" + titlePartsField:
 		mappings := map[string]any{}
 		if f.hasMapping {
 			mappings[titlePartsField] = map[string]any{}
 		}
 		reply(map[string]any{fakeIndex: map[string]any{"mappings": mappings}})
-	case key == "POST /"+fakeIndex+"/_count":
+	case "POST /" + fakeIndex + "/_count":
 		reply(map[string]any{"count": f.pending})
-	case key == "POST /"+fakeIndex+"/_close":
+	case "POST /" + fakeIndex + "/_close":
 		f.calls = append(f.calls, "close")
 		f.status = "close"
 		reply(map[string]any{"acknowledged": true})
-	case key == "POST /"+fakeIndex+"/_open":
+	case "POST /" + fakeIndex + "/_open":
 		f.calls = append(f.calls, "open")
 		if f.failOpens != 0 {
 			f.failOpens--
@@ -79,7 +79,7 @@ func (f *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.status = "open"
 		reply(map[string]any{"acknowledged": true})
-	case key == "PUT /"+fakeIndex+"/_settings":
+	case "PUT /" + fakeIndex + "/_settings":
 		f.calls = append(f.calls, "settings")
 		f.bodies["settings"] = string(raw)
 		if f.failSettings {
@@ -92,12 +92,12 @@ func (f *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.hasAnalyzer = true
 		reply(map[string]any{"acknowledged": true})
-	case key == "PUT /"+fakeIndex+"/_mapping":
+	case "PUT /" + fakeIndex + "/_mapping":
 		f.calls = append(f.calls, "mapping")
 		f.bodies["mapping"] = string(raw)
 		f.hasMapping = true
 		reply(map[string]any{"acknowledged": true})
-	case key == "POST /"+fakeIndex+"/_update_by_query":
+	case "POST /" + fakeIndex + "/_update_by_query":
 		f.calls = append(f.calls, "backfill")
 		f.bodies["backfill"] = string(raw) + "?" + r.URL.RawQuery
 		reply(map[string]any{"task": "node:1"})
@@ -114,7 +114,13 @@ func runMigration(t *testing.T, f *fakeCluster) error {
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	c := &RealClient{raw: newRawClient(srv.URL, "", "", false), log: zerolog.Nop()}
-	return c.MigrateTitleParts(context.Background())
+	err := c.MigrateTitleParts(context.Background())
+	// The handler releases f.mu after it has answered. The tests read the fake's
+	// state without the lock, and the race detector cannot see the HTTP round trip
+	// as ordering, so wait here for the last handler to be done.
+	f.mu.Lock()
+	f.mu.Unlock() //nolint:staticcheck // SA2001: the empty critical section is the barrier
+	return err
 }
 
 func wantCalls(t *testing.T, f *fakeCluster, want ...string) {

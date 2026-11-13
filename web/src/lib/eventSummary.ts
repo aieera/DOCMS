@@ -32,6 +32,11 @@ const TOPIC_LABELS: Record<string, string> = {
   'signature.requested': 'Signature requested',
   'signature.signed': 'Signature recorded',
   'notify.signature_completed': 'Requester notified of signature',
+  'signature.cancelled': 'Signature request cancelled',
+  'notify.signature_cancelled': 'Signers told of the cancellation',
+  'notify.signature_requested': 'Signers asked to sign',
+  'audit.qes.started': 'Qualified signing started',
+  'audit.qes.signed': 'Qualified signature created',
   'permission.changed': 'Access changed',
 }
 

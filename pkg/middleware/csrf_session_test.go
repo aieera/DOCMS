@@ -82,7 +82,7 @@ func TestSessionChains_CookieMutationWithoutCSRFIs403(t *testing.T) {
 		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 			for name, attach := range bad {
 				t.Run(chainName+"/"+method+"/"+name, func(t *testing.T) {
-					r := httptest.NewRequest(method, "/api/v1/tasks", nil)
+					r := httptest.NewRequestWithContext(t.Context(), method, "/api/v1/tasks", nil)
 					withSessionCookie(r)
 					attach(r)
 					rec, ran := runChain(chain, r)
@@ -106,7 +106,7 @@ func TestSessionChains_CookieMutationWithMatchingPairPasses(t *testing.T) {
 	stubLiveSession(t)
 	for chainName, chain := range sessionChains {
 		t.Run(chainName, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", nil)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/tasks", nil)
 			withSessionCookie(r)
 			withCSRFPair(csrfToken, csrfToken)(r)
 			if rec, ran := runChain(chain, r); rec.Code != http.StatusOK || !ran {
@@ -121,7 +121,7 @@ func TestSessionChains_SafeMethodsNeedNoCSRF(t *testing.T) {
 	for chainName, chain := range sessionChains {
 		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodOptions} {
 			t.Run(chainName+"/"+method, func(t *testing.T) {
-				r := httptest.NewRequest(method, "/api/v1/tasks", nil)
+				r := httptest.NewRequestWithContext(t.Context(), method, "/api/v1/tasks", nil)
 				withSessionCookie(r)
 				if rec, ran := runChain(chain, r); rec.Code != http.StatusOK || !ran {
 					t.Fatalf("got %d, handler ran=%v", rec.Code, ran)
@@ -137,7 +137,7 @@ func TestSessionChains_BearerSessionWithoutCookieNeedsNoCSRF(t *testing.T) {
 	stubLiveSession(t)
 	for chainName, chain := range sessionChains {
 		t.Run(chainName, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", nil)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/tasks", nil)
 			r.Header.Set("Authorization", "Bearer "+liveSession)
 			if rec, ran := runChain(chain, r); rec.Code != http.StatusOK || !ran {
 				t.Fatalf("got %d, handler ran=%v", rec.Code, ran)
@@ -152,7 +152,7 @@ func TestSessionChains_CookieBeatsBearerAndStaysChecked(t *testing.T) {
 	stubLiveSession(t)
 	for chainName, chain := range sessionChains {
 		t.Run(chainName, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", nil)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/tasks", nil)
 			withSessionCookie(r)
 			r.Header.Set("Authorization", "Bearer "+liveSession)
 			if rec, ran := runChain(chain, r); rec.Code != http.StatusForbidden || ran {
@@ -173,7 +173,7 @@ func TestSessionChains_DeadCookieIsNotACSRFFailure(t *testing.T) {
 	}
 	for chainName, chain := range sessionChains {
 		t.Run(chainName, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", nil)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/tasks", nil)
 			r.AddCookie(&http.Cookie{Name: "dms_session", Value: "expired"})
 			if rec, _ := runChain(chain, r); rec.Code != want[chainName] {
 				t.Fatalf("got %d, want %d", rec.Code, want[chainName])
@@ -187,7 +187,7 @@ func TestSessionChains_DeadCookieIsNotACSRFFailure(t *testing.T) {
 // by the outer layer.
 func TestSessionAuthOptional_APIKeyIsNotCSRFChecked(t *testing.T) {
 	stubLiveSession(t)
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/storage/uploads/initiate", nil)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/storage/uploads/initiate", nil)
 	withSessionCookie(r)
 	r.Header.Set("Authorization", "Bearer vdms_abc")
 	if rec, ran := runChain(sessionChains["SessionAuthOptional"], r); rec.Code != http.StatusOK || !ran {
@@ -207,7 +207,7 @@ func TestSessionAuthOptional_APIKeyLeavesTheSessionUnbound(t *testing.T) {
 		bound = err == nil
 		w.WriteHeader(http.StatusOK)
 	}))
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", nil)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/tasks", nil)
 	withSessionCookie(r)
 	r.Header.Set("Authorization", "Bearer vdms_abc")
 	rec := httptest.NewRecorder()
@@ -221,7 +221,7 @@ func TestSessionAuthOptional_APIKeyLeavesTheSessionUnbound(t *testing.T) {
 // stands whatever the Authorization header claims.
 func TestSessionAuth_APIKeyValueDoesNotExcuseTheCookie(t *testing.T) {
 	stubLiveSession(t)
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", nil)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/tasks", nil)
 	withSessionCookie(r)
 	r.Header.Set("Authorization", "Bearer vdms_abc")
 	if rec, ran := runChain(sessionChains["SessionAuth"], r); rec.Code != http.StatusForbidden || ran {
@@ -233,7 +233,7 @@ func TestSessionAuth_APIKeyValueDoesNotExcuseTheCookie(t *testing.T) {
 // behind the optional chain (share links, ZT telemetry) keep working.
 func TestSessionAuthOptional_AnonymousMutationPasses(t *testing.T) {
 	stubLiveSession(t)
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/shared/tok", nil)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/shared/tok", nil)
 	if rec, ran := runChain(sessionChains["SessionAuthOptional"], r); rec.Code != http.StatusOK || !ran {
 		t.Fatalf("got %d, handler ran=%v", rec.Code, ran)
 	}

@@ -17,6 +17,8 @@ import { Badge } from '@/components/ui/shadcn/badge'
 import { Button } from '@/components/ui/shadcn/button'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/shadcn/select'
+import { AIDataNotice } from '@/components/ai/AIDataNotice'
+import { useAIDisclosure } from '@/hooks/useAIDisclosure'
 import { useAppMutation } from '@/hooks/useAppMutation'
 import { downloadTranslationText, translationFilename } from '@/lib/download'
 import { formatPercent, formatRelativeTime } from '@/lib/formatters'
@@ -60,6 +62,9 @@ export function TranslationPanel({ documentId, versionId, mimeType, title, avail
   const selectId = useId()
   const [picked, setPicked] = useState<string | null>(null)
   const [target, setTarget] = useState<string | undefined>(undefined)
+  // The organisation can turn translation off (Admin -> AI & Models); the server refuses requests
+  // then, so the picker says so instead of offering a Translate that fails.
+  const translationOff = useAIDisclosure().data?.translation.enabled === false
 
   const { data: lang } = useQuery({
     queryKey: ['document-language', documentId],
@@ -150,7 +155,7 @@ export function TranslationPanel({ documentId, versionId, mimeType, title, avail
           {t('viewer.translation.translate_to')}
         </Label>
         <div className="flex items-center gap-2">
-          <Select value={target ?? ''} onValueChange={setTarget} disabled={ask.isPending || remaining.length === 0}>
+          <Select value={target ?? ''} onValueChange={setTarget} disabled={translationOff || ask.isPending || remaining.length === 0}>
             <SelectTrigger id={selectId} className="min-w-0 flex-1">
               <SelectValue placeholder={remaining.length === 0 ? t('viewer.translation.all_done') : t('viewer.translation.choose')} />
             </SelectTrigger>
@@ -162,10 +167,15 @@ export function TranslationPanel({ documentId, versionId, mimeType, title, avail
               ))}
             </SelectContent>
           </Select>
-          <Button onClick={() => target && ask.mutate(target)} disabled={!target} loading={ask.isPending}>
+          <Button onClick={() => target && ask.mutate(target)} disabled={translationOff || !target} loading={ask.isPending}>
             {t('viewer.translation.translate')}
           </Button>
         </div>
+        {translationOff ? (
+          <p className="text-caption text-muted-foreground">{t('viewer.translation.turned_off')}</p>
+        ) : (
+          <AIDataNotice feature="translate" />
+        )}
       </div>
 
       {picked && (

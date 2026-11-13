@@ -16,7 +16,7 @@ export async function autocomplete(q: string, limit = 10) {
   return data.suggestions
 }
 
-// ADR 0084 — grouped autocomplete. Used by the global CommandPalette.
+// ADR 0084 — grouped autocomplete. Used by the header search dropdown and the bare-shell palette.
 // Each group is independently capped at the request's `limit`; the
 // backend dedupes documents by title before returning.
 export interface SuggestResult {
@@ -26,7 +26,7 @@ export interface SuggestResult {
   recent:    { text: string }[]
 }
 
-// `signal` lets a caller abort a superseded request (the palette passes React
+// `signal` lets a caller abort a superseded request (the search surfaces pass React
 // Query's, so a keystroke that changes the term cancels the one in flight).
 export async function suggest(q: string, limit = 10, signal?: AbortSignal): Promise<SuggestResult> {
   const { data } = await api.get<SuggestResult>('/search/suggest', {

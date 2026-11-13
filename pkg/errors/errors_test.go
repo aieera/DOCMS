@@ -385,3 +385,31 @@ func TestToGRPCError_KeepsCauseForLogs(t *testing.T) {
 		t.Fatalf("Error() must not carry the cause (callers may echo it): %q", got.Error())
 	}
 }
+
+// Hand-back decision 4: a direct approve or reject of a document a workflow
+// run is deciding is refused with 409 and the stable code WORKFLOW_ACTIVE, on
+// the REST routes and through the grpc-gateway alike, so a client can point
+// the user to the approval task. Other services reading the gRPC code still
+// see Aborted, the code every conflict has.
+func TestWorkflowActive_IsAStable409OnEveryRoute(t *testing.T) {
+	rest := ToHTTPError(ErrWorkflowActive, "corr-1")
+	if rest.Code != http.StatusConflict || rest.Type != "WORKFLOW_ACTIVE" || rest.Message == "" {
+		t.Fatalf("REST: %+v", rest)
+	}
+
+	wire := ToGRPCError(fmt.Errorf("update lifecycle: %w", ErrWorkflowActive))
+	st, _ := status.FromError(wire)
+	if st.Code() != codes.Aborted || st.Message() != ErrWorkflowActive.Message {
+		t.Fatalf("gRPC status: %v", st)
+	}
+	got, ok := HTTPErrorFromGRPC(wire, "corr-1")
+	if !ok {
+		t.Fatal("the code did not survive the gRPC hop")
+	}
+	if got != rest {
+		t.Errorf("gateway %+v, want the REST routes' %+v", got, rest)
+	}
+	if !errors.Is(fmt.Errorf("wrapped: %w", ErrWorkflowActive), ErrWorkflowActive) {
+		t.Error("errors.Is must see through a wrap")
+	}
+}

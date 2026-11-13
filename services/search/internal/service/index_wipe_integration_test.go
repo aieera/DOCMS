@@ -53,6 +53,7 @@ func newWipeHarness(t *testing.T) *wipeHarness {
 	require.NoError(t, err)
 	svc := New(Config{OS: osc, Logger: zerolog.Nop()})
 	ix := NewIndexer(svc, nil, nil, zerolog.Nop())
+	ix.docState = everyDocLive{} // no Postgres here: every document is live
 
 	return &wipeHarness{ctx: ctx, osc: osc, ix: ix, osURL: osURL,
 		tenant: uuid.Must(uuid.NewV7()).String()}

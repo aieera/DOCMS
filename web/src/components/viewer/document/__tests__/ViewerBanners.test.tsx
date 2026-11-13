@@ -20,6 +20,7 @@ type World = {
   /** The document's latest workflow run; null = it never had one. */
   run: { status: string } | null
   lifecycle: number
+  lifecycleBody?: unknown
 }
 let world: World
 let reads: string[]
@@ -49,7 +50,7 @@ beforeEach(() => {
     }),
     http.post('*/api/v1/documents/:id/lifecycle', async ({ request }) => {
       lifecycleBodies.push(await request.json())
-      return HttpResponse.json({ error: 'The lifecycle service is down' }, { status: world.lifecycle })
+      return HttpResponse.json(world.lifecycleBody ?? { error: 'The lifecycle service is down' }, { status: world.lifecycle })
     }),
     // Last: MSW tries handlers in order, so this answers only what the ones above do not, and
     // nothing reaches the network.
@@ -275,6 +276,22 @@ describe('<ViewerBanners>', () => {
       const banner = await screen.findByTestId('in-review-no-run-banner')
       await userEvent.click(within(banner).getByRole('button', { name: 'Withdraw' }))
       await waitFor(() => expect(notifyError).toHaveBeenCalledWith('The lifecycle service is down'))
+    })
+
+    // Hand-back decision 4: a run started since the banner read (another tab, another user) owns the
+    // decision now, and the server refuses the withdrawal with 409 WORKFLOW_ACTIVE.
+    it('points to the approval task when a run has started since', async () => {
+      world.lifecycle = 409
+      world.lifecycleBody = { type: 'WORKFLOW_ACTIVE', message: 'an approval workflow is running for this document' }
+      const notifyError = vi.spyOn(notify, 'error')
+      renderInViewer(<ViewerBanners />, { doc: inReview })
+      const banner = await screen.findByTestId('in-review-no-run-banner')
+      await userEvent.click(within(banner).getByRole('button', { name: 'Withdraw' }))
+      await waitFor(() =>
+        expect(notifyError).toHaveBeenCalledWith(
+          'An approval workflow is running for this document. Its approvers decide it from their approval task, on the Workflow tab or in My tasks.',
+        ),
+      )
     })
   })
 })

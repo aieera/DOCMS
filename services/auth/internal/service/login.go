@@ -31,6 +31,9 @@ type LoginInput struct {
 // Session will be populated:
 //   - MFARequired=true → client prompts for TOTP, submits via MFA/verify with MFASessionToken
 //   - Session != nil   → client is fully logged in
+//
+// A user who must change their password gets no LoginResult: Login returns
+// *PasswordChangeRequiredError (see finishLogin).
 type LoginResult struct {
 	MFARequired     bool
 	MFASessionToken string // plaintext, short-lived (5 min)
@@ -206,7 +209,22 @@ var ErrMFAEnrollmentRequired = &vdmserr.Error{
 
 // finishLogin completes a successful authentication by creating a session,
 // writing the audit event, and updating last_login_at — all in one TX.
+//
+// It is the one place a local sign-in (password, TOTP, recovery code,
+// passkey, SMS, push, email) gets a session, so the forced-change gate lives
+// here and runs after every factor: a user with password_must_change set gets
+// (nil, *PasswordChangeRequiredError) and nothing else (no session, no
+// login_success, no last_login_at). TestOnlyGatedPathsIssueSessions keeps
+// other code from calling createSessionInTx.
 func (s *Service) finishLogin(ctx context.Context, user *model.User, method, ip, ua string) (*CreatedSession, error) {
+	if user.PasswordMustChange {
+		token, err := s.issuePasswordChangeToken(ctx, user)
+		if err != nil {
+			return nil, err
+		}
+		return nil, &PasswordChangeRequiredError{Token: token}
+	}
+
 	// Attach the just-authenticated user (and client IP) to ctx so the
 	// outbox stamps actor_id/actor_name on the login_success audit row.
 	// At login time the request ctx has no UserInfo yet — without this

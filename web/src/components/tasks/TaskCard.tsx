@@ -11,6 +11,7 @@ import { TaskRowMenu } from '@/components/tasks/TaskRowMenu'
 import { interactiveCard, stretchedTarget } from '@/components/ui/CardGrid'
 import { useTaskActions } from '@/hooks/useTaskActions'
 import { cn } from '@/lib/cn'
+import { BidiText } from '@/components/shared/BidiText'
 
 interface TaskCardProps {
   task: Task
@@ -58,7 +59,7 @@ export function TaskCard({ task, nameOf, onOpen }: TaskCardProps) {
             {/* A card is narrow: the title wraps (three lines at most) instead of truncating.
                 The clamp sits on an inner span because `display: block` on the button would
                 win over the clamp's `-webkit-box`. */}
-            <span className="line-clamp-3 [overflow-wrap:anywhere]">{task.title}</span>
+            <span className="line-clamp-3 [overflow-wrap:anywhere]"><BidiText text={task.title} /></span>
           </button>
           <TaskMeta task={task} nameOf={nameOf} />
         </div>

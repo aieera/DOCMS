@@ -173,7 +173,9 @@ type InitiateUploadInput struct {
 	// SignedCopy marks the signing pipeline's output (the handler reads it
 	// from internal gRPC metadata, never from a client). The tenant's per-file
 	// size limit does not apply: a seal makes a file the tenant already holds
-	// slightly bigger, and refusing it loses the signature.
+	// slightly bigger, and refusing it loses the signature. Nor do the type
+	// lists, for a PDF (signedPDFDeclared / signedPDFContent): a list without
+	// PDF would lose every seal.
 	SignedCopy bool
 }
 
@@ -226,11 +228,15 @@ func (s *Service) InitiateUpload(ctx context.Context, in InitiateUploadInput) (*
 	if in.SignedCopy {
 		policy.MaxFileSizeBytes = nil
 	}
-	if err := checkUploadSize(policy, in.SizeBytes); err != nil {
-		return nil, err
+	if sizeErr := checkUploadSize(policy, in.SizeBytes); sizeErr != nil {
+		return nil, sizeErr
 	}
-	if err := checkUploadType(policy, in.MimeType, in.Filename); err != nil {
-		return nil, err
+	// The signing pipeline's PDF is exempt from the type lists too: a list
+	// without PDF would otherwise lose the seal. Complete holds the bytes to it.
+	if !signedPDFDeclared(in.SignedCopy, in.MimeType, in.Filename) {
+		if typeErr := checkUploadType(policy, in.MimeType, in.Filename); typeErr != nil {
+			return nil, typeErr
+		}
 	}
 	// Permission check. The handler populates DocumentID / FolderID /
 	// WorkspaceID from gRPC metadata headers (X-Document-ID etc.). At
@@ -495,7 +501,7 @@ func (s *Service) CompleteUpload(ctx context.Context, in CompleteUploadInput) (*
 	if in.SignedCopy {
 		policy.MaxFileSizeBytes = nil
 	}
-	if err := checkUploadSize(policy, info.Size); err != nil {
+	if err = checkUploadSize(policy, info.Size); err != nil {
 		return nil, reject(err)
 	}
 
@@ -517,7 +523,7 @@ func (s *Service) CompleteUpload(ctx context.Context, in CompleteUploadInput) (*
 	// The stat above was the cheap early look. The presigned PUT URL stays
 	// valid, so the object can have grown since; these are the bytes that
 	// get scanned and stored.
-	if err := checkUploadSize(policy, int64(len(plainBytes))); err != nil {
+	if err = checkUploadSize(policy, int64(len(plainBytes))); err != nil {
 		return nil, reject(err)
 	}
 
@@ -543,13 +549,19 @@ func (s *Service) CompleteUpload(ctx context.Context, in CompleteUploadInput) (*
 	// (authoritative), not just the client-declared type checked at initiate.
 	// Without this, a tenant allowlist is bypassed by declaring an allowed MIME at
 	// InitiateUpload and then PUTting disallowed bytes.
-	if err := checkUploadType(policy, scanner.EffectiveMIME(session.MimeType, session.Filename, detected), session.Filename); err != nil {
-		return nil, reject(err)
+	// The signing pipeline's copy is exempt when its bytes are a PDF (and it
+	// was declared one): the sealed copy of a file the tenant already holds.
+	// The blocklist, the scan and quarantine below still apply to it.
+	exempt := signedPDFContent(in.SignedCopy, session.MimeType, session.Filename, detected)
+	if !exempt {
+		if err = checkUploadType(policy, scanner.EffectiveMIME(session.MimeType, session.Filename, detected), session.Filename); err != nil {
+			return nil, reject(err)
+		}
 	}
 	// The extension list above read the name; hold the bytes to it too, or a
 	// tenant that lists only extensions admits anything renamed. An executable
 	// stays with the blocklist, which quarantines it below.
-	if !mustQuarantineMIME && !scanner.ContentExtensionAllowed(policy.AllowedExtensions, session.Filename, detected) {
+	if !exempt && !mustQuarantineMIME && !scanner.ContentExtensionAllowed(policy.AllowedExtensions, session.Filename, detected) {
 		return nil, reject(vdmserr.Validation("filename", "this file's content type is not allowed by your organization"))
 	}
 
@@ -1087,6 +1099,20 @@ func humanBytes(n int64) string {
 		value, suffix = value/unit, next
 	}
 	return strings.TrimSuffix(fmt.Sprintf("%.1f", value), ".0") + " " + suffix
+}
+
+// signedPDFDeclared reports whether an initiate is the signing pipeline's
+// PDF (the x-upload-origin marker, which only an internal caller can set:
+// see handler.signedCopyFromMetadata) by what it declares: PDF type, .pdf name.
+func signedPDFDeclared(signedCopy bool, mime, filename string) bool {
+	return signedCopy && strings.EqualFold(strings.TrimSpace(mime), "application/pdf") &&
+		strings.EqualFold(path.Ext(filename), ".pdf")
+}
+
+// signedPDFContent is signedPDFDeclared held to the stored bytes: they must
+// be detected as a PDF.
+func signedPDFContent(signedCopy bool, declared, filename string, detected scanner.DetectedType) bool {
+	return signedPDFDeclared(signedCopy, declared, filename) && detected.IsKnown && detected.MIME == "application/pdf"
 }
 
 // checkUploadType applies the tenant's format allowlists. Empty lists

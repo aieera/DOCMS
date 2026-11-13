@@ -66,6 +66,32 @@ describe('heldMessage / refusalMessage', () => {
   })
 })
 
+// Hand-back decision 4: while an approval workflow run is deciding a document, the server refuses a
+// direct approve or reject with 409 WORKFLOW_ACTIVE. The viewer's Withdraw is one such call, and the
+// message must point to the approval task, not read the 409 as "upload a file first".
+describe('lifecycleErrorMessage while a workflow decides', () => {
+  const REST = failure(409, { type: 'WORKFLOW_ACTIVE', message: 'an approval workflow is running for this document' })
+  const GATEWAY = failure(409, {
+    code: 10,
+    message: 'an approval workflow is running for this document: its approvers decide it from their approval task',
+  })
+
+  it('points to the approval task, on either route and in either language', async () => {
+    const en = 'An approval workflow is running for this document. Its approvers decide it from their approval task, on the Workflow tab or in My tasks.'
+    expect(lifecycleErrorMessage(REST, 'fallback')).toBe(en)
+    expect(lifecycleErrorMessage(GATEWAY, 'fallback')).toBe(en)
+    i18n.addResourceBundle('ar', 'common', arCommon)
+    await i18n.changeLanguage('ar')
+    expect(lifecycleErrorMessage(REST, 'fallback')).toBe(arCommon.errors.workflow_active)
+  })
+
+  it('still reads any other 409 as before', () => {
+    expect(lifecycleErrorMessage(failure(409, { type: 'CONFLICT', message: 'conflict' }), 'fallback')).toBe(
+      'Upload a file before submitting it for approval.',
+    )
+  })
+})
+
 describe('lifecycleErrorMessage / redactionErrorMessage', () => {
   it('localize a record or a WORM lock as well as a hold', () => {
     expect(lifecycleErrorMessage(RECORD_400, 'fallback')).toBe("This document is a declared record. It can't change until its disposition.")

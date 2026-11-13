@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,6 +22,7 @@ import (
 	"github.com/aieera/sedoc/pkg/database"
 	"github.com/aieera/sedoc/pkg/esign"
 	"github.com/aieera/sedoc/pkg/storage"
+	"github.com/aieera/sedoc/pkg/validation"
 	"github.com/aieera/sedoc/services/signature/internal/model"
 	"github.com/aieera/sedoc/services/signature/internal/pades"
 	"github.com/aieera/sedoc/services/signature/internal/repository"
@@ -95,6 +97,9 @@ func (s *Service) CreateRequest(ctx context.Context, tenantID, documentID, versi
 	if signingMode == "" {
 		signingMode = "remote"
 	}
+	if err := validateSignerEmails(signers); err != nil {
+		return nil, err
+	}
 	req := &model.SignatureRequest{
 		ID:          repository.NewID(),
 		TenantID:    tenantID,
@@ -117,11 +122,16 @@ func (s *Service) CreateRequest(ctx context.Context, tenantID, documentID, versi
 		in := &signers[i]
 		clean[i] = model.Signer{
 			ID:     repository.NewID(),
-			Email:  in.Email,
+			Email:  strings.TrimSpace(in.Email),
 			Name:   in.Name,
-			Role:   in.Role,
+			Role:   defaultSignerRole(in.Role),
 			Order:  in.Order,
 			Status: "pending",
+		}
+		// As stored (repository.defaultOrder): the signing order is read
+		// from this copy before the row is read back.
+		if clean[i].Order <= 0 {
+			clean[i].Order = i + 1
 		}
 		if provider == "internal" {
 			token := generateToken()
@@ -143,27 +153,14 @@ func (s *Service) CreateRequest(ctx context.Context, tenantID, documentID, versi
 		if err := s.repo.CreateTx(ctx, tx, req); err != nil {
 			return err
 		}
-		if err := s.outbox.Insert(ctx, tx, buildSignatureRequestedEvent(tenantUUID, reqUUID, req)); err != nil {
-			return err
+		if insErr := s.outbox.Insert(ctx, tx, buildSignatureRequestedEvent(tenantUUID, reqUUID, req)); insErr != nil {
+			return insErr
 		}
-		for _, signer := range req.Signers {
-			if signer.Role == "cc" {
-				continue
-			}
-			payload, _ := json.Marshal(map[string]any{
-				"tenant_id":     req.TenantID,
-				"user_ids":      []string{signer.Email},
-				"type":          "signature.requested",
-				"title":         "Signature Requested",
-				"body":          fmt.Sprintf("Please sign document %s", req.DocumentID),
-				"resource_type": "signature_request",
-				"resource_id":   req.ID,
-			})
-			evt := database.NewOutboxEvent(tenantUUID, "dms.notify.signature_requested.v1", "signature_request", reqUUID, payload)
-			if err := s.outbox.Insert(ctx, tx, evt); err != nil {
-				return err
-			}
-			break // only notify first in order for sequential signing
+		// Parallel signers share the first order and are all asked now; the
+		// later orders are asked as each turn ends (signTx).
+		_, first := activeGroup(req.Signers)
+		if err := s.inviteTx(ctx, tx, tenantUUID, reqUUID, req, first); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -172,6 +169,33 @@ func (s *Service) CreateRequest(ctx context.Context, tenantID, documentID, versi
 	}
 	return req, nil
 }
+
+func defaultSignerRole(role string) string {
+	if role == "" {
+		return "signer"
+	}
+	return role
+}
+
+// validateSignerEmails refuses a signer whose address mail cannot reach: the
+// invitation, the in-app match to an account and the QES identity check all
+// key on it. Surrounding spaces are not an error; they are trimmed on store.
+func validateSignerEmails(signers []model.Signer) error {
+	for i := range signers {
+		email := strings.TrimSpace(signers[i].Email)
+		if !validation.IsEmailAddress(email) {
+			if email == "" {
+				return fmt.Errorf("%w: signer %d has no email address", ErrInvalidRequest, i+1)
+			}
+			return fmt.Errorf("%w: signer %d: %q is not a valid email address", ErrInvalidRequest, i+1, email)
+		}
+	}
+	return nil
+}
+
+// ValidateSignerEmails is validateSignerEmails for the handler, which refuses a bad
+// address before it spends a database read on the version's type.
+func ValidateSignerEmails(signers []model.Signer) error { return validateSignerEmails(signers) }
 
 // GetRequest returns a signature request.
 func (s *Service) GetRequest(ctx context.Context, tenantID, id string) (*model.SignatureRequest, error) {
@@ -187,10 +211,14 @@ func (s *Service) ListByDocument(ctx context.Context, tenantID, documentID strin
 // the moment of signing. SVGPath / DeviceKind / DocHashHex are the
 // ADR 0073 additions; older callers can leave them empty.
 type RecordSignatureInput struct {
-	TenantID   string
-	RequestID  string
-	SignerID   string
-	Token      string // per-signer signing token from the signing URL (?token=)
+	TenantID  string
+	RequestID string
+	SignerID  string
+	Token     string // per-signer signing token from the signing URL (?token=)
+	// ActorEmail is the signed-in caller's account address. Without a token,
+	// a caller whose address is the signer's signs as that signer: the in-app
+	// invitation links to the signing page without one.
+	ActorEmail string
 	IPAddress  string
 	SVGPath    string
 	DeviceKind string
@@ -228,16 +256,17 @@ func checkSignable(req *model.SignatureRequest, now time.Time) error {
 // RecordSignature marks a signer as signed and, when every required
 // signer (including witnesses) is done, completes the request and
 // enqueues the "signature.completed" event through the outbox in
-// the same transaction.
+// the same transaction; otherwise, when the signature ends a turn of the
+// signing order, it asks the next signers (signTx).
 //
 // On the last-signer commit, ADR 0073 also stamps
 // signature_requests.final_hash_sha256 from the caller-supplied
 // DocHashHex so Verify can detect post-sign blob swaps.
 //
 // Only open requests (pending / in_progress, not past expires_at) accept a
-// signature, a signer signs at most once, and the request row is locked for
-// the whole decision so concurrent signers cannot lose each other's
-// signatures or complete the request twice (H-2).
+// signature, a signer signs at most once and only in their turn, and the
+// request row is locked for the whole decision so concurrent signers cannot
+// lose each other's signatures or complete the request twice (H-2).
 func (s *Service) RecordSignature(ctx context.Context, in RecordSignatureInput) error {
 	tenantUUID, err := uuid.Parse(in.TenantID)
 	if err != nil {
@@ -248,89 +277,70 @@ func (s *Service) RecordSignature(ctx context.Context, in RecordSignatureInput) 
 		return fmt.Errorf("%w: malformed request id", ErrRequestNotFound)
 	}
 
-	// Verify the per-signer signing token BEFORE anything else. Without
-	// this, any authenticated tenant member who learns a (request, signer) id
-	// could mark that signer signed, and by iterating all signer ids drive the
-	// request to completed + the final-hash stamp + the PAdES seal. The token
-	// is the signer's single proof of authorization; it is delivered only in
-	// their signing URL. The in-person path (operatorSigned) is exempt: it is
-	// authorized by the operator session upstream in SignInPerson, and its
-	// signers hold no magic-link token.
-	if !in.operatorSigned {
+	// Authorize BEFORE anything else. Without this, any authenticated tenant
+	// member who learns a (request, signer) id could mark that signer signed,
+	// and by iterating all signer ids drive the request to completed + the
+	// final-hash stamp + the PAdES seal. Two proofs are accepted:
+	//   - the per-signer token, delivered only in the signer's signing URL;
+	//   - without a token, a signed-in account whose address is the signer's,
+	//     on an in-app request: the in-app invitation links to the signing
+	//     page with no token, since a token in an event would sit in the
+	//     audit log for good. Checked under the row lock below.
+	// The in-person path (operatorSigned) is exempt: it is authorized by the
+	// operator session upstream in SignInPerson, and its signers hold no
+	// magic-link token.
+	byToken := false
+	if !in.operatorSigned && in.Token != "" {
 		stored, terr := s.repo.SignerSigningToken(ctx, in.TenantID, in.RequestID, in.SignerID)
 		if terr != nil {
 			return fmt.Errorf("verify signer: %w", terr)
 		}
 		want := extractSigningToken(stored)
-		if want == "" || in.Token == "" || subtle.ConstantTimeCompare([]byte(in.Token), []byte(want)) != 1 {
+		if want == "" || subtle.ConstantTimeCompare([]byte(in.Token), []byte(want)) != 1 {
 			return ErrInvalidSigningToken
 		}
+		byToken = true
+	}
+	if !in.operatorSigned && !byToken && strings.TrimSpace(in.ActorEmail) == "" {
+		return ErrInvalidSigningToken
 	}
 
-	now := time.Now().UTC()
 	return database.WithTenantTx(ctx, s.pool, tenantUUID, func(tx pgx.Tx) error {
 		req, err := s.repo.GetByIDForUpdateTx(ctx, tx, in.TenantID, in.RequestID)
 		if err != nil {
 			return err
 		}
+		var signer *model.Signer
+		if req != nil {
+			signer = findSigner(req, in.SignerID)
+		}
+		if !in.operatorSigned && !byToken &&
+			(signer == nil || req.Provider != "internal" || !isSignerAccount(in.ActorEmail, signer)) {
+			return ErrInvalidSigningToken
+		}
 		if req == nil {
 			return ErrRequestNotFound
 		}
-		if err := checkSignable(req, now); err != nil {
+		if err := checkSignable(req, time.Now().UTC()); err != nil {
 			return err
 		}
-		idx := -1
-		for i := range req.Signers {
-			if req.Signers[i].ID == in.SignerID {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
+		if signer == nil {
 			return ErrSignerNotFound
 		}
-		signer := &req.Signers[idx]
-		if signer.Status == "signed" || signer.Status == "declined" {
+		if signerDone(signer) {
 			return fmt.Errorf("%w (status %s)", ErrAlreadySigned, signer.Status)
 		}
-		signer.Status = "signed"
-		signer.SignedAt = &now
+		// The in-person ceremony orders its own steps (SignInPerson).
+		if !in.operatorSigned {
+			if err := checkTurn(req, signer); err != nil {
+				return err
+			}
+		}
 		signer.IPAddress = in.IPAddress
 		signer.SignatureSVGPath = in.SVGPath
 		signer.DeviceKind = in.DeviceKind
 		signer.SignedDocHashSHA256 = in.DocHashHex
-		if err := s.repo.MarkSignerSignedTx(ctx, tx, in.TenantID, in.RequestID, signer); err != nil {
-			if errors.Is(err, repository.ErrStateConflict) {
-				return ErrAlreadySigned
-			}
-			return err
-		}
-		if err := s.outbox.Insert(ctx, tx, buildSignerSignedEvent(tenantUUID, reqUUID, req, signer)); err != nil {
-			return err
-		}
-
-		// Both signer + witness count as required for completion;
-		// approver/cc do not gate the request.
-		for i := range req.Signers {
-			if sg := &req.Signers[i]; sg.Status != "signed" && (sg.Role == "signer" || sg.Role == "witness") {
-				return nil
-			}
-		}
-		if err := s.repo.CompleteTx(ctx, tx, in.TenantID, in.RequestID); err != nil {
-			if errors.Is(err, repository.ErrStateConflict) {
-				return ErrRequestNotSignable
-			}
-			return err
-		}
-		if in.DocHashHex != "" {
-			if err := s.repo.SetFinalHashTx(ctx, tx, in.TenantID, in.RequestID, in.DocHashHex); err != nil {
-				return err
-			}
-		}
-		if err := s.outbox.Insert(ctx, tx, buildSignatureCompletedEvent(tenantUUID, reqUUID, req)); err != nil {
-			return err
-		}
-		return s.insertCompletionNotice(ctx, tx, tenantUUID, reqUUID, req)
+		return s.signTx(ctx, tx, tenantUUID, reqUUID, req, signer, in.DocHashHex)
 	})
 }
 
@@ -429,22 +439,74 @@ func (s *Service) NextExpectedSigner(req *model.SignatureRequest) string {
 // creator or a tenant admin may cancel — otherwise any authenticated tenant
 // member could void anyone's ceremony (denial-of-service on signing). Only
 // an open request can be canceled: a completed request stays completed.
+//
+// The status change, dms.signature.cancelled.v1 (on the document's trail) and
+// the notice to the requester and to the signers who had been asked and not
+// yet signed commit together, under the request's row lock, so a cancel
+// racing the last signature resolves to one or the other.
 func (s *Service) CancelRequest(ctx context.Context, tenantID, id, callerUserID string, isAdmin bool) error {
-	req, err := s.repo.GetByID(ctx, tenantID, id)
+	tenantUUID, err := uuid.Parse(tenantID)
 	if err != nil {
-		return err
+		return fmt.Errorf("tenant_id: %w", err)
 	}
-	if req == nil {
-		return ErrRequestNotFound
+	reqUUID, err := uuid.Parse(id)
+	if err != nil {
+		return fmt.Errorf("%w: malformed request id", ErrRequestNotFound)
 	}
-	if !isAdmin && req.CreatedBy != callerUserID {
-		return fmt.Errorf("%w: only the request creator or an admin may cancel", ErrForbidden)
+	return database.WithTenantTx(ctx, s.pool, tenantUUID, func(tx pgx.Tx) error {
+		req, err := s.repo.GetByIDForUpdateTx(ctx, tx, tenantID, id)
+		if err != nil {
+			return err
+		}
+		if req == nil {
+			return ErrRequestNotFound
+		}
+		if !isAdmin && req.CreatedBy != callerUserID {
+			return fmt.Errorf("%w: only the request creator or an admin may cancel", ErrForbidden)
+		}
+		err = s.repo.TransitionStatusTx(ctx, tx, tenantID, id, "cancelled", "draft", "pending", "in_progress") //nolint:misspell // persisted status value (signature_requests.status), not prose
+		if errors.Is(err, repository.ErrStateConflict) {
+			return fmt.Errorf("%w: request is %s", ErrRequestNotSignable, req.Status)
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.outbox.Insert(ctx, tx, buildSignatureCancelledEvent(tenantUUID, reqUUID, req, callerUserID, req.Status)); err != nil {
+			return err
+		}
+		return s.cancelNoticeTx(ctx, tx, tenantUUID, reqUUID, req)
+	})
+}
+
+// cancelNoticeTx tells the requester (in-app) and every signer SeDoc had
+// asked who has not signed: the current turn's signers. A vendor's or an
+// in-person ceremony's signers were never asked by SeDoc, so only the
+// requester hears of those.
+func (s *Service) cancelNoticeTx(ctx context.Context, tx pgx.Tx, tenantUUID, reqUUID uuid.UUID, req *model.SignatureRequest) error {
+	to := []string{}
+	if req.CreatedBy != "" {
+		to = append(to, req.CreatedBy)
 	}
-	err = s.repo.TransitionStatus(ctx, tenantID, id, "cancelled", "draft", "pending", "in_progress") //nolint:misspell // persisted status value (signature_requests.status), not prose
-	if errors.Is(err, repository.ErrStateConflict) {
-		return fmt.Errorf("%w: request is %s", ErrRequestNotSignable, req.Status)
+	if invitesSigners(req) {
+		_, asked := activeGroup(req.Signers)
+		signers, err := s.recipientsTx(ctx, tx, req.TenantID, asked)
+		if err != nil {
+			return err
+		}
+		for _, r := range signers {
+			if r != req.CreatedBy {
+				to = append(to, r)
+			}
+		}
 	}
-	return err
+	if len(to) == 0 {
+		return nil
+	}
+	title, err := s.repo.DocumentTitleTx(ctx, tx, req.TenantID, req.DocumentID)
+	if err != nil {
+		return fmt.Errorf("document title: %w", err)
+	}
+	return s.outbox.Insert(ctx, tx, buildSignatureCancelledNotifyEvent(tenantUUID, reqUUID, req, to, title))
 }
 
 // VerifyPDF runs the full PAdES-LTV validator (ADR 0072) against

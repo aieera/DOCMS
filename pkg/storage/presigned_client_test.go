@@ -27,7 +27,7 @@ func newRecordingEndpoint(t *testing.T) *recordingEndpoint {
 		body, _ := io.ReadAll(r.Body)
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		e.got = append(e.got, r.Clone(context.Background()))
+		e.got = append(e.got, r.Clone(r.Context()))
 		e.body = append(e.body, string(body))
 		w.WriteHeader(http.StatusOK)
 	}))

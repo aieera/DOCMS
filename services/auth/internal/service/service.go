@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/aieera/sedoc/pkg/crypto"
 	"github.com/aieera/sedoc/pkg/database"
@@ -174,30 +173,6 @@ func validateEmail(raw string) (string, error) {
 		return "", vdmserr.Validation("email", "not a valid email address")
 	}
 	return e, nil
-}
-
-// validatePassword enforces: 12–128 chars, ≥1 upper/lower/digit/special.
-// Returns a validation error on failure.
-func validatePassword(pw string) error {
-	if n := len(pw); n < 12 || n > 128 {
-		return vdmserr.Validation("password", "length must be 12..128")
-	}
-	var hasUpper, hasLower, hasDigit, hasSpec bool
-	for _, r := range pw {
-		switch {
-		case unicode.IsUpper(r):
-			hasUpper = true
-		case unicode.IsLower(r):
-			hasLower = true
-		case unicode.IsDigit(r):
-			hasDigit = true
-		}
-	}
-	hasSpec = specialRE.MatchString(pw)
-	if !(hasUpper && hasLower && hasDigit && hasSpec) {
-		return vdmserr.Validation("password", "must include upper, lower, digit, and one of !@#$%^&*")
-	}
-	return nil
 }
 
 // validateDisplayName returns a trimmed name or a validation error.

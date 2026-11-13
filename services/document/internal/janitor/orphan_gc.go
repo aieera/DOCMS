@@ -14,6 +14,8 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/aieera/sedoc/pkg/database"
+	"github.com/aieera/sedoc/services/document/internal/model"
+	"github.com/aieera/sedoc/services/document/internal/repository"
 )
 
 // OrphanGC sweeps documents rows whose upload never completed.
@@ -34,9 +36,13 @@ import (
 //
 // We intentionally only soft-delete (deleted_at = now()). Hard delete
 // is owned by the existing retention pipeline so cascading cleanup
-// (audit refs, etc.) goes through one code path.
+// (audit refs, etc.) goes through one code path. Each soft delete writes
+// dms.document.deleted.v1 to the outbox in the same transaction, as the
+// user-facing delete does: the search index and the audit log learn of a
+// delete only from that event.
 type OrphanGC struct {
 	pool     *pgxpool.Pool
+	outbox   repository.OutboxRepository
 	log      zerolog.Logger
 	interval time.Duration
 	grace    time.Duration
@@ -51,6 +57,7 @@ type OrphanGC struct {
 func New(pool *pgxpool.Pool, log zerolog.Logger) *OrphanGC {
 	return &OrphanGC{
 		pool:     pool,
+		outbox:   repository.New(pool).Outbox,
 		log:      log.With().Str("component", "orphan_gc").Logger(),
 		interval: time.Hour,
 		grace:    24 * time.Hour,
@@ -200,7 +207,7 @@ func (g *OrphanGC) softDelete(ctx context.Context, o orphan) error {
 		return err
 	}
 	cutoff := time.Now().UTC().Add(-g.grace)
-	if _, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		UPDATE documents
 		   SET deleted_at = now(),
 		       updated_at = now()
@@ -210,7 +217,21 @@ func (g *OrphanGC) softDelete(ctx context.Context, o orphan) error {
 		   AND deleted_at IS NULL
 		   AND created_at < $3
 		   AND `+intentionalMetadataOnlyExcluded,
-		o.TenantID, o.ID, cutoff); err != nil {
+		o.TenantID, o.ID, cutoff)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil // the upload completed, or someone else deleted it, since the list
+	}
+	// No deleted_by: no person deleted it. The payload is the one
+	// DocumentService.DeleteDocument writes, so every consumer reads it alike.
+	evt, err := model.NewOutboxEvent(o.TenantID, "dms.document.deleted.v1", "document", o.ID,
+		model.DocumentDeletedPayload{DocumentID: o.ID.String(), SoftDelete: true})
+	if err != nil {
+		return err
+	}
+	if err := g.outbox.Insert(ctx, tx, evt); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

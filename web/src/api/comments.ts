@@ -96,6 +96,80 @@ export interface BodySegment {
 
 const MENTION_RE = /@\[([^\]]+)\]\(([0-9a-fA-F-]{36})\)/g
 
+// ---- composer: what the person edits vs. what is posted -------------------
+//
+// The composer's value (and what is POSTed) is the wire string, but the person edits the readable
+// form: "@Alice" in place of "@[Alice](uuid)". wireToDisplay / displayToWire convert at the
+// textarea's edge; mentionsIn says who is mentioned in the wire string, which is what turns an
+// "@Alice" in the edited text back into a token. Edit a mention's name and it is plain text again.
+
+/** The wire string as the person sees and edits it: every mention as "@name". */
+export function wireToDisplay(wire: string): string {
+  return wire.replace(MENTION_RE, (_m, name: string) => '@' + name)
+}
+
+/** Who a wire string mentions: display name → user id (the first one, if a name repeats). */
+export function mentionsIn(wire: string): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const m of wire.matchAll(MENTION_RE)) if (!out.has(m[1])) out.set(m[1], m[2])
+  return out
+}
+
+// A letter, mark or digit of any script: what, straight after a name, means the name goes on
+// ("@Al" is not "@Alice"). Punctuation does not, so "@Alice." is still Alice.
+const NAME_CHAR = /[\p{L}\p{M}\p{N}]/u
+
+/**
+ * The edited text back to the wire string: each "@name" of a known mention becomes its token.
+ * Longest name first, so "@Al Smith" is not read as "@Al" followed by " Smith".
+ */
+export function displayToWire(display: string, mentions: ReadonlyMap<string, string>): string {
+  if (mentions.size === 0 || !display.includes('@')) return display
+  const names = [...mentions.keys()].sort((a, b) => b.length - a.length)
+  let out = ''
+  let i = 0
+  while (i < display.length) {
+    if (display[i] === '@') {
+      const name = names.find((n) => {
+        if (!display.startsWith(n, i + 1)) return false
+        const next = display.slice(i + 1 + n.length).codePointAt(0)
+        return next === undefined || !NAME_CHAR.test(String.fromCodePoint(next))
+      })
+      if (name !== undefined) {
+        out += mentionToken(name, mentions.get(name) as string)
+        i += 1 + name.length
+        continue
+      }
+    }
+    out += display[i]
+    i += 1
+  }
+  return out
+}
+
+export interface MentionableUser {
+  id: string
+  /** What the mention reads as: the display name, or the email when there is none. */
+  name: string
+  email: string
+}
+
+/**
+ * Picks `user` for the "@query" that ends at `caret` (an index into the readable text), and returns
+ * the new wire string. A second person who shares a name with someone already mentioned is
+ * labelled by email, so every "@name" in the text means one person.
+ */
+export function insertMention(wire: string, caret: number, atEnd: RegExp, user: MentionableUser): string {
+  const mentions = mentionsIn(wire)
+  const taken = mentions.get(user.name)
+  const label = taken !== undefined && taken !== user.id ? user.email : user.name
+  const display = wireToDisplay(wire)
+  // A function, not a string: a "$" in a name is not a replacement pattern.
+  const upTo = display.slice(0, caret).replace(atEnd, () => `@${label} `)
+  mentions.set(label, user.id)
+  return displayToWire(upTo + display.slice(caret), mentions)
+}
+
 export function parseBodyForRender(body: string | null | undefined): BodySegment[] {
   // Defensive: a missing body can crash the entire comment tree
   // with "Cannot read properties of undefined". Return an empty

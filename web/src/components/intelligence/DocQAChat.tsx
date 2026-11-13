@@ -11,6 +11,7 @@ import {
   type QAMessage,
   type QAStreamEvent,
 } from '@/api/doc-qa'
+import { AIDataNotice } from '@/components/ai/AIDataNotice'
 import { Button } from '@/components/ui/shadcn/button'
 import { Bubble } from './DocQABubble'
 import { updateLastAssistant, type UIMessage } from './docQAMessages'
@@ -260,14 +261,15 @@ export function DocQAChat({ documentId, onJumpToCitation }: Props) {
           rows={3}
           className="w-full resize-none rounded-md border border-input bg-outline-bg px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:shadow-focus-halo focus-visible:outline-none"
         />
-        <div className="flex justify-end">
+        <div className="flex items-start justify-between gap-2">
+          <AIDataNotice feature="qa" className="pt-1" />
           {streaming ? (
-            <Button size="sm" variant="outline" onClick={cancel}>
+            <Button size="sm" variant="outline" className="ms-auto shrink-0" onClick={cancel}>
               <Square aria-hidden />
               {t('viewer.qa.stop')}
             </Button>
           ) : (
-            <Button size="sm" disabled={!input.trim()} onClick={() => submit()}>
+            <Button size="sm" className="ms-auto shrink-0" disabled={!input.trim()} onClick={() => submit()}>
               <ArrowUp aria-hidden />
               {t('viewer.qa.ask')}
             </Button>

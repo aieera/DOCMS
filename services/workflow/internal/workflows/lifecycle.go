@@ -31,15 +31,28 @@ const SubjectWorkflowLifecycleFailed = "dms.workflow.lifecycle_failed.v1"
 // lifecycleFailedChangeID versions the lifecycle_failed command.
 const lifecycleFailedChangeID = "lifecycle-failed"
 
+// runGuardChangeID versions applying the outcome through
+// SetDocumentLifecycleForRun, which a pre-change history never scheduled.
+const runGuardChangeID = "run-outcome-guard"
+
+// errRunClosed is applyDocumentLifecycle's answer when the run's own row was
+// closed before its approval could apply (activities.ErrTypeRunClosed): new
+// content arrived during review, or the run was cancelled. The document is
+// left as it is and the run ends cancelled.
+var errRunClosed = errors.New("the run was closed before its approval applied")
+
 // lifecycleWriteAttempts is about a day at the 5-minute cap. The write is what
 // takes a document out of In review, so an outage has to be waited out: only a
 // refusal the document service would give is final, and those are not retried.
 const lifecycleWriteAttempts = 300
 
-// applyDocumentLifecycle runs SetDocumentLifecycle for a decided
-// approval/review and handles its refusals so the workflow still
-// completes with the reviewers' decision:
+// applyDocumentLifecycle runs SetDocumentLifecycleForRun (SetDocumentLifecycle
+// on a history recorded before runGuardChangeID) for a decided approval/review
+// and handles its refusals so the workflow still completes with the reviewers'
+// decision:
 //
+//   - RunClosed (non-retryable, only for an approval): the run's row was
+//     closed first, so nothing is applied and errRunClosed is returned;
 //   - LegalHold (non-retryable): the document is left unchanged and the
 //     hold is recorded with a lifecycle_held event naming the document and
 //     the state it was not moved to — as the retention cron records a held
@@ -50,7 +63,7 @@ const lifecycleWriteAttempts = 300
 //     lifecycle_failed event and returned, so the run ends failed rather
 //     than as a success with the document stuck in its old state.
 //
-// The returned error is only ever that last case.
+// The returned error is only ever errRunClosed or that last case.
 //
 // The lifecycle_held PublishEvent is a command the pre-DEF-02 code never
 // issued (it discarded the activity's error), so it is gated with
@@ -71,7 +84,12 @@ func applyDocumentLifecycle(ctx workflow.Context, tenantID, instanceID, document
 			MaximumInterval: 5 * time.Minute, MaximumAttempts: lifecycleWriteAttempts,
 		},
 	})
-	err := workflow.ExecuteActivity(writeCtx, "SetDocumentLifecycle", tenantID, documentID, target).Get(ctx, nil)
+	var err error
+	if workflow.GetVersion(ctx, runGuardChangeID, workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		err = workflow.ExecuteActivity(writeCtx, "SetDocumentLifecycle", tenantID, documentID, target).Get(ctx, nil)
+	} else {
+		err = workflow.ExecuteActivity(writeCtx, "SetDocumentLifecycleForRun", tenantID, instanceID, documentID, target).Get(ctx, nil)
+	}
 	if err == nil {
 		return nil
 	}
@@ -92,6 +110,10 @@ func applyDocumentLifecycle(ctx workflow.Context, tenantID, instanceID, document
 				"reason":       "workflow outcome not applied: document is under an active legal hold",
 			}).Get(ctx, nil)
 			return nil
+		case activities.ErrTypeRunClosed:
+			logger.Info("run closed before its approval applied; document left as it is",
+				"instance", instanceID, "document", documentID)
+			return errRunClosed
 		case activities.ErrTypeInvalidLifecycleTransition, activities.ErrTypeDocumentNotFound:
 			logger.Warn("workflow outcome not applied to document",
 				"document", documentID, "target_state", target, "reason", appErr.Error())

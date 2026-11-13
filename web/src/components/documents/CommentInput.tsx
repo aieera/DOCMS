@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Send } from 'lucide-react'
 
 import { listUserDirectory } from '@/api/auth'
-import { mentionToken } from '@/api/comments'
+import { displayToWire, insertMention, mentionsIn, wireToDisplay } from '@/api/comments'
 import { Button } from '@/components/ui/shadcn/button'
 import { Textarea } from '@/components/ui/shadcn/textarea'
 
@@ -14,6 +14,7 @@ import { Textarea } from '@/components/ui/shadcn/textarea'
 const MENTION_AT_END = /@([\p{L}\p{M}\p{N}._-]*)$/u
 
 interface CommentInputProps {
+  /** The comment as it is posted: a mention is its wire token. The field shows it as "@name". */
   value: string
   onChange: (s: string) => void
   onSubmit: () => void
@@ -28,15 +29,18 @@ export function CommentInput({ value, onChange, onSubmit, submitting, placeholde
   const taRef = useRef<HTMLTextAreaElement>(null)
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
 
+  // What the person reads and edits; `value` is what gets posted.
+  const shown = wireToDisplay(value)
+
   // Detect when the user typed a fresh `@` followed by some chars.
   useEffect(() => {
     const ta = taRef.current
     if (!ta) return
     const pos = ta.selectionStart
-    const upTo = value.slice(0, pos)
+    const upTo = shown.slice(0, pos)
     const m = upTo.match(MENTION_AT_END)
     setMentionQuery(m ? m[1] : null)
-  }, [value])
+  }, [shown])
 
   const { data: candidates } = useQuery({
     queryKey: ['mention-search', mentionQuery],
@@ -45,14 +49,10 @@ export function CommentInput({ value, onChange, onSubmit, submitting, placeholde
     staleTime: 30_000,
   })
 
-  const insertMention = (displayName: string, userId: string) => {
+  const pickMention = (user: { id: string; name: string; email: string }) => {
     const ta = taRef.current
     if (!ta) return
-    const pos = ta.selectionStart
-    const upTo = value.slice(0, pos)
-    const after = value.slice(pos)
-    const replaced = upTo.replace(MENTION_AT_END, mentionToken(displayName, userId) + ' ')
-    onChange(replaced + after)
+    onChange(insertMention(value, ta.selectionStart, MENTION_AT_END, user))
     setMentionQuery(null)
     setTimeout(() => ta.focus(), 0)
   }
@@ -66,9 +66,9 @@ export function CommentInput({ value, onChange, onSubmit, submitting, placeholde
       <Textarea
         ref={taRef}
         rows={2}
-        value={value}
-        dir={value ? 'auto' : undefined}
-        onChange={(e) => onChange(e.target.value)}
+        value={shown}
+        dir={shown ? 'auto' : undefined}
+        onChange={(e) => onChange(displayToWire(e.target.value, mentionsIn(value)))}
         onKeyDown={(e) => {
           // Not while the last one is still on its way: the button is disabled then, and so is this.
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !submitting) onSubmit()
@@ -87,7 +87,7 @@ export function CommentInput({ value, onChange, onSubmit, submitting, placeholde
             <li key={u.id}>
               <button
                 type="button"
-                onClick={() => insertMention(u.display_name ?? u.email, u.id)}
+                onClick={() => pickMention({ id: u.id, name: u.display_name ?? u.email, email: u.email })}
                 className="block w-full px-2 py-1 text-start text-sm hover:bg-accent"
               >
                 <strong dir="auto">{u.display_name ?? u.email}</strong>

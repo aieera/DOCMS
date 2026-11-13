@@ -32,24 +32,25 @@ const (
 // translate to wire types (registration/login response) that exclude the
 // hash/secret fields.
 type User struct {
-	TenantID          uuid.UUID
-	ID                uuid.UUID
-	Email             string
-	DisplayName       string
-	PasswordHash      string // never serialized
-	AvatarURL         string
-	Role              Role
-	Status            Status
-	MFAEnabled        bool
-	MFASecretEnc      string   // AES-GCM ciphertext; never serialized
-	MFARecoveryHashes []string // bcrypt-hashed; never serialized
-	LastLoginAt       *time.Time
-	Locale            string
-	Timezone          string
-	Settings          map[string]any
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
-	DeletedAt         *time.Time
+	TenantID           uuid.UUID
+	ID                 uuid.UUID
+	Email              string
+	DisplayName        string
+	PasswordHash       string // never serialized
+	PasswordMustChange bool   // blocks sign-in until the user picks their own password; not in PublicView
+	AvatarURL          string
+	Role               Role
+	Status             Status
+	MFAEnabled         bool
+	MFASecretEnc       string   // AES-GCM ciphertext; never serialized
+	MFARecoveryHashes  []string // bcrypt-hashed; never serialized
+	LastLoginAt        *time.Time
+	Locale             string
+	Timezone           string
+	Settings           map[string]any
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	DeletedAt          *time.Time
 }
 
 // PublicView is the safe projection for API responses.

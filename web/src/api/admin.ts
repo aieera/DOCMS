@@ -1,4 +1,5 @@
 import { api } from './client'
+import { SILENT } from './callOptions'
 import type { User, PaginatedResponse } from '@/types/api'
 
 export async function getUsers(params?: Record<string, string>): Promise<PaginatedResponse<User>> {
@@ -36,17 +37,22 @@ export async function inviteUser(
 
 // createUser sidesteps the invite/email round-trip by setting the password
 // directly. Useful for dev/demo bootstrap when SMTP isn't wired up.
+// `mustChangePassword` is the administrator's choice for this one account: true makes the user pick
+// their own password at first sign-in, false lets them keep this one. Left undefined it is not sent,
+// and the server applies the tenant's default (`require_change_on_admin_set`).
 export async function createUser(
   email: string,
   password: string,
   displayName: string,
   role: string,
+  mustChangePassword?: boolean,
 ): Promise<{ user: User }> {
   const { data } = await api.post<{ user: User }>('/admin/users', {
     email,
     password,
     display_name: displayName,
     role,
+    ...(mustChangePassword === undefined ? {} : { must_change_password: mustChangePassword }),
   })
   return data
 }
@@ -65,6 +71,24 @@ export async function reactivateUser(id: string) {
 
 export async function resetMFA(id: string) {
   await api.post(`/admin/users/${id}/reset-mfa`)
+}
+
+export interface ResetLink {
+  /** "<tenant_id>.<hex>": the whole secret. It is never stored and never logged; see ResetLinkDialog. */
+  reset_token: string
+  /** RFC 3339, UTC. The link works once, until then. */
+  expires_at: string
+}
+
+// An administrator's password reset for a user who cannot sign in: the link is handed over by hand
+// (nothing is emailed). 200 with the token, `Cache-Control: no-store`; it signs the user out
+// everywhere when used, and a new link voids the previous one. Refusals (403 owner/admin target or not
+// an admin, 404, 409 self / not active / not activated, 429 20 an hour) come as the usual error bodies.
+// SILENT: the caller reports the failure itself, in the server's words, so the client does not toast
+// it as well (one failure, one message).
+export async function issueResetLink(id: string): Promise<ResetLink> {
+  const { data } = await api.post<ResetLink>(`/admin/users/${id}/reset-link`, undefined, SILENT)
+  return data
 }
 
 export async function changeUserRole(id: string, role: string) {

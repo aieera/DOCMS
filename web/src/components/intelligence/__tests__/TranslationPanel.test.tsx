@@ -11,6 +11,7 @@ import {
   requestTranslation,
   type Translation,
 } from '@/api/translation'
+import { getAIDisclosure, type AIDisclosure } from '@/api/ai-disclosure'
 import { renderWithProviders } from '@/test/renderWithProviders'
 import { AXE_MODES, expectNoAxeViolations, inMode } from '@/test/axe'
 import arCommon from '../../../../public/locales/ar/common.json'
@@ -22,6 +23,8 @@ vi.mock('@/api/translation', () => ({
   listTranslations: vi.fn(),
   requestTranslation: vi.fn(),
 }))
+
+vi.mock('@/api/ai-disclosure', () => ({ getAIDisclosure: vi.fn() }))
 
 vi.mock('@/components/viewer/document/PreviewPane', () => ({
   PreviewPane: () => <div data-testid="stub-preview" />,
@@ -53,7 +56,16 @@ function renderPanel() {
   )
 }
 
+const DISCLOSURE: AIDisclosure = {
+  air_gapped: false,
+  automatic_llm_allowed: true,
+  default: { provider: 'openai', model: 'openai/gpt-4o', external: true },
+  translation: { enabled: true, provider: 'openai', model: 'openai/gpt-4o', external: true },
+  ner_llm: { enabled: false, provider: 'anthropic', model: 'claude-haiku-4-5', external: true },
+}
+
 beforeEach(() => {
+  vi.mocked(getAIDisclosure).mockResolvedValue(DISCLOSURE)
   vi.mocked(getDocumentLanguage).mockResolvedValue({ detected_language: 'en', confidence: 0.98 })
   vi.mocked(listTranslations).mockResolvedValue([translation()])
   vi.mocked(getTranslationText).mockResolvedValue({
@@ -167,6 +179,25 @@ describe('<TranslationPanel>', () => {
     ])
     renderPanel()
     expect(await screen.findByText('No translations yet.')).toBeInTheDocument()
+  })
+
+  it('says where the text goes before a translation is asked for', async () => {
+    renderPanel()
+    expect(await screen.findByTestId('ai-data-notice')).toHaveTextContent(
+      "The document's full text is sent to OpenAI (gpt-4o) to translate.")
+  })
+
+  it('turns Translate off, and says so, when the organisation turned translation off', async () => {
+    vi.mocked(getAIDisclosure).mockResolvedValue({
+      ...DISCLOSURE, translation: { ...DISCLOSURE.translation, enabled: false },
+    })
+    renderPanel()
+    expect(await screen.findByText('Translation is turned off for your organisation.')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Translate to' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Translate' })).toBeDisabled()
+    expect(screen.queryByTestId('ai-data-notice')).not.toBeInTheDocument()
+    // Existing translations stay readable.
+    expect(screen.getByRole('button', { name: 'Open' })).toBeInTheDocument()
   })
 
   it('has nothing left to offer once every language is translated', async () => {

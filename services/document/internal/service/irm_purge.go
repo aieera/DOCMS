@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/aieera/sedoc/pkg/database"
-	"github.com/aieera/sedoc/services/document/internal/model"
+	"github.com/aieera/sedoc/services/document/internal/repository"
 )
 
 // A protected export is a copy of the document, so a purge has to reach it. The
@@ -26,41 +26,24 @@ const (
 )
 
 // purgeContainersTx revokes the document's containers and wipes their wrapped
-// keys inside the purge transaction. It returns the containers whose sealed
-// objects must go, for deleteSealedObjects after commit. Wiping the keys is what
-// makes the purge final at commit: the object may outlive it, because the delete
-// failed or because it sits in the region's WORM bucket (sealed objects share
-// the source blob's bucket), where an unversioned delete only writes a marker.
+// keys inside the purge transaction (repository.RevokeDocumentIRMTx). It
+// returns the containers whose sealed objects must go, for deleteSealedObjects
+// after commit. Wiping the keys is what makes the purge final at commit: the
+// object may outlive it, because the delete failed or because it sits in the
+// region's WORM bucket (sealed objects share the source blob's bucket), where
+// an unversioned delete only writes a marker.
 func (s *DocumentService) purgeContainersTx(ctx context.Context, tx pgx.Tx, tenantID, docID, userID uuid.UUID) ([]uuid.UUID, error) {
-	containers, err := s.repos.IRM.RevokeDocumentContainers(ctx, tx, tenantID, docID)
-	if err != nil {
-		return nil, err
-	}
-	sealed := make([]uuid.UUID, 0, len(containers))
-	for _, c := range containers {
-		sealed = append(sealed, c.ID)
-		if !c.WasLive {
-			continue
-		}
-		if err := s.repos.IRM.InsertEvent(ctx, tx, model.IRMLicenseEvent{
-			TenantID: tenantID, ContainerID: c.ID, EventType: "revoked",
-			Detail: "document_purged_by:" + userID.String(),
-		}); err != nil {
-			return nil, err
-		}
-		evt, err := model.NewOutboxEvent(tenantID, "dms.irm.revoked.v1", "irm_container", c.ID, map[string]any{
-			"tenant_id": tenantID.String(), "container_id": c.ID.String(), "document_id": docID.String(),
-			"scope": "container", "reason": "document_purged", "revoked_by": userID.String(),
-			"revoked_at": time.Now().UTC().Format(time.RFC3339),
-		})
-		if err != nil {
-			return nil, err
-		}
-		if err := s.repos.Outbox.Insert(ctx, tx, evt); err != nil {
-			return nil, err
-		}
-	}
-	return sealed, nil
+	return repository.RevokeDocumentIRMTx(ctx, tx, tenantID, docID, userID, repository.IRMRevokedByPurge)
+}
+
+// disposeContainersTx is the same cut-off for a disposal (hand-back decision
+// 8): a disposed document is destroyed as a record, so its protected copies
+// stop opening at commit rather than at their expiry. The document row stays,
+// so the sealed objects are not queued for deletion; with the keys wiped they
+// cannot be opened, and a later purge removes them.
+func (s *DocumentService) disposeContainersTx(ctx context.Context, tx pgx.Tx, tenantID, docID, userID uuid.UUID) error {
+	_, err := repository.RevokeDocumentIRMTx(ctx, tx, tenantID, docID, userID, repository.IRMRevokedByDisposal)
+	return err
 }
 
 // deleteSealedObjects is the fast path after a purge commits, under the same
@@ -133,7 +116,7 @@ func (s *DocumentService) SweepPurgedIRMObjects(ctx context.Context) {
 	}
 }
 
-// RunIRMSealedSweep runs the sweep until ctx is cancelled. The first cycle runs
+// RunIRMSealedSweep runs the sweep until ctx is canceled. The first cycle runs
 // at once, so a deploy reconciles containers of documents purged before it.
 func (s *DocumentService) RunIRMSealedSweep(ctx context.Context) {
 	t := time.NewTicker(irmSealedSweepInterval)

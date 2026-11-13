@@ -15,6 +15,7 @@ import {
 import { toast } from 'sonner'
 
 import { useAppMutation } from '@/hooks/useAppMutation'
+import { ConnectSyncDevice } from '@/components/admin/ConnectSyncDevice'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { Button } from '@/components/ui/shadcn/button'
 import { Input } from '@/components/ui/shadcn/input'
@@ -52,6 +53,9 @@ function SyncDevicesPage() {
   const { t } = useTranslation('common')
   const qc = useQueryClient()
   const devicesQ = useQuery({ queryKey: SYNC_KEY, queryFn: listSyncDevices })
+  // Lifted so registering a device can open its row: the id and the command
+  // to connect it are what the admin needs next.
+  const [expandedId, setExpandedId] = useState<string | null>(null)
 
   const invalidate = () => qc.invalidateQueries({ queryKey: SYNC_KEY })
 
@@ -65,12 +69,17 @@ function SyncDevicesPage() {
 
       <ExplainerBanner />
 
-      <RegisterDeviceCard onDone={invalidate} />
+      <RegisterDeviceCard onDone={invalidate} onRegistered={(d) => setExpandedId(d.id)} />
 
       {devicesQ.isLoading ? (
         <Spinner />
       ) : (
-        <DevicesTable devices={devicesQ.data ?? []} onDone={invalidate} />
+        <DevicesTable
+          devices={devicesQ.data ?? []}
+          onDone={invalidate}
+          expandedId={expandedId}
+          onExpandedChange={setExpandedId}
+        />
       )}
     </div>
   )
@@ -95,7 +104,13 @@ function ExplainerBanner() {
   )
 }
 
-function RegisterDeviceCard({ onDone }: { onDone: () => void }) {
+function RegisterDeviceCard({
+  onDone,
+  onRegistered,
+}: {
+  onDone: () => void
+  onRegistered: (device: SyncDevice) => void
+}) {
   const { t } = useTranslation('common')
   const [name, setName] = useState('')
   const [platform, setPlatform] = useState<SyncPlatform>('linux')
@@ -125,6 +140,7 @@ function RegisterDeviceCard({ onDone }: { onDone: () => void }) {
       toast.success(`Device "${device.name}" registered`)
       setName('')
       setWorkspaceId('')
+      onRegistered(device)
       onDone()
     },
     defaultErrorMessage: t('adm.sync.register_failed'),
@@ -173,9 +189,18 @@ function RegisterDeviceCard({ onDone }: { onDone: () => void }) {
   )
 }
 
-function DevicesTable({ devices, onDone }: { devices: SyncDevice[]; onDone: () => void }) {
+function DevicesTable({
+  devices,
+  onDone,
+  expandedId,
+  onExpandedChange,
+}: {
+  devices: SyncDevice[]
+  onDone: () => void
+  expandedId: string | null
+  onExpandedChange: (id: string | null) => void
+}) {
   const { t } = useTranslation('common')
-  const [expandedId, setExpandedId] = useState<string | null>(null)
   const [revokeId, setRevokeId] = useState<string | null>(null)
 
   const revoke = useAppMutation({
@@ -227,7 +252,7 @@ function DevicesTable({ devices, onDone }: { devices: SyncDevice[]; onDone: () =
                           type="button"
                           className="text-muted-foreground hover:text-foreground"
                           aria-label={expanded ? t('adm.sync.collapse') : t('adm.sync.expand')}
-                          onClick={() => setExpandedId(expanded ? null : d.id)}
+                          onClick={() => onExpandedChange(expanded ? null : d.id)}
                         >
                           {expanded ? (
                             <ChevronDown className="h-4 w-4" />
@@ -263,6 +288,7 @@ function DevicesTable({ devices, onDone }: { devices: SyncDevice[]; onDone: () =
                     {expanded && (
                       <tr>
                         <td colSpan={8} className="bg-muted/20 px-3 py-4">
+                          {!d.revoked && <ConnectSyncDevice device={d} />}
                           <FolderPicker device={d} onDone={onDone} />
                         </td>
                       </tr>

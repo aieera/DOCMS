@@ -5,7 +5,7 @@
 // Never log what comes in here: an axios error's `config.data` holds the password (PF-44).
 import { isAxiosError } from 'axios'
 
-export type AuthFlow = 'login' | 'passkey' | 'mfa' | 'reset' | 'invite'
+export type AuthFlow = 'login' | 'passkey' | 'mfa' | 'reset' | 'invite' | 'change'
 
 export type AuthErrorKind =
   | 'invalid'
@@ -20,6 +20,7 @@ export type AuthErrorKind =
   | 'code_invalid'
   | 'method_unavailable'
   | 'reset_expired'
+  | 'change_expired'
   | 'invite_invalid'
   | 'password_policy'
   | 'server'
@@ -73,6 +74,10 @@ function classifyUnauthorized(data: unknown, flow: AuthFlow): AuthErrorKind {
     // An unknown token (service/password_reset.go:124-143), which the user meets only as a dead link.
     case 'reset':
       return 'reset_expired'
+    // The one generic answer for a change token that is unknown, expired, used or burned (after five
+    // refused passwords): nothing to retry on, so the way on is to sign in again.
+    case 'change':
+      return 'change_expired'
     default:
       return 'server'
   }
@@ -80,7 +85,8 @@ function classifyUnauthorized(data: unknown, flow: AuthFlow): AuthErrorKind {
 
 function classifyValidation(field: unknown, flow: AuthFlow): AuthErrorKind {
   if (flow === 'passkey') return 'passkey_failed' // the ceremony's token lapsed: restart it (handler/webauthn.go:242-245)
-  if (flow !== 'invite' && flow !== 'reset') return 'server'
+  if (flow !== 'invite' && flow !== 'reset' && flow !== 'change') return 'server'
+  // On `change` the same field says the tenant's rules and the temporary password reused.
   if (field === 'password') return 'password_policy'
   if (flow === 'invite' && (field === 'token' || field === 'tenant_slug')) return 'invite_invalid'
   return 'server' // field `body`: our request, not the user's link or password

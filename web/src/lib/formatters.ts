@@ -184,6 +184,13 @@ export function formatDateTime(date: string | Date | null | undefined): string {
   ).format(new Date(date as string | Date))
 }
 
+// The time of day alone ("10:42" / "10:42 ص"), for a moment of today such as when a note was
+// last saved.
+export function formatTime(date: string | Date | null | undefined): string {
+  if (!isUsefulDate(date)) return '—'
+  return dateFmt({ hour: 'numeric', minute: '2-digit' }, 'time').format(new Date(date as string | Date))
+}
+
 // Thresholds match dayjs's fromNow() closely enough that the English
 // copy barely moves, but Intl supplies the Arabic wording, which dayjs
 // cannot without shipping its own locale bundle (and that bundle would

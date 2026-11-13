@@ -100,3 +100,22 @@ func TestGetRequest_NoSigningTokens(t *testing.T) {
 		}
 	}
 }
+
+// The in-app invitation links to /sign/{req}/{signer} with no token: the
+// signed-in signer signs as themselves, and nobody else can without the token.
+func TestRecordSignature_SignedInSignerWithoutToken(t *testing.T) {
+	f := newAPIFixture(t)
+	createBody := fmt.Sprintf(`{"document_id":%q,"version_id":%q,"signers":[
+		{"email":%q,"name":"Member","role":"signer","order":1}]}`, f.doc, f.ver, f.tenant.MemberEmail)
+	w := f.as(t, f.tenant.Owner, f.tenant.OwnerEmail, "owner", http.MethodPost, "/api/v1/signatures/requests", createBody)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var created model.SignatureRequest
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+	path := "/api/v1/signatures/requests/" + created.ID + "/sign/" + created.Signers[0].ID
+
+	w = f.as(t, f.tenant.Owner, f.tenant.OwnerEmail, "owner", http.MethodPost, path, "")
+	require.Equal(t, http.StatusUnauthorized, w.Code, "the requester is not the signer: %s", w.Body.String())
+
+	w = f.as(t, f.tenant.Member, f.tenant.MemberEmail, "member", http.MethodPost, path, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}

@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -32,10 +33,13 @@ import (
 )
 
 // stubOS is an in-memory OpenSearch lookalike: PUT /_doc replaces the
-// source; POST /_update merges the `doc` fields; both per document id.
+// source; POST /_update merges the `doc` fields; DELETE /_doc removes it;
+// all per document id.
 type stubOS struct {
-	mu   sync.Mutex
-	docs map[string]map[string]any // doc id → _source
+	mu     sync.Mutex
+	docs   map[string]map[string]any // doc id → _source
+	scroll []string                  // ids still to page through, frozen when the scroll opened
+	size   int
 }
 
 func newStubOS() *stubOS { return &stubOS{docs: map[string]map[string]any{}} }
@@ -74,11 +78,57 @@ func (s *stubOS) handler() http.Handler {
 			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && len(parts) == 2 && parts[1] == "_search" && r.URL.Query().Get("scroll") != "":
+			var req struct {
+				Size int `json:"size"`
+			}
+			body, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(body, &req)
+			s.size, s.scroll = req.Size, s.sortedIDs()
+			s.writePage(w)
+		case r.Method == http.MethodPost && r.URL.Path == "/_search/scroll":
+			s.writePage(w)
+		case r.Method == http.MethodDelete && len(parts) == 3 && parts[1] == "_doc":
+			if _, ok := s.docs[parts[2]]; !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"result":"not_found"}`))
+				return
+			}
+			delete(s.docs, parts[2])
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"result":"deleted"}`))
 		default:
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{}`))
 		}
 	})
+}
+
+func (s *stubOS) sortedIDs() []string {
+	ids := make([]string, 0, len(s.docs))
+	for id := range s.docs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// writePage answers a scroll request with the next page of frozen ids.
+func (s *stubOS) writePage(w http.ResponseWriter) {
+	n := min(s.size, len(s.scroll))
+	hits := make([]map[string]any, 0, n)
+	for _, id := range s.scroll[:n] {
+		hits = append(hits, map[string]any{"_id": id})
+	}
+	s.scroll = s.scroll[n:]
+	_ = json.NewEncoder(w).Encode(map[string]any{"_scroll_id": "stub-scroll", "hits": map[string]any{"hits": hits}})
+}
+
+// ids lists the indexed document ids, sorted.
+func (s *stubOS) ids() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sortedIDs()
 }
 
 func (s *stubOS) source(id string) map[string]any {
@@ -95,7 +145,9 @@ func newStubIndexer(t *testing.T) (*Indexer, *stubOS) {
 	osc, err := opensearch.NewReal(t.Context(), opensearch.Config{URL: srv.URL, Logger: zerolog.Nop()})
 	require.NoError(t, err)
 	svc := New(Config{OS: osc, Logger: zerolog.Nop()})
-	return NewIndexer(svc, nil, nil, zerolog.Nop()), stub
+	ix := NewIndexer(svc, nil, nil, zerolog.Nop())
+	ix.docState = everyDocLive{}
+	return ix, stub
 }
 
 // event wraps a data payload in the outbox CloudEvents envelope shape

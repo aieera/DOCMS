@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 import { useAppMutation } from '@/hooks/useAppMutation'
 import { toast } from 'sonner'
 import { Shield, ShieldCheck, ShieldAlert } from 'lucide-react'
@@ -17,6 +18,8 @@ import { PageHeader } from '@/components/shared/PageHeader'
 import { Button } from '@/components/ui/shadcn/button'
 import { Spinner } from '@/components/ui/Spinner'
 import { SignaturePad, detectDeviceKind, type SignaturePadHandle } from '@/components/signatures/SignaturePad'
+import { isolateLtr } from '@/lib/bidi'
+import { useAuthStore } from '@/store/authStore'
 
 // S-13: the signing link is /sign/{req}/{signer}?token=<hex>. The token
 // proves the caller is this signer; the record endpoint 401s without it.
@@ -36,7 +39,9 @@ export const Route = createFileRoute('/_authenticated/sign/$requestId/$signerId'
 
 // SignPage — ADR 0070 + ADR 0073 entry point for a remote/mobile signer.
 //
-// The signer arrives here from an email link. The page:
+// The signer arrives here from an email link (with ?token=) or from the
+// in-app invitation (without one: the signed-in account is the signer's, and
+// the server checks that). The page:
 //   1. Loads the signature_request to surface the document title +
 //      signer position.
 //   2. Lets the signer pick a signature TYPE (Simple / Advanced /
@@ -61,6 +66,8 @@ function SignPage() {
   const { requestId, signerId } = Route.useParams()
   const { token } = Route.useSearch()
   const navigate = useNavigate()
+  const { t } = useTranslation('common')
+  const userEmail = useAuthStore((s) => s.user?.email)
   const reqQ = useQuery({
     queryKey: ['signature-request', requestId],
     queryFn: () => getRequest(requestId),
@@ -86,7 +93,6 @@ function SignPage() {
 
   const recordMutation = useAppMutation({
     mutationFn: async (svgPath: string) => {
-      if (!token) throw new Error('This signing link is incomplete — open the link from your email again.')
       await recordSignature({
         request_id: requestId,
         signer_id: signerId,
@@ -110,6 +116,9 @@ function SignPage() {
   if (signer.status === 'signed') {
     return <p className="p-6 text-sm">You have already signed this document.</p>
   }
+  // The link's token, or the session of the signer's own account (S-13).
+  const isSigner = !!userEmail && userEmail.trim().toLowerCase() === signer.email.trim().toLowerCase()
+  const canSign = !!token || isSigner
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6">
@@ -170,15 +179,15 @@ function SignPage() {
         </section>
       )}
 
-      {type !== 'qualified' && !token && (
-        // The record endpoint needs the link's ?token= (S-13). QES does
-        // not: it authenticates the session user as the signer.
+      {type !== 'qualified' && !canSign && (
+        // The record endpoint needs the link's ?token= or the signer's own
+        // session (S-13). QES authenticates the session user as the signer.
         <p className="rounded-lg border border-border bg-card p-4 text-sm text-destructive" role="alert">
-          This signing link is incomplete — open the link from your signature email again.
+          {t('signing.sign.not_signer', { email: isolateLtr(signer.email) })}
         </p>
       )}
 
-      {type !== 'qualified' && token && (
+      {type !== 'qualified' && canSign && (
         <section className="rounded-lg border border-border bg-card p-4">
           <h2 className="mb-2 text-base font-semibold sm:text-lg">Draw your signature</h2>
           <p className="mb-3 text-xs text-muted-foreground">

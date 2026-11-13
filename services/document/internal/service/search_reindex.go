@@ -26,6 +26,10 @@
 // reindex silently skipped exactly the documents that needed it. It also
 // kept document text out of the audit log and tenant event streams.
 //
+// A whole-tenant pass ends with dms.search.reconcile_requested.v1: search
+// then removes the index docs whose document is deleted or gone, so the
+// pass repairs drift both ways.
+//
 // Trigger: POST /internal/v1/search/reindex (whole tenant, or one doc
 // via {"document_id": "..."}). See docs/runbooks/search-reindex.md.
 package service
@@ -69,10 +73,27 @@ func (s *DocumentService) ReindexSearch(ctx context.Context, documentID *uuid.UU
 			return total, err
 		}
 		total += n
-		if documentID != nil || n < reindexBatchSize {
+		if documentID != nil {
 			return total, nil
 		}
+		if n < reindexBatchSize {
+			return total, s.requestSearchReconcile(ctx, tenantID)
+		}
 	}
+}
+
+// requestSearchReconcile ends a whole-tenant pass: every live document has
+// its reindexed event, and search now removes the index docs whose document
+// is deleted or gone, which the pass, reading live rows only, cannot name.
+func (s *DocumentService) requestSearchReconcile(ctx context.Context, tenantID uuid.UUID) error {
+	return s.withTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		evt, err := model.NewOutboxEvent(tenantID, "dms.search.reconcile_requested.v1", "tenant", tenantID,
+			model.SearchReconcileRequestedPayload{Reason: "reindex"})
+		if err != nil {
+			return err
+		}
+		return s.repos.Outbox.Insert(ctx, tx, evt)
+	})
 }
 
 // reindexBatch emits reindex events for up to reindexBatchSize docs

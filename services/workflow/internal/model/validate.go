@@ -40,7 +40,8 @@ func ValidateSteps(steps []Step) error {
 }
 
 func collectStepProblems(steps []Step, problems *[]string) {
-	for _, s := range steps {
+	for i := range steps {
+		s := &steps[i]
 		label := s.Name
 		if label == "" {
 			label = s.ID

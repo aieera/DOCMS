@@ -43,9 +43,10 @@ interface UIState {
    * (the dashboard's Unread card), so it lives here rather than in the
    * menu's local state. Never persisted — see `partialize` below. */
   notificationsOpen: boolean
-  /** The command palette (ui/CommandPalette.tsx). Opened from the header
-   * trigger, Ctrl/Cmd+K and `/`, so it lives here rather than in the palette's
-   * own state. Never persisted — see `partialize` below. */
+  /** The centred command palette (ui/CommandPalette.tsx), mounted only in the bare shell
+   * (the document viewer), where there is no header to type in; Ctrl/Cmd+K and `/` open
+   * it there. The header's search field (search/SearchCombobox.tsx) keeps its own open
+   * state. Never persisted - see `partialize` below. */
   commandPaletteOpen: boolean
   toggleSidebar: () => void
   setViewMode: (mode: 'grid' | 'table') => void

@@ -209,3 +209,51 @@ func TestBulkImport_LockedDocumentsTakeNoNewVersion(t *testing.T) {
 		})
 	}
 }
+
+// Hand-back decision 4: a re-import with different bytes while an approval run
+// is deciding the document cancels the run, as every other way a version
+// arrives does: the run's row closes and the document goes back to draft.
+func TestBulkImport_NewBytesDuringReviewCancelTheRun(t *testing.T) {
+	ctx, svc, pool, tenant := bulkFixture(t)
+	svc.SetIntegrityGuard(service.New(pool, repository.New(pool), allowAll{}, zerolog.Nop()))
+	caller, err := auth.GetUserID(ctx)
+	require.NoError(t, err)
+
+	importDoc := func(blob uuid.UUID) *sedocv1.BulkItemResult {
+		t.Helper()
+		resp, err := svc.ProcessBatch(ctx, tenant, &sedocv1.BulkImportRequest{RequestId: uuid.NewString(), Items: []*sedocv1.BulkItem{
+			{Resource: &sedocv1.BulkItem_Workspace{Workspace: &sedocv1.BulkWorkspace{ExternalId: "W-1", Name: "WS"}}},
+			{Resource: &sedocv1.BulkItem_Document{Document: &sedocv1.BulkDocument{
+				ExternalId: "IMP-7", Title: "IMP-7", WorkspaceExternalId: "W-1", ContentBlobId: blob.String(),
+			}}},
+		}})
+		require.NoError(t, err)
+		require.True(t, resp.GetResults()[1].GetSuccess(), resp.GetResults()[1].GetError())
+		return resp.GetResults()[1]
+	}
+	docID := uuid.MustParse(importDoc(seedUploaded(ctx, t, pool, tenant, caller)).GetInternalId())
+	def, inst := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`UPDATE documents SET lifecycle_state = 'in_review' WHERE tenant_id = $1 AND id = $2`, []any{tenant, docID}},
+		{`INSERT INTO workflow_definitions (tenant_id, id, name, definition, created_by)
+		  VALUES ($1, $2, 'tpl', '{"steps":[]}', $3)`, []any{tenant, def, caller}},
+		{`INSERT INTO workflow_instances (tenant_id, id, definition_id, document_id, status, started_by, temporal_workflow_id)
+		  VALUES ($1, $2, $3, $4, 'running', $5, 'run-1')`, []any{tenant, inst, def, docID, caller}},
+	} {
+		_, err := pool.Exec(ctx, q.sql, q.args...)
+		require.NoError(t, err)
+	}
+
+	importDoc(seedUploaded(ctx, t, pool, tenant, caller))
+
+	var state, runStatus string
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT lifecycle_state FROM documents WHERE tenant_id = $1 AND id = $2`, tenant, docID).Scan(&state))
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT status FROM workflow_instances WHERE tenant_id = $1 AND id = $2`, tenant, inst).Scan(&runStatus))
+	require.Equal(t, "draft", state)
+	require.Equal(t, "cancelled", runStatus)
+}

@@ -5,6 +5,7 @@
 // policy routes.
 
 import { SILENT, type CallOptions } from './callOptions'
+import type { PasswordChangeOutcome } from './auth'
 import { api } from './client'
 import { stripSessionToken } from '@/lib/stripSessionToken'
 import type { User } from '@/types/api'
@@ -44,7 +45,7 @@ export async function startEmailOTP(mfa_session_token: string): Promise<void> {
   await api.post('/auth/mfa/email/start', { mfa_session_token }, START)
 }
 export async function verifyEmailOTP(mfa_session_token: string, code: string) {
-  const { data } = await api.post<{ user: User }>('/auth/mfa/email/verify', { mfa_session_token, code }, SILENT)
+  const { data } = await api.post<{ user: User } & PasswordChangeOutcome>('/auth/mfa/email/verify', { mfa_session_token, code }, SILENT)
   return stripSessionToken(data)
 }
 
@@ -52,7 +53,7 @@ export async function startSMSOTP(mfa_session_token: string): Promise<void> {
   await api.post('/auth/mfa/sms/start', { mfa_session_token }, START)
 }
 export async function verifySMSOTP(mfa_session_token: string, code: string) {
-  const { data } = await api.post<{ user: User }>('/auth/mfa/sms/verify', { mfa_session_token, code }, SILENT)
+  const { data } = await api.post<{ user: User } & PasswordChangeOutcome>('/auth/mfa/sms/verify', { mfa_session_token, code }, SILENT)
   return stripSessionToken(data)
 }
 
@@ -61,7 +62,7 @@ export async function startPushChallenge(mfa_session_token: string): Promise<{ c
   return data
 }
 export async function verifyPushChallenge(mfa_session_token: string, challenge_id: string, ack: string) {
-  const { data } = await api.post<{ user: User }>('/auth/mfa/push/verify', { mfa_session_token, challenge_id, ack }, SILENT)
+  const { data } = await api.post<{ user: User } & PasswordChangeOutcome>('/auth/mfa/push/verify', { mfa_session_token, challenge_id, ack }, SILENT)
   return stripSessionToken(data)
 }
 

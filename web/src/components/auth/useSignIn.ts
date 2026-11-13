@@ -7,9 +7,14 @@
 // one `SignInAlert`, a `classifyAuthError` kind the step renders through `t()`; the API calls are
 // silent, so nothing else reports it (SD-08). Never log an error here: an axios error's `config.data`
 // holds the password (PF-44). The second factor is ./useMfaChallenge, on the steps and guard lent here.
+//
+// A user whose password an administrator set (spec §6) is answered, by every sign-in route, with a
+// token instead of a session. That answer is never a success: `holdForPasswordChange` opens the
+// "Choose a new password" step on it, and only `changePassword` ends in `finishHeld`. The token lives
+// in a ref while that step shows, and goes when it does; it is never put in an address or in storage.
 import { useEffect, useRef, useState } from 'react'
 
-import { login } from '@/api/auth'
+import { changeRequiredPassword, login, type PasswordChangeOutcome } from '@/api/auth'
 import { isWebAuthnSupported, loginWithPasskey } from '@/api/webauthn'
 import { authReference, classifyAuthError, retryAfterSeconds, type AuthErrorKind, type AuthFlow } from '@/lib/authErrors'
 import { finalizeLoginResult } from '@/lib/finalizeLogin'
@@ -18,7 +23,7 @@ import { TENANT_SLUG_RE, tenantHint } from '@/lib/tenantHint'
 import type { User } from '@/types/api'
 import type { SignInAlert, SignInController, SignInStep, UseSignInParams } from './signInTypes'
 import { useAttemptGuard } from './useAttemptGuard'
-import { useMfaChallenge } from './useMfaChallenge'
+import { MFA_STEPS, useMfaChallenge } from './useMfaChallenge'
 
 export type { MethodOption, SignInAlert, SignInController, SignInStep, UseSignInParams } from './signInTypes'
 
@@ -47,6 +52,7 @@ export function useSignIn({ search, onSignedIn, now = Date.now }: UseSignInParam
 
   const [step, setStep] = useState<SignInStep>(firstStep)
   const trail = useRef<TrailEntry[]>([])
+  const changeToken = useRef<string | null>(null)
   const [focusTarget, setFocusTarget] = useState<string | null>(null)
   const [alert, setAlert] = useState<SignInAlert | null>(null)
   // The wait ends on its own: the buttons come back and the countdown's sentence goes.
@@ -63,6 +69,12 @@ export function useSignIn({ search, onSignedIn, now = Date.now }: UseSignInParam
     window.addEventListener('pageshow', onShow)
     return () => window.removeEventListener('pageshow', onShow)
   }, [release])
+
+  // Leaving the change step by any way (Back, "Sign in again", a restart) ends it: a new sign-in
+  // brings a new token.
+  useEffect(() => {
+    if (step !== 'change-password') changeToken.current = null
+  }, [step])
 
   const clearAlert = () => setAlert(keepRateLimit)
 
@@ -117,7 +129,9 @@ export function useSignIn({ search, onSignedIn, now = Date.now }: UseSignInParam
   }
 
   const goTo = (next: SignInStep, openerTestId?: string) => {
-    trail.current.push({ step, opener: openerTestId ?? null })
+    // The change step is no place to come back to (its token goes when it does): the history keeps
+    // what led to it.
+    if (step !== 'change-password') trail.current.push({ step, opener: openerTestId ?? null })
     setFocusTarget(null)
     setAlert(keepRateLimit)
     setStep(next)
@@ -148,13 +162,37 @@ export function useSignIn({ search, onSignedIn, now = Date.now }: UseSignInParam
     setStep(firstStep)
   }
 
+  const beginPasswordChange = (token: string) => {
+    changeToken.current = token
+    // Back from here is what led to it: the password step, or the start step for a passkey. The
+    // second factor is spent by now, so its steps are no place to return to.
+    trail.current = trail.current.filter((e) => !MFA_STEPS.includes(e.step))
+    if (!MFA_STEPS.includes(step)) trail.current.push({ step, opener: null })
+    setFocusTarget(null)
+    setAlert(keepRateLimit)
+    setStep('change-password')
+  }
+
+  const holdForPasswordChange = (answer: PasswordChangeOutcome): boolean => {
+    endAttempt()
+    // A flag without its token is a broken answer, as a challenge without its token is: never a
+    // sign-in, and nothing to continue on.
+    if (!answer.password_change_token) {
+      setAlert({ kind: 'server' })
+      return false
+    }
+    beginPasswordChange(answer.password_change_token)
+    return true
+  }
+
   const challenge = useMfaChallenge({
     step, now, tenant, email, passkeysUsable, startAttempt, endAttempt, report, setAlert, finishHeld, goTo, returnTo, restart,
+    holdForPasswordChange,
   })
 
   // Only the server call is in the `try`: what follows a success is the page's own code, and a fault
   // there must not read as a failed sign-in.
-  const signInWithPassword = async (password: string, clearRefused?: () => void): Promise<'ok' | 'mfa' | 'error'> => {
+  const signInWithPassword = async (password: string, clearRefused?: () => void): Promise<'ok' | 'mfa' | 'change' | 'error'> => {
     if (!startAttempt()) return 'error'
     let data: Awaited<ReturnType<typeof login>>
     try {
@@ -179,6 +217,8 @@ export function useSignIn({ search, onSignedIn, now = Date.now }: UseSignInParam
       challenge.begin(data.mfa_session_token, data.mfa_methods ?? [])
       return 'mfa'
     }
+    // Before the success chokepoint, so no answer with the flag can sign anyone in.
+    if (data.password_change_required) return holdForPasswordChange(data) ? 'change' : 'error'
     return finishHeld(data.user) ? 'ok' : 'error'
   }
 
@@ -192,7 +232,38 @@ export function useSignIn({ search, onSignedIn, now = Date.now }: UseSignInParam
       report(err, 'passkey')
       return
     }
+    if (data.password_change_required) {
+      holdForPasswordChange(data)
+      return
+    }
     finishHeld(data.user as User | undefined)
+  }
+
+  // The change step's submit. Only the server call is in the `try`, as for the other sign-ins. A
+  // refused password keeps the token (the server burns it after five); a 401 means it is gone already,
+  // and a success spends it, so in every case nothing is sent on it twice. A submit with no token
+  // left (its alert cleared by an edit since) says what the 401 says, so the step offers "Sign in
+  // again" instead of a button that does nothing.
+  const changePassword = async (newPassword: string, onRefused?: () => void): Promise<'ok' | 'error'> => {
+    const token = changeToken.current
+    if (token === null) {
+      setAlert({ kind: 'change_expired', reference: null })
+      return 'error'
+    }
+    if (!startAttempt()) return 'error'
+    let data: Awaited<ReturnType<typeof changeRequiredPassword>>
+    try {
+      data = await changeRequiredPassword(token, newPassword)
+    } catch (err) {
+      endAttempt()
+      const kind = report(err, 'change')
+      if (kind === 'change_expired') changeToken.current = null
+      // After the alert is set, so the step draws both before it moves the focus.
+      else if (kind === 'password_policy') onRefused?.()
+      return 'error'
+    }
+    changeToken.current = null
+    return finishHeld(data.user) ? 'ok' : 'error'
   }
 
   // Same-origin, from the link's protocol and a slug that passes the one pattern at the click
@@ -230,6 +301,8 @@ export function useSignIn({ search, onSignedIn, now = Date.now }: UseSignInParam
     focusTarget,
     signInWithPassword,
     signInWithPasskey,
+    beginPasswordChange,
+    changePassword,
     continueWithSso,
     methods: challenge.methods,
     chosen: challenge.chosen,

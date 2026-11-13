@@ -37,6 +37,12 @@ curl -X POST http://localhost:8090/api/v1/signatures/verify-bytes \
   -H 'Content-Type: application/pdf' -H 'X-Tenant-ID: <uuid>' \
   --data-binary @signed.pdf
 
+# A stored version, validated server-side (the bytes are read as the
+# caller, so it needs view on the document):
+#   GET /api/v1/signatures/documents/<doc>/versions/<version>/verification
+# Seals by this server's own signer read valid only once its certificate is
+# a trust root: see pades-trust-roots.md.
+
 # With the DSS sidecar (Wave 9.2b onward), also validate in Adobe:
 pdfsig --show-signatures signed.pdf
 ```

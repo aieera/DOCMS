@@ -42,6 +42,10 @@ func TestConsumers_TwoInstancesBind(t *testing.T) {
 	_, err = js.AddStream(&nats.StreamConfig{Name: "TEST_COMPLIANCE", MaxBytes: 16 << 20,
 		Subjects: []string{"dms.retention.>", "dms.record.>"}})
 	require.NoError(t, err)
+	// The reconcile request rides SEARCH_EVENTS in production.
+	_, err = js.AddStream(&nats.StreamConfig{Name: "TEST_SEARCH", MaxBytes: 16 << 20,
+		Subjects: []string{"dms.search.>"}})
+	require.NoError(t, err)
 
 	legacyNC, err := nats.Connect(url)
 	require.NoError(t, err)

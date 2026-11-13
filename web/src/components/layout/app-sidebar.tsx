@@ -105,7 +105,7 @@ export const NAV_GROUPS: NavGroup[] = [
 /**
  * The groups a caller may see: items gated by `roles` are dropped unless the
  * role matches or the caller is a platform admin, and a group left with no
- * items disappears. Shared by the rail and the command palette's Go to list
+ * items disappears. Shared by the rail and the search dropdown's Go to list
  * (spec 8.2).
  */
 export function visibleNavGroups(role: string, isPlatformAdmin: boolean): NavGroup[] {

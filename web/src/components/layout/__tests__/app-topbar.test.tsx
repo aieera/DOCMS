@@ -1,6 +1,6 @@
 import { forwardRef } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { AppTopbar } from '../app-topbar'
@@ -121,7 +121,7 @@ describe('AppTopbar shell breakpoint', () => {
 // From 801px the rail (240px) and the right cluster share the header; with
 // the search box and the language label the cluster overflowed up to about
 // 930px. Both now wait for the `wide` breakpoint (1181px); below it the search
-// is a 36px icon button, and on phones it is the only way into full search.
+// is a 36px icon button that opens the field over the header row.
 describe('AppTopbar wide breakpoint', () => {
   it('hides the language label below the wide breakpoint (icon and chevron stay)', () => {
     renderTopbar()
@@ -147,7 +147,7 @@ describe('AppTopbar frame', () => {
     const toggle = screen.getByRole('button', { name: 'Collapse sidebar' })
     const [leftDivider, rightDivider] = verticalSeparators()
     const crumbs = screen.getByRole('navigation', { name: 'Breadcrumb' })
-    const search = screen.getByTestId('header-search-trigger')
+    const search = screen.getByTestId('header-search')
     const tasks = screen.getByTestId('my-tasks-badge')
     const bell = screen.getByTestId('notifications-button')
     const language = screen.getByTestId('language-stub')
@@ -240,26 +240,37 @@ describe('AppTopbar breadcrumbs', () => {
   })
 })
 
-// One trigger, one accessible name: typing happens in the command palette
-// (ui/CommandPalette.tsx), which owns the Ctrl/Cmd+K and `/` shortcuts.
+// The header's search is a real field with its dropdown under it (components/search/
+// SearchCombobox.tsx, which has its own suite); this is how the header carries it. Below
+// `wide` the field is an icon button that turns the header row into the field.
 describe('AppTopbar search', () => {
-  it('is one button named "Search documents…" and the header holds no input', () => {
+  it('holds one combobox named "Search documents…" and an icon button with the same name', () => {
     renderTopbar()
-    expect(screen.getAllByRole('button', { name: 'Search documents…' })).toHaveLength(1)
-    const trigger = screen.getByTestId('header-search-trigger')
-    expect(trigger).toBe(screen.getByRole('button', { name: 'Search documents…' }))
-    expect(trigger).toHaveAttribute('type', 'button')
-    expect(trigger).toHaveAttribute('aria-haspopup', 'dialog')
-    expect(header().querySelector('input')).toBeNull()
-    expect(screen.queryByRole('search')).toBeNull()
-    expect(screen.queryByRole('combobox')).toBeNull()
+    const field = screen.getByRole('combobox', { name: 'Search documents…' })
+    expect(field.tagName).toBe('INPUT')
+    expect(header()).toContainElement(field)
+    expect(screen.getAllByRole('combobox')).toHaveLength(1)
+    const icon = screen.getByRole('button', { name: 'Search documents…' })
+    expect(icon).toBe(screen.getByTestId('header-search-open'))
+    expect(icon).toHaveAttribute('type', 'button')
+    expect(icon).toHaveClass('wide:hidden')
+  })
+
+  it('opens no dialog: clicking the field drops its suggestions under it in the header', async () => {
+    renderTopbar()
+    await userEvent.click(screen.getByRole('combobox', { name: 'Search documents…' }))
+    const panel = await screen.findByTestId('search-dropdown')
+    expect(header()).toContainElement(panel)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(useUIStore.getState().commandPaletteOpen).toBe(false)
+    expect(navigateMock).not.toHaveBeenCalled()
   })
 
   it('is a 36px ghost icon button below the wide breakpoint', () => {
     renderTopbar()
-    const trigger = screen.getByTestId('header-search-trigger')
+    const trigger = screen.getByTestId('header-search-open')
     expect(trigger).toHaveClass('h-9', 'w-9')
-    expect(trigger.className).not.toMatch(/(^|\s)(hidden|wide:hidden|shell:hidden)(\s|$)/)
+    expect(trigger.className).not.toMatch(/(^|\s)(hidden|shell:hidden)(\s|$)/)
     const icon = trigger.querySelector('svg') as SVGElement
     expect(icon).toHaveClass('lucide-search')
     expect(icon).toHaveAttribute('aria-hidden', 'true')
@@ -270,51 +281,42 @@ describe('AppTopbar search', () => {
 
   // QA 2026-11-04 #8: between 1181 and 1279px the 260px box squeezed the breadcrumb; it is
   // 200px there and 260px from 1280px.
-  it('becomes an outline box from the wide breakpoint, 200px then 260px from 1280px, shortcut chip at the end', () => {
+  it('is an outline field from the wide breakpoint, 200px then 260px from 1280px, shortcut chip at the end', () => {
     renderTopbar()
-    const trigger = screen.getByTestId('header-search-trigger')
-    expect(trigger).toHaveClass(
-      'wide:w-[200px]',
-      'xl:w-[260px]',
-      'wide:justify-start',
-      'wide:border',
-      'wide:border-input',
-      'wide:bg-outline-bg',
-      'wide:shadow-xs',
-      'wide:ps-3',
-      'wide:pe-1.5',
-    )
-    const text = within(trigger).getByText('Search documents…')
-    expect(text).toHaveClass('hidden', 'wide:inline', 'text-muted-foreground')
-
-    const kbd = trigger.querySelector('kbd') as HTMLElement
+    const wrap = screen.getByTestId('header-search')
+    expect(wrap).toHaveClass('hidden', 'wide:flex', 'wide:w-[200px]', 'xl:w-[260px]')
+    const bar = screen.getByTestId('header-search-bar')
+    expect(bar).toHaveClass('h-9', 'border', 'border-input', 'bg-outline-bg', 'shadow-xs', 'ps-3', 'wide:pe-1.5')
+    expect(wrap).toContainElement(bar)
+    const field = screen.getByRole('combobox', { name: 'Search documents…' })
+    const kbd = bar.querySelector('kbd') as HTMLElement
     expect(kbd).toHaveTextContent(shortcutLabel('K'))
     expect(kbd).toHaveAttribute('aria-hidden', 'true')
     expect(kbd).toHaveAttribute('dir', 'ltr')
     expect(kbd).toHaveClass('hidden', 'wide:inline-flex')
-    expect(trigger.lastElementChild).toBe(kbd)
-    expect(precedes(trigger.firstElementChild as Element, text)).toBe(true)
-    expect(precedes(text, kbd)).toBe(true)
+    expect(bar.lastElementChild).toBe(kbd)
+    expect(precedes(bar.firstElementChild as Element, field)).toBe(true)
+    expect(precedes(field, kbd)).toBe(true)
   })
 
-  it('opens the command palette', async () => {
+  it('Ctrl+K and "/" focus the field and open its dropdown', async () => {
     renderTopbar()
-    expect(useUIStore.getState().commandPaletteOpen).toBe(false)
-    await userEvent.click(screen.getByTestId('header-search-trigger'))
-    expect(useUIStore.getState().commandPaletteOpen).toBe(true)
-    // It no longer navigates: the palette's first option reaches /search.
-    expect(navigateMock).not.toHaveBeenCalled()
+    const field = screen.getByRole('combobox', { name: 'Search documents…' })
+    fireEvent.keyDown(document.body, { key: 'k', ctrlKey: true })
+    await waitFor(() => expect(field).toHaveFocus())
+    expect(await screen.findByTestId('search-dropdown')).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}{Escape}')
+    expect(field).not.toHaveFocus()
+    fireEvent.keyDown(document.body, { key: '/' })
+    await waitFor(() => expect(field).toHaveFocus())
   })
 
-  it('no longer claims Ctrl+K or "/": the palette owns the shortcuts', () => {
+  it('the icon button brings the field over the header row', async () => {
     renderTopbar()
-    for (const init of [{ key: 'k', ctrlKey: true }, { key: 'K', metaKey: true }, { key: '/' }]) {
-      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
-      document.body.dispatchEvent(event)
-      expect(event.defaultPrevented).toBe(false)
-    }
-    expect(useUIStore.getState().commandPaletteOpen).toBe(false)
-    expect(screen.getByTestId('header-search-trigger')).not.toHaveFocus()
+    await userEvent.click(screen.getByTestId('header-search-open'))
+    expect(screen.getByTestId('header-search')).toHaveClass('absolute', 'inset-0')
+    expect(screen.getByRole('combobox', { name: 'Search documents…' })).toHaveFocus()
+    expect(await screen.findByTestId('search-dropdown')).toBeInTheDocument()
   })
 })
 

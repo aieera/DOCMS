@@ -86,8 +86,14 @@ type SignatureInfo struct {
 	ChainValid     bool       `json:"chain_valid"`
 	TimestampValid bool       `json:"timestamp_valid"`
 	TamperEvident  bool       `json:"tamper_evident"`
-	Reason         string     `json:"reason,omitempty"`
-	Location       string     `json:"location,omitempty"`
+	// TrustAnchor: the signer's certificate is itself a configured trust
+	// anchor (a pinned key, e.g. this server's own signer). A trust anchor
+	// is not checked for revocation (RFC 5280 6.1): it is withdrawn by
+	// removing it from the trust bundle. That is why CertStatus is valid
+	// without any OCSP or CRL answer.
+	TrustAnchor bool   `json:"trust_anchor,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	Location    string `json:"location,omitempty"`
 	// Errors hold per-signature error codes; empty when everything
 	// validates cleanly. Codes use a short stable vocabulary
 	// ("digest_mismatch", "chain_unverifiable", "ocsp_revoked",
@@ -153,7 +159,13 @@ var (
 // Per-tenant policy lives one layer up; this struct is the wire
 // shape between the service and the package.
 type VerifierOptions struct {
-	Roots         *x509.CertPool
+	Roots *x509.CertPool
+	// ExtraRoots are trust anchors this deployment adds (the PEM bundle
+	// named by SEDOC_PADES_TRUST_ROOTS, read with LoadTrustRoots): used in
+	// addition to Roots, or to the OS store when Roots is nil, never
+	// instead of them. A bare signing certificate listed here is trusted as
+	// itself and issues nothing (see walkChain).
+	ExtraRoots    []*x509.Certificate
 	Intermediates *x509.CertPool
 	// HTTPClient fetches OCSP / CRL. Nil → a pkg/netguard client that
 	// refuses private, loopback and link-local destinations: the

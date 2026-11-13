@@ -6,6 +6,7 @@ import { CharCountTextarea } from '@/components/ui/CharCountTextarea'
 import { useUpdateDocument } from '@/hooks/useDocuments'
 import { notify } from '@/lib/notify'
 import type { Document } from '@/types/api'
+import { BidiText } from '@/components/shared/BidiText'
 
 /** The description limit, in code points (the counter counts the same way). */
 const MAX_DESCRIPTION = 500
@@ -111,7 +112,7 @@ export function DescriptionField({ doc, id, rows = 4, placeholder, readOnly = fa
       <div className="flex flex-col gap-2" data-testid="description-readonly">
         <div className="text-sm leading-none font-medium">{t('explorer.pane.description')}</div>
         <p dir="auto" className={saved ? 'text-sm whitespace-pre-wrap [overflow-wrap:anywhere]' : 'text-sm text-muted-foreground'}>
-          {saved || '—'}
+          {saved ? <BidiText text={saved} /> : '—'}
         </p>
       </div>
     )

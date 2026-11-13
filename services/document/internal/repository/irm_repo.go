@@ -127,7 +127,8 @@ func (r *irmRepo) LookupByToken(ctx context.Context, pool *pgxpool.Pool, tokenHa
 			       l.key_ref, l.open_count, l.revoked_at,
 			       c.id, c.document_id, c.version_id, c.sealed_bucket, c.sealed_key, c.payload_nonce,
 			       c.payload_sha256, c.mime, c.title, c.allowed_actions, c.expires_at, c.created_by, c.revoked_at,
-			       d.id IS NULL OR d.deleted_at IS NOT NULL
+			       d.id IS NULL OR d.deleted_at IS NOT NULL,
+			       COALESCE(d.lifecycle_state = 'disposed', false)
 			FROM irm_licenses l
 			JOIN irm_containers c ON c.tenant_id = l.tenant_id AND c.id = l.container_id
 			LEFT JOIN documents d ON d.tenant_id = c.tenant_id AND d.id = c.document_id
@@ -137,7 +138,7 @@ func (r *irmRepo) LookupByToken(ctx context.Context, pool *pgxpool.Pool, tokenHa
 			&l.KeyRef, &l.OpenCount, &l.RevokedAt,
 			&c.ID, &c.DocumentID, &c.VersionID, &c.SealedBucket, &c.SealedKey, &c.PayloadNonce,
 			&c.PayloadSHA256, &c.Mime, &c.Title, &c.AllowedActions, &c.ExpiresAt, &c.CreatedBy, &c.RevokedAt,
-			&c.DocumentUnavailable)
+			&c.DocumentUnavailable, &c.DocumentDisposed)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, nil
@@ -318,9 +319,8 @@ func (r *irmRepo) ListPurgedSealed(ctx context.Context, tx pgx.Tx, tenantID uuid
 	return out, mapPgError(rows.Err())
 }
 
-func (r *irmRepo) LockPurgedSealed(ctx context.Context, tx pgx.Tx, tenantID, containerID uuid.UUID) (string, string, bool, error) {
-	var bucket, key string
-	err := tx.QueryRow(ctx, `
+func (r *irmRepo) LockPurgedSealed(ctx context.Context, tx pgx.Tx, tenantID, containerID uuid.UUID) (bucket, key string, ok bool, err error) {
+	err = tx.QueryRow(ctx, `
 		SELECT c.sealed_bucket, c.sealed_key FROM irm_containers c
 		 WHERE `+purgedSealedQueue+` AND c.id = $2
 		 FOR UPDATE`, tenantID, containerID).Scan(&bucket, &key)

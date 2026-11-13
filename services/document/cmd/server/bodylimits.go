@@ -28,8 +28,8 @@ var documentBodyRoutes = []string{
 }
 
 // selfLimitedRoutes apply their own body limit at their mount (zero-trust
-// shares, OnlyOffice, watermark, IRM, db-info); the default is not stacked
-// on top of theirs.
+// shares, OnlyOffice, watermark, IRM, db-info, note saves); the default is
+// not stacked on top of theirs.
 var selfLimitedRoutes = []string{
 	"/api/v1/zt/",
 	"/api/v1/admin/share-links/zt",
@@ -40,6 +40,9 @@ var selfLimitedRoutes = []string{
 	"/api/v1/irm/",
 	"/api/v1/admin/irm/",
 	"/api/v1/admin/platform/db-info",
+	// A note save carries the note's text (handler.noteSaveBodyLimit).
+	"POST /api/v1/notes/{document_id}/versions",
+	"POST /internal/v1/notes/{document_id}/versions",
 }
 
 // streamingRoutes write a whole document (or export) in one response; the

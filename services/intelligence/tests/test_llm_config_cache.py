@@ -44,6 +44,7 @@ class _Conn:
             "provider": "openai", "model": "gpt-4o", "fallback_model": "",
             "api_key_encrypted": CIPHERTEXT, "base_url": None,
             "rate_limit_rpm": 60, "daily_budget_usd": 5.0, "air_gapped": False,
+            "automatic_llm_allowed": True,
         }
 
     def transaction(self):

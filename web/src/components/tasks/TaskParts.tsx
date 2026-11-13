@@ -17,6 +17,7 @@ import { cn } from '@/lib/cn'
 import { formatNumber } from '@/lib/formatters'
 import { PRIORITY_TONE, priorityLabel } from '@/lib/taskPriority'
 import { useAuthStore } from '@/store/authStore'
+import { BidiText } from '@/components/shared/BidiText'
 
 // The assignees' names for the stack's accessible name; each name is isolated
 // so one in the other script cannot reorder the sentence around it.
@@ -109,7 +110,7 @@ export function TaskMeta({
       {task.description && (
         <>
           {' · '}
-          <bdi>{task.description}</bdi>
+          <bdi><BidiText text={task.description} /></bdi>
         </>
       )}
     </p>

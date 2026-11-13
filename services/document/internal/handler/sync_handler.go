@@ -102,15 +102,23 @@ func (h *SyncHandler) delta(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, err)
 		return
 	}
+	writeJSONStatus(w, http.StatusOK, deltaResponse(res))
+}
+
+// deltaResponse is the wire shape of a delta page. "selection" identifies the
+// device's selective-sync folder set the page was filtered by ("" = not
+// narrowed); a client that sees it change restarts from an empty cursor.
+func deltaResponse(res *service.SyncDeltaResult) map[string]any {
 	changes := make([]map[string]any, 0, len(res.Changes))
 	for _, c := range res.Changes {
 		changes = append(changes, changeToDTO(c))
 	}
-	writeJSONStatus(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"changes":     changes,
 		"next_cursor": res.NextCursor,
 		"has_more":    res.HasMore,
-	})
+		"selection":   res.SelectionHash,
+	}
 }
 
 func deviceToDTO(d model.SyncDevice) map[string]any {

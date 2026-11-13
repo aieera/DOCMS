@@ -78,24 +78,26 @@ describe('AppLayout offset', () => {
   })
 })
 
+// Search: the header's field (in AppTopbar) is the one search surface in the app shell;
+// the centred palette is mounted only where there is no header (the bare shell).
 describe('AppLayout command palette', () => {
-  it('mounts exactly one palette in the app shell, outside the content column', () => {
+  it('mounts no palette in the app shell: the header search field is the one search surface', () => {
     render(<AppLayout><p>page</p></AppLayout>)
-    expect(screen.getAllByTestId('palette-stub')).toHaveLength(1)
-    expect(contentColumn()).not.toContainElement(screen.getByTestId('palette-stub'))
+    expect(screen.queryByTestId('palette-stub')).toBeNull()
+    expect(screen.getByTestId('topbar-stub')).toBeInTheDocument()
   })
 
-  it('mounts exactly one palette in the bare shell too, where there is no header trigger', () => {
+  it('mounts none in a flush app shell either', () => {
+    shell.current = { shell: 'app', flush: true }
+    render(<AppLayout><p>page</p></AppLayout>)
+    expect(screen.queryByTestId('palette-stub')).toBeNull()
+  })
+
+  it('mounts exactly one palette in the bare shell, where there is no header to type in', () => {
     shell.current = { shell: 'bare', flush: false }
     render(<AppLayout><p>page</p></AppLayout>)
     expect(screen.getAllByTestId('palette-stub')).toHaveLength(1)
     expect(screen.queryByTestId('topbar-stub')).toBeNull()
-  })
-
-  it('mounts it in a flush app shell', () => {
-    shell.current = { shell: 'app', flush: true }
-    render(<AppLayout><p>page</p></AppLayout>)
-    expect(screen.getAllByTestId('palette-stub')).toHaveLength(1)
   })
 })
 

@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { Activity, AlertTriangle, Brain, CreditCard, Database, FileJson, FileSearch, FolderSync, FolderTree, KeyRound, LayoutTemplate, Link2, Lock, MapPinned, Plug, Scale, ScrollText, Settings, Shield, ShieldAlert, ShieldCheck, Tags as TagsIcon, Upload, UserCog, Users, Workflow, type LucideIcon } from 'lucide-react'
+import { Activity, AlertTriangle, Brain, CreditCard, Database, FileJson, FileSearch, FolderSync, FolderTree, KeyRound, LayoutTemplate, Link2, Lock, LockKeyhole, MapPinned, Plug, Scale, ScrollText, Settings, Shield, ShieldAlert, ShieldCheck, Tags as TagsIcon, Upload, UserCog, Users, Workflow, type LucideIcon } from 'lucide-react'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { Card } from '@/components/ui/card'
 import { useAuthStore } from '@/store/authStore'
@@ -59,6 +59,7 @@ const TENANT_GROUP: SectionGroup = {
         { to: '/admin/protection', icon: ShieldCheck, descKey: 'admin.card.admin_protection.desc' },
         { to: '/admin/tenant/encryption', icon: Lock, descKey: 'admin.card.admin_tenant_encryption.desc' },
         { to: '/admin/tenant/sync', icon: FolderSync, descKey: 'admin.card.admin_tenant_sync.desc' },
+        { to: '/admin/password-policy', icon: LockKeyhole, descKey: 'admin.card.admin_password_policy.desc' },
       ],
     },
     {

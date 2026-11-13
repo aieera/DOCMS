@@ -183,7 +183,7 @@ export function TypeCanvas() {
     // version does. It is read-only by itself for someone without edit rights.
     body = (
       <div data-testid="editor-card" className="mx-auto w-full max-w-[760px] rounded-[14px] border border-border bg-card p-6">
-        <CollaborativeEditor documentId={documentId} />
+        <CollaborativeEditor documentId={documentId} docType={doc.doc_type} />
       </div>
     )
   } else if (caps.canvas === 'empty' || !versionId) {

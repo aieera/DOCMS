@@ -190,7 +190,7 @@ func undoPredictor(data []byte, parms *pdfValue) ([]byte, error) {
 		for k := range row {
 			var left, upLeft byte
 			if k > 0 {
-				left, upLeft = row[k-1], prev[k-1]
+				left, upLeft = row[k-1], prev[k-1] //nolint:gosec // G602: prev and row are both cols long
 			}
 			switch data[i] {
 			case 0:
@@ -249,8 +249,8 @@ func (ix *revIndex) parseXrefStream(raw []byte, off, budget int) ([]xrefEntry, *
 		return nil, nil, false
 	}
 	var w [3]int
-	for i, it := range wv.items {
-		n, ok := intOf(it)
+	for i := range wv.items {
+		n, ok := intOf(wv.items[i])
 		if !ok || n > 8 {
 			return nil, nil, false
 		}
@@ -270,8 +270,8 @@ func (ix *revIndex) parseXrefStream(raw []byte, off, budget int) ([]xrefEntry, *
 			return nil, nil, false
 		}
 		index = index[:0]
-		for _, it := range iv.items {
-			n, ok := intOf(it)
+		for i := range iv.items {
+			n, ok := intOf(iv.items[i])
 			if !ok {
 				return nil, nil, false
 			}
@@ -394,7 +394,7 @@ func (ix *revIndex) noteRefs(v *pdfValue, off int) {
 			ix.noteRefs(&v.items[i], off)
 		}
 	case 'd':
-		for _, e := range v.dict {
+		for _, e := range v.dict { //nolint:gocritic // rangeValCopy: map values are not addressable
 			ix.noteRefs(&e, off)
 		}
 	}

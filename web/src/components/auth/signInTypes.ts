@@ -1,4 +1,5 @@
 // The sign-in machine's shapes, shared by useSignIn, useMfaChallenge and the step views (./steps).
+import type { PasswordChangeOutcome } from '@/api/auth'
 import type { MFAMethod } from '@/api/mfa'
 import type { AuthErrorKind, AuthFlow } from '@/lib/authErrors'
 import type { TenantSource } from '@/lib/lastTenant'
@@ -7,7 +8,15 @@ import type { User } from '@/types/api'
 /** What /login reads from its address (routes/login.tsx validates it): kept here, so the hook and the steps never import the route. */
 export type LoginSearch = { redirect?: string; tenant?: string; sso?: 'saml' | 'oidc' }
 
-export type SignInStep = 'start' | 'password' | 'sso' | 'sent' | 'mfa-picker' | 'mfa-verify' | 'mfa-recovery'
+export type SignInStep =
+  | 'start'
+  | 'password'
+  | 'sso'
+  | 'sent'
+  | 'mfa-picker'
+  | 'mfa-verify'
+  | 'mfa-recovery'
+  | 'change-password'
 
 /**
  * Second-factor kinds beside `classifyAuthError`'s: `totp_refused` is a refused authenticator code,
@@ -65,8 +74,21 @@ export interface SignInController {
    * `clearRefused` empties the field when the server refuses the password, before the one-attempt guard
    * is released: a submit in the frame before the step redraws then has nothing to send again (A M-1).
    */
-  signInWithPassword(password: string, clearRefused?: () => void): Promise<'ok' | 'mfa' | 'error'>
+  signInWithPassword(password: string, clearRefused?: () => void): Promise<'ok' | 'mfa' | 'change' | 'error'>
   signInWithPasskey(): Promise<void>
+  /**
+   * A sign-in answered "choose a new password first" (an administrator set this one): no session was
+   * issued, and `token` is what `changePassword` spends. It is held here, in memory, for the change
+   * step alone: never in an address or in storage, and gone when the step is left.
+   */
+  beginPasswordChange(token: string): void
+  /**
+   * The change step's submit: sends the held token with the person's own password, and on success
+   * signs in as any sign-in does. `onRefused` runs when the server refused the password itself (the
+   * tenant's rules, or the temporary one again), once its alert is drawn, so the step can mark the
+   * field. A token the server no longer knows is dropped, and nothing more is sent on it.
+   */
+  changePassword(newPassword: string, onRefused?: () => void): Promise<'ok' | 'error'>
   continueWithSso(): void
   /** The second factor's methods in the server's order, strongest first, less those that can't run here. */
   methods: MethodOption[]
@@ -105,6 +127,12 @@ export interface ChallengeHost {
   returnTo(step: SignInStep, focus?: string | null): void
   /** Back to the first step with `alert`, the history cleared. */
   restart(alert: SignInAlert): void
+  /**
+   * Every sign-in answer that carries `password_change_required` goes through here instead of the
+   * success chokepoint: the change step opens on its token, or, for a broken answer without one, the
+   * `server` alert shows and the step stays (false). Ends the attempt either way; no session was issued.
+   */
+  holdForPasswordChange(answer: PasswordChangeOutcome): boolean
 }
 
 export interface MfaChallenge {

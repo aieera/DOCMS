@@ -76,6 +76,10 @@ func TestDocumentAPI_413OverLimit(t *testing.T) {
 
 	// Self-limited mounts are passed through to their own limit.
 	require.Equal(t, http.StatusNoContent, send(http.MethodPost, "/api/v1/irm/export", over1, false))
+	// A note save carries the note's text, JSON-escaped: its mount caps it.
+	for _, p := range []string{"/api/v1/notes/n1/versions", "/internal/v1/notes/n1/versions"} {
+		require.Equal(t, http.StatusNoContent, send(http.MethodPost, p, over1, false), p)
+	}
 	// A streaming download is still body-limited (it has none to speak of).
 	require.Equal(t, http.StatusRequestEntityTooLarge,
 		send(http.MethodGet, "/api/v1/shared/tok/download", over1, false))

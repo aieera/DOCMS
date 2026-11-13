@@ -81,6 +81,7 @@ export const ROUTE_META: Readonly<Record<string, RouteMeta>> = {
   '/admin/sso': { label: 'route.admin_sso' },
   '/admin/scim': { label: 'identity.scim.title' },
   '/admin/mfa-policy': { label: 'route.admin_mfa_policy' },
+  '/admin/password-policy': { label: 'route.admin_password_policy' },
   '/admin/api-keys': { label: 'api_keys.title' },
   '/admin/share-links': { label: 'share_links.title' },
   '/admin/protection': { label: 'admin.card.admin_protection.label' },

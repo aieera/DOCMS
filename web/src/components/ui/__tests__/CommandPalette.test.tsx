@@ -3,7 +3,8 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18n from 'i18next'
 
-import { CommandPalette, isEditableTarget } from '../CommandPalette'
+import { CommandPalette } from '../CommandPalette'
+import { isEditableTarget } from '@/hooks/useSearchShortcut'
 import { renderWithProviders } from '@/test/renderWithProviders'
 import { AXE_MODES, expectNoAxeViolations, inMode } from '@/test/axe'
 import { isolate } from '@/lib/bidi'
@@ -428,7 +429,9 @@ describe('opening and closing', () => {
       expect(kbd.tagName).toBe('KBD')
       expect(kbd).toHaveAttribute('dir', 'ltr')
     }
+    // The way to the saved-searches page is the list's last option (arrow keys reach it).
     expect(screen.getByTestId('palette-manage-saved')).toHaveTextContent('Manage saved searches')
+    expect(screen.getByTestId('palette-manage-saved')).toHaveAttribute('role', 'option')
     await user.type(screen.getByTestId('command-palette-input'), 'acm')
     expect(screen.queryByTestId('palette-manage-saved')).toBeNull()
   })
@@ -595,7 +598,7 @@ describe('empty query', () => {
   it('"Manage saved searches" closes the palette and goes to /saved-searches', async () => {
     renderPalette()
     const user = await openPalette()
-    await user.click(screen.getByRole('button', { name: 'Manage saved searches' }))
+    await user.click(screen.getByRole('option', { name: 'Manage saved searches' }))
     expect(navigateMock).toHaveBeenCalledWith({ to: '/saved-searches' })
     await waitFor(() => expect(screen.queryByTestId('command-palette')).toBeNull())
   })

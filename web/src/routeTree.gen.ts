@@ -50,6 +50,7 @@ import { Route as AuthenticatedAdminLegalHoldsRouteImport } from './routes/_auth
 import { Route as AuthenticatedAdminMetadataSchemaRouteImport } from './routes/_authenticated/admin/metadata-schema'
 import { Route as AuthenticatedAdminMfaPolicyRouteImport } from './routes/_authenticated/admin/mfa-policy'
 import { Route as AuthenticatedAdminOcrRouteImport } from './routes/_authenticated/admin/ocr'
+import { Route as AuthenticatedAdminPasswordPolicyRouteImport } from './routes/_authenticated/admin/password-policy'
 import { Route as AuthenticatedAdminPermissionLagRouteImport } from './routes/_authenticated/admin/permission-lag'
 import { Route as AuthenticatedAdminPermissionsRouteImport } from './routes/_authenticated/admin/permissions'
 import { Route as AuthenticatedAdminPiiRouteImport } from './routes/_authenticated/admin/pii'
@@ -350,6 +351,12 @@ const AuthenticatedAdminOcrRoute = AuthenticatedAdminOcrRouteImport.update({
   path: '/admin/ocr',
   getParentRoute: () => AuthenticatedRoute,
 } as any)
+const AuthenticatedAdminPasswordPolicyRoute =
+  AuthenticatedAdminPasswordPolicyRouteImport.update({
+    id: '/admin/password-policy',
+    path: '/admin/password-policy',
+    getParentRoute: () => AuthenticatedRoute,
+  } as any)
 const AuthenticatedAdminPermissionLagRoute =
   AuthenticatedAdminPermissionLagRouteImport.update({
     id: '/admin/permission-lag',
@@ -840,6 +847,7 @@ export interface FileRoutesByFullPath {
   '/admin/metadata-schema': typeof AuthenticatedAdminMetadataSchemaRoute
   '/admin/mfa-policy': typeof AuthenticatedAdminMfaPolicyRoute
   '/admin/ocr': typeof AuthenticatedAdminOcrRoute
+  '/admin/password-policy': typeof AuthenticatedAdminPasswordPolicyRoute
   '/admin/permission-lag': typeof AuthenticatedAdminPermissionLagRoute
   '/admin/permissions': typeof AuthenticatedAdminPermissionsRoute
   '/admin/pii': typeof AuthenticatedAdminPiiRoute
@@ -957,6 +965,7 @@ export interface FileRoutesByTo {
   '/admin/metadata-schema': typeof AuthenticatedAdminMetadataSchemaRoute
   '/admin/mfa-policy': typeof AuthenticatedAdminMfaPolicyRoute
   '/admin/ocr': typeof AuthenticatedAdminOcrRoute
+  '/admin/password-policy': typeof AuthenticatedAdminPasswordPolicyRoute
   '/admin/permission-lag': typeof AuthenticatedAdminPermissionLagRoute
   '/admin/permissions': typeof AuthenticatedAdminPermissionsRoute
   '/admin/pii': typeof AuthenticatedAdminPiiRoute
@@ -1077,6 +1086,7 @@ export interface FileRoutesById {
   '/_authenticated/admin/metadata-schema': typeof AuthenticatedAdminMetadataSchemaRoute
   '/_authenticated/admin/mfa-policy': typeof AuthenticatedAdminMfaPolicyRoute
   '/_authenticated/admin/ocr': typeof AuthenticatedAdminOcrRoute
+  '/_authenticated/admin/password-policy': typeof AuthenticatedAdminPasswordPolicyRoute
   '/_authenticated/admin/permission-lag': typeof AuthenticatedAdminPermissionLagRoute
   '/_authenticated/admin/permissions': typeof AuthenticatedAdminPermissionsRoute
   '/_authenticated/admin/pii': typeof AuthenticatedAdminPiiRoute
@@ -1197,6 +1207,7 @@ export interface FileRouteTypes {
     | '/admin/metadata-schema'
     | '/admin/mfa-policy'
     | '/admin/ocr'
+    | '/admin/password-policy'
     | '/admin/permission-lag'
     | '/admin/permissions'
     | '/admin/pii'
@@ -1314,6 +1325,7 @@ export interface FileRouteTypes {
     | '/admin/metadata-schema'
     | '/admin/mfa-policy'
     | '/admin/ocr'
+    | '/admin/password-policy'
     | '/admin/permission-lag'
     | '/admin/permissions'
     | '/admin/pii'
@@ -1433,6 +1445,7 @@ export interface FileRouteTypes {
     | '/_authenticated/admin/metadata-schema'
     | '/_authenticated/admin/mfa-policy'
     | '/_authenticated/admin/ocr'
+    | '/_authenticated/admin/password-policy'
     | '/_authenticated/admin/permission-lag'
     | '/_authenticated/admin/permissions'
     | '/_authenticated/admin/pii'
@@ -1811,6 +1824,13 @@ declare module '@tanstack/react-router' {
       path: '/admin/ocr'
       fullPath: '/admin/ocr'
       preLoaderRoute: typeof AuthenticatedAdminOcrRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
+    '/_authenticated/admin/password-policy': {
+      id: '/_authenticated/admin/password-policy'
+      path: '/admin/password-policy'
+      fullPath: '/admin/password-policy'
+      preLoaderRoute: typeof AuthenticatedAdminPasswordPolicyRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
     '/_authenticated/admin/permission-lag': {
@@ -2407,6 +2427,7 @@ interface AuthenticatedRouteChildren {
   AuthenticatedAdminMetadataSchemaRoute: typeof AuthenticatedAdminMetadataSchemaRoute
   AuthenticatedAdminMfaPolicyRoute: typeof AuthenticatedAdminMfaPolicyRoute
   AuthenticatedAdminOcrRoute: typeof AuthenticatedAdminOcrRoute
+  AuthenticatedAdminPasswordPolicyRoute: typeof AuthenticatedAdminPasswordPolicyRoute
   AuthenticatedAdminPermissionLagRoute: typeof AuthenticatedAdminPermissionLagRoute
   AuthenticatedAdminPermissionsRoute: typeof AuthenticatedAdminPermissionsRoute
   AuthenticatedAdminPiiRoute: typeof AuthenticatedAdminPiiRoute
@@ -2515,6 +2536,7 @@ const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedAdminMetadataSchemaRoute: AuthenticatedAdminMetadataSchemaRoute,
   AuthenticatedAdminMfaPolicyRoute: AuthenticatedAdminMfaPolicyRoute,
   AuthenticatedAdminOcrRoute: AuthenticatedAdminOcrRoute,
+  AuthenticatedAdminPasswordPolicyRoute: AuthenticatedAdminPasswordPolicyRoute,
   AuthenticatedAdminPermissionLagRoute: AuthenticatedAdminPermissionLagRoute,
   AuthenticatedAdminPermissionsRoute: AuthenticatedAdminPermissionsRoute,
   AuthenticatedAdminPiiRoute: AuthenticatedAdminPiiRoute,

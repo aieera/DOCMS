@@ -13,6 +13,11 @@
 // caret placement is therefore monospace-grid based and best-effort across
 // fonts. A Monaco/CodeMirror binding would give sub-pixel carets if we ever
 // add the dep.
+//
+// A note's (or wiki page's) text is saved as a document version: its Save
+// button and Ctrl+S, and the collaboration service's automatic save after a
+// few idle minutes (useNoteSave, NoteSaveBar). Every edit of a note marks the
+// room's text unsaved in the same change. A text file's editor saves nothing.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as Y from 'yjs'
 import { useQuery } from '@tanstack/react-query'
@@ -21,6 +26,8 @@ import { Wifi, WifiOff } from 'lucide-react'
 import { useYDoc, type YDocStatus } from '@/lib/useYDoc'
 import { useAuthStore } from '@/store/authStore'
 import { checkPermission } from '@/api/permissions'
+import { NoteSaveBar } from './NoteSaveBar'
+import { isNoteDocType, useNoteSave } from './useNoteSave'
 
 interface RemoteCursor {
   clientID: number
@@ -57,7 +64,7 @@ function applyDiff(ydoc: Y.Doc, ytext: Y.Text, oldStr: string, newStr: string) {
   })
 }
 
-export function CollaborativeEditor({ documentId }: { documentId: string }) {
+export function CollaborativeEditor({ documentId, docType }: { documentId: string; docType?: string | null }) {
   const handle = useYDoc(documentId)
   const me = useAuthStore((s) => s.user)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -75,6 +82,8 @@ export function CollaborativeEditor({ documentId }: { documentId: string }) {
     queryFn: () => checkPermission('edit', 'document', documentId),
   })
   const readOnly = canEdit !== true
+  const isNote = isNoteDocType(docType)
+  const noteSave = useNoteSave({ handle, documentId, enabled: isNote })
 
   // Measure real monospace metrics so the cursor overlay lines up with the
   // textarea regardless of the user's font.
@@ -125,15 +134,29 @@ export function CollaborativeEditor({ documentId }: { documentId: string }) {
   const onChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
       if (!handle || readOnly) return
-      const ytext = handle.ydoc.getText('content')
-      applyDiff(handle.ydoc, ytext, ytext.toString(), e.target.value)
+      const { ydoc } = handle
+      const ytext = ydoc.getText('content')
+      ydoc.transact(() => {
+        applyDiff(ydoc, ytext, ytext.toString(), e.target.value)
+        // The edit and its "unsaved" mark reach every peer, and the server, together.
+        if (isNote) ydoc.getMap('meta').set('dirty', true)
+      })
       setText(e.target.value)
       setSaving(true)
       if (savingTimer.current) window.clearTimeout(savingTimer.current)
       savingTimer.current = window.setTimeout(() => setSaving(false), 700)
     },
-    [handle, readOnly],
+    [handle, readOnly, isNote],
   )
+
+  // Ctrl+S / Cmd+S saves a note instead of opening the browser's Save page dialog.
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!isNote || readOnly) return
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+      e.preventDefault()
+      if (noteSave.canSave) void noteSave.save()
+    }
+  }
 
   // Publish identity once, and our caret on every selection change.
   useEffect(() => {
@@ -191,7 +214,14 @@ export function CollaborativeEditor({ documentId }: { documentId: string }) {
   return (
     <div className="rounded-md border" data-testid="collaborative-editor">
       <div className="flex items-center justify-between border-b px-3 py-1.5 text-xs">
-        <SavedIndicator status={handle.status} saving={saving} readOnly={readOnly} />
+        {isNote && handle.status === 'connected' ? (
+          <div className="flex items-center gap-3">
+            {readOnly && <SavedIndicator status={handle.status} saving={false} readOnly />}
+            <NoteSaveBar save={noteSave} canEdit={!readOnly} />
+          </div>
+        ) : (
+          <SavedIndicator status={handle.status} saving={saving} readOnly={readOnly} />
+        )}
         <PresencePile remotes={remotes} />
       </div>
       <div className="relative">
@@ -203,6 +233,7 @@ export function CollaborativeEditor({ documentId }: { documentId: string }) {
           spellCheck={false}
           onChange={onChange}
           onScroll={(e) => setScroll({ top: e.currentTarget.scrollTop, left: e.currentTarget.scrollLeft })}
+          onKeyDown={onKeyDown}
           onSelect={publishCursor}
           onKeyUp={publishCursor}
           onClick={publishCursor}

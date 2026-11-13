@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// During licence grace the catch-all sits behind LicenseWriteGate and answers
+// During license grace the catch-all sits behind LicenseWriteGate and answers
 // 423 to any POST. These POSTs are reads: an external recipient must still be
 // able to open a protected file, and a tenant to export and wind down.
 func TestPostReadsStayOutsideTheLicenseGate(t *testing.T) {
@@ -24,7 +24,7 @@ func TestPostReadsStayOutsideTheLicenseGate(t *testing.T) {
 
 	status := func(method, path string) int {
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+		mux.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, path, nil))
 		return rec.Code
 	}
 	for _, path := range []string{

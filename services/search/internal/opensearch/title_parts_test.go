@@ -12,7 +12,7 @@ import (
 // QA 2026-11-07: the standard analyzer leaves "_" inside a token, so
 // "erp_competitor_pricing_q3.xlsx" indexed as one word and "pricing" could not
 // find it. title.parts is the split view of the same title; `title` itself
-// stays standard so exact-title behaviour and highlighting do not move.
+// stays standard so exact-title behavior and highlighting do not move.
 func TestTemplateJSON_TitlePartsSubField(t *testing.T) {
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(TemplateJSON), &parsed); err != nil {

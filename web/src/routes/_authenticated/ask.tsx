@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { getWorkspaces } from '@/api/workspaces'
 import { getAskHistory, type QAConversation } from '@/api/doc-qa'
+import { AIDataNotice } from '@/components/ai/AIDataNotice'
 import { AskComposer } from '@/components/ask/AskComposer'
 import { ALL_WORKSPACES, focusBoxAfterPress } from '@/components/ask/composer'
 import { AskHeader } from '@/components/ask/AskHeader'
@@ -184,6 +185,7 @@ function AskPage() {
           busy={streaming || loadingConv}
           scopeLabel={scopeLabel}
           inputRef={inputRef}
+          footer={<AIDataNotice feature="ask" />}
         />
         <p role="status" className="sr-only" data-testid="ask-announcer">{announcement}</p>
       </section>

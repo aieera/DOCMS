@@ -2,25 +2,32 @@ import { Check, X } from 'lucide-react'
 import { Trans, useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/cn'
-import { evaluatePasswordPolicy, type PolicyRule } from '@/lib/passwordPolicy'
+import {
+  activeRules,
+  DEFAULT_PASSWORD_POLICY,
+  evaluatePasswordPolicy,
+  MAX_PASSWORD_BYTES,
+  type PasswordPolicy,
+} from '@/lib/passwordPolicy'
 
 // What a new password must be, ticked off as it is typed. The rules are `lib/passwordPolicy.ts`, the
-// client's copy of what the server takes; the mark is drawn for sight and said in words for a screen
-// reader, so a rule never rests on colour alone. The fields point their aria-describedby at `id`.
-const RULES: readonly PolicyRule[] = ['length', 'upper', 'lower', 'digit', 'special', 'match']
-
+// client's copy of what the server takes, for the tenant's `policy` (the default one when none is
+// given); only the rules that policy asks for are listed. The mark is drawn for sight and said in
+// words for a screen reader, so a rule never rests on colour alone. The fields point their
+// aria-describedby at `id`.
 export interface PasswordPolicyListProps {
   password: string
   confirm: string
+  policy?: PasswordPolicy
   id?: string
 }
 
-export function PasswordPolicyList({ password, confirm, id }: PasswordPolicyListProps) {
+export function PasswordPolicyList({ password, confirm, policy = DEFAULT_PASSWORD_POLICY, id }: PasswordPolicyListProps) {
   const { t } = useTranslation('auth')
-  const met = evaluatePasswordPolicy(password, confirm)
+  const met = evaluatePasswordPolicy(password, confirm, policy)
   return (
     <ul id={id} className="flex flex-col gap-1.5 text-xs leading-4">
-      {RULES.map((rule) => (
+      {activeRules(policy).map((rule) => (
         <li
           key={rule}
           className={cn('flex items-center gap-2', met[rule] ? 'text-foreground' : 'text-muted-foreground')}
@@ -39,7 +46,7 @@ export function PasswordPolicyList({ password, confirm, id }: PasswordPolicyList
             {rule === 'special' ? (
               <Trans i18nKey="auth:policy.special" components={[<bdi key="specials" dir="ltr" />]} />
             ) : (
-              t(`policy.${rule}`)
+              t(`policy.${rule}`, { min: policy.min_length, max: MAX_PASSWORD_BYTES })
             )}
           </span>
         </li>

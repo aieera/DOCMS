@@ -270,7 +270,9 @@
      `<code>` or `<pre>`, or a `tel:`/`mailto:` link, and it needs nothing else.
      An inline value in the middle of a sentence takes its direction from the
      sentence, so a string goes through `isolateLtr` (lib/bidi.ts), markup
-     through `dir="ltr"`. */
+     through `dir="ltr"`, and user or server text through <BidiText>
+     (components/shared/BidiText.tsx), which finds the phone numbers, emails,
+     links, IBANs and file names in it. */
   html[dir="rtl"] :where(p, h1, h2, h3, h4, h5, h6, label, li, dt, dd, caption, figcaption, blockquote),
   html[dir="rtl"] :where(pre, code, kbd, samp, .font-mono, a[href^="tel:"], a[href^="mailto:"]) {
     unicode-bidi: plaintext;

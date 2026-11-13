@@ -45,6 +45,7 @@ CREATE TABLE users (
 	email               TEXT NOT NULL,
 	display_name        TEXT NOT NULL DEFAULT '',
 	password_hash       TEXT,
+	password_must_change BOOLEAN NOT NULL DEFAULT false,
 	avatar_url          TEXT,
 	role                TEXT NOT NULL DEFAULT 'member',
 	status              TEXT NOT NULL DEFAULT 'active',

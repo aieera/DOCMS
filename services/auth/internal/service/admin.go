@@ -254,6 +254,10 @@ type CreateUserDirectInput struct {
 	Role        string
 	TenantID    uuid.UUID
 	CreatedBy   uuid.UUID
+	// MustChangePassword says whether the user must choose their own password
+	// at first sign-in. nil means "use the tenant's
+	// require_change_on_admin_set default".
+	MustChangePassword *bool
 }
 
 // CreateUserAdmin creates an active user with a known password — bypasses
@@ -265,8 +269,18 @@ func (s *Service) CreateUserAdmin(ctx context.Context, in CreateUserDirectInput)
 	if err != nil {
 		return nil, err
 	}
-	if err := validatePassword(in.Password); err != nil {
+	// One policy load serves both the password check and the default for
+	// the must-change flag, so the two cannot disagree.
+	policy, err := s.LoadPasswordPolicy(ctx, in.TenantID)
+	if err != nil {
 		return nil, err
+	}
+	if verr := validatePasswordAgainst(policy, in.Password); verr != nil {
+		return nil, verr
+	}
+	must := policy.RequireChangeOnAdminSet
+	if in.MustChangePassword != nil {
+		must = *in.MustChangePassword
 	}
 	displayName, err := validateDisplayName(in.DisplayName)
 	if err != nil {
@@ -301,6 +315,10 @@ func (s *Service) CreateUserAdmin(ctx context.Context, in CreateUserDirectInput)
 		},
 		CreatedAt: s.clock(),
 		UpdatedAt: s.clock(),
+
+		// The admin chose (and so knows) this password; when must is set the
+		// user replaces it at first sign-in.
+		PasswordMustChange: must,
 	}
 	err = database.WithTenantTx(ctx, s.pool, in.TenantID, func(tx pgx.Tx) error {
 		if existing, gErr := s.users.GetByEmail(ctx, tx, in.TenantID, email); gErr == nil && existing != nil {
@@ -348,12 +366,14 @@ func (s *Service) AcceptInvite(ctx context.Context, in AcceptInviteInput) (*mode
 	if in.Token == "" {
 		return nil, vdmserr.Validation("token", "required")
 	}
-	if err := validatePassword(in.Password); err != nil {
-		return nil, err
-	}
+	// The tenant is resolved first: its password policy decides whether the
+	// password is acceptable.
 	org, err := s.users.FindOrganizationBySlug(ctx, s.pool, in.TenantSlug)
 	if err != nil || org == nil {
 		return nil, vdmserr.Validation("tenant_slug", "unknown tenant")
+	}
+	if verr := s.validatePasswordFor(ctx, org.ID, in.Password); verr != nil {
+		return nil, verr
 	}
 	tokenHash := sha256Hex(in.Token)
 	hash, err := bcryptHash(in.Password)
@@ -416,8 +436,11 @@ func (s *Service) OrgSlugByID(ctx context.Context, id uuid.UUID) (string, error)
 }
 
 // ChangeUserRole sets a user's role (owner / admin / member / viewer).
-// actorRole is the caller's role; only an owner may grant the owner role
-// or change an owner. Also enforces:
+// actorRole is the caller's role; only an owner may grant the owner role,
+// change an owner, or change an admin. The last rule keeps the reset-link
+// rule (only an owner resets an admin, spec §3) whole: an admin who could
+// demote another admin to member could then reset the "member" and promote
+// the account back. Also enforces:
 //   - role must be one of the allowed values (CHECK constraint catches
 //     stray values too, but we surface a friendlier 400 here).
 //   - actor can't change their own role (prevents an owner accidentally
@@ -447,6 +470,11 @@ func (s *Service) ChangeUserRole(ctx context.Context, tenantID, actorID uuid.UUI
 		// ...or change an existing owner's role.
 		if string(u.Role) == "owner" && actorRole != "owner" {
 			return vdmserr.Forbidden("only an owner can change an owner's role")
+		}
+		// ...or an admin's, before the no-op check, so the answer does not
+		// depend on the role asked for.
+		if string(u.Role) == "admin" && actorRole != "owner" {
+			return vdmserr.Forbidden("only an owner can change an admin's role")
 		}
 		// Refuse to demote the last owner — otherwise tenant locks out.
 		if string(u.Role) == "owner" && role != "owner" {

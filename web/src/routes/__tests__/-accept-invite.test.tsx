@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import i18n from 'i18next'
+import { http, HttpResponse } from 'msw'
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-router')>()
@@ -20,6 +21,7 @@ vi.mock('@/api/auth', async (importOriginal) => ({
 
 import { acceptInvite } from '@/api/auth'
 import { authBody, axiosFailure } from '@/test/authFixtures'
+import { server } from '@/test/mocks/server'
 import { AXE_MODES, expectNoAxeViolations } from '@/test/axe'
 import { findLiteralText, installPseudoLocale } from '@/test/pseudoLocale'
 import {
@@ -116,6 +118,67 @@ describe('/accept-invite — the form', () => {
     fireEvent.submit(form)
     await flush()
     expect(acceptInvite).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('/accept-invite — the tenant policy', () => {
+  const RELAXED = { min_length: 8, require_upper: true, require_lower: true, require_digit: true, require_special: false }
+  const policyAsked: (string | null)[] = []
+  const servePolicy = (respond: () => Response) => {
+    policyAsked.length = 0
+    server.use(
+      http.get('*/api/v1/auth/password-policy', ({ request }) => {
+        policyAsked.push(new URL(request.url).searchParams.get('tenant'))
+        return respond()
+      }),
+    )
+  }
+
+  it('asks for the policy of the tenant slug in the link, and shows only its rules', async () => {
+    servePolicy(() => HttpResponse.json(RELAXED))
+    await open()
+    expect(await screen.findByText('8 to 72 characters')).toBeInTheDocument()
+    expect(policyAsked).toEqual(['acme'])
+    expect(screen.queryByText(/^One of/)).not.toBeInTheDocument()
+    expect(within(newPassword().closest('form') as HTMLElement).getAllByRole('listitem')).toHaveLength(5)
+  })
+
+  it('never puts the invitation token in the request', async () => {
+    servePolicy(() => HttpResponse.json(RELAXED))
+    await open()
+    await screen.findByText('8 to 72 characters')
+    expect(JSON.stringify(policyAsked)).not.toContain('inv-token')
+  })
+
+  it('sends a password that meets the tenant policy and not the default one', async () => {
+    servePolicy(() => HttpResponse.json(RELAXED))
+    await open()
+    await screen.findByText('8 to 72 characters')
+    typePasswords('Abcdefg1')
+    activate()
+    await flush()
+    expect(acceptInvite).toHaveBeenCalledWith('acme', 'inv-token', 'Abcdefg1')
+  })
+
+  it('holds a password to a stricter minimum than the default', async () => {
+    servePolicy(() => HttpResponse.json({ ...RELAXED, min_length: 20, require_special: true }))
+    await open()
+    await screen.findByText('20 to 72 characters')
+    typePasswords('Abcdefghij1!') // 12 bytes: enough for the default, short for this tenant
+    activate()
+    await flush()
+    expect(acceptInvite).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent("That password doesn't meet the rules below.")
+    expect(newPassword()).toHaveFocus()
+  })
+
+  it('keeps the default rules when the policy cannot be read, and the server decides', async () => {
+    servePolicy(() => HttpResponse.json({ type: 'INTERNAL', message: 'internal error' }, { status: 500 }))
+    await open()
+    await waitFor(() => expect(policyAsked).toHaveLength(1))
+    await flush()
+    expect(screen.getByText('12 to 72 characters')).toBeInTheDocument()
+    expect(screen.getByText(/^One of/)).toBeInTheDocument()
   })
 })
 

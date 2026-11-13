@@ -149,6 +149,16 @@ describe('<CompliancePanel> findings', () => {
     expect(screen.getByRole('button', { name: 'Collapse' })).toHaveAttribute('aria-expanded', 'true')
   })
 
+  // QA 2026-11-07: "+971…" read "…971+" inside an Arabic sentence.
+  it('holds a phone number in an Arabic sample left to right', async () => {
+    scan([finding({ sample_context: 'للتواصل على +971 55 808 6462 فقط' })])
+    const user = userEvent.setup()
+    renderPanel()
+    await user.click(await screen.findByRole('button', { name: 'Expand' }))
+    const sample = screen.getByText(/للتواصل على/)
+    expect(sample.querySelector('bdi[dir="ltr"]')?.textContent).toBe('+971 55 808 6462')
+  })
+
   // B-M4: a review refused because the document is held is said in the user's language, once.
   it('says a held refusal of a review in the user’s words, once', async () => {
     const { toast } = await import('sonner')

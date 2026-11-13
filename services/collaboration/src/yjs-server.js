@@ -21,6 +21,9 @@
 //      while the store fails) and on SIGTERM (flushAll).
 //   ✅ Multi-instance: with a relay (yjs-relay.js) every local update is
 //      published over Redis and applied by the other instances' rooms.
+//   ✅ Automatic note versions (note-autosave.js): an edited room idle for
+//      3 minutes is saved as a document version, as its editor, also after
+//      every client has left; the room waits for that save before eviction.
 //
 // Per blueprint §17.4:
 //   - Cursor + presence transient via awareness protocol
@@ -38,6 +41,7 @@ import * as persistenceModule from './yjs-persistence.js'
 import { fetchDocPermissions } from './doc-permissions.js'
 import { gatewayHeaders } from './gateway-sig.js'
 import { RELAY_SYNC_REQUEST, RELAY_UPDATE } from './yjs-relay.js'
+import { AUTOSAVE_SHUTDOWN_MS, createNoteAutosave } from './note-autosave.js'
 
 // Sentinel origin tagging the applyUpdate that replays a loaded snapshot,
 // so the doc 'update' handler can skip that echo (it must not count
@@ -190,6 +194,9 @@ async function authorize(req, urlTenantId, docId) {
  * @param {number} [opts.flushRetryMs]
  * @param {number} [opts.flushRetryMax]
  * @param {number} [opts.resyncIntervalMs] relay state-vector exchange period
+ * @param {object} [opts.noteAutosave] createNoteAutosave options (saveVersion,
+ *   idleMs, retryMs, retryMax) — tests shorten the periods
+ * @param {number} [opts.autosaveShutdownMs] bound on a pending save at shutdown
  */
 export function createYjsService({
   persistence = persistenceModule,
@@ -198,6 +205,8 @@ export function createYjsService({
   flushRetryMs = FLUSH_RETRY_MS,
   flushRetryMax = FLUSH_RETRY_MAX,
   resyncIntervalMs = RELAY_RESYNC_MS,
+  noteAutosave = {},
+  autosaveShutdownMs = AUTOSAVE_SHUTDOWN_MS,
 } = {}) {
   const { loadSnapshot, saveSnapshot } = persistence
   const FLUSH_EVERY = persistence.FLUSH_EVERY ?? persistenceModule.FLUSH_EVERY
@@ -207,6 +216,20 @@ export function createYjsService({
   // Set by stopIntake() at shutdown: no new joins, no further writes.
   let stopping = false
 
+  // Automatic note versions. A room nobody is in waits for its pending save;
+  // once a save settles, such a room is released (flushed and evicted). At
+  // shutdown flushAll owns that instead.
+  const autosave = createNoteAutosave({
+    ...noteAutosave,
+    ignoredOrigins: [HYDRATE_ORIGIN],
+    onSettled: (room) => {
+      if (stopping || room.destroyed || room.clients.size !== 0) return
+      finalizeRoom(room.roomId, room).catch((err) => {
+        console.error(`yjs: release after autosave failed room=${room.roomId}: ${err && err.message}`)
+      })
+    },
+  })
+
   function getRoom(roomId, tenantId, docId) {
     let room = rooms.get(roomId)
     if (room) return room
@@ -215,7 +238,8 @@ export function createYjsService({
     // ADR 0096 — pendingUpdates counts CRDT mutations since the last
     // snapshot. When it hits FLUSH_EVERY we persist to Postgres so a
     // worker restart / last-client-leaves doesn't lose state.
-    room = { ydoc, awareness, clients: new Set(), owners: new Map(), tenantId, docId, pendingUpdates: 0, hydrated: false, canPersist: false, hydrationPromise: null }
+    room = { ydoc, awareness, clients: new Set(), owners: new Map(), roomId, tenantId, docId, pendingUpdates: 0, hydrated: false, canPersist: false, hydrationPromise: null }
+    autosave.track(room)
 
     // Hydrate from the stored snapshot state (if any). Apply asynchronously so
     // we don't block room creation; new clients arriving before hydration
@@ -444,6 +468,9 @@ export function createYjsService({
     // A client may have rejoined during the await — the reconnecting peer
     // keeps the live in-memory doc.
     if (room.clients.size !== 0 || room.destroyed) return
+    // Unsaved note changes: the room holds the text until its automatic
+    // version is made, then the save releases it (autosave onSettled).
+    if (autosave.pending(room)) return
     if (clean || !room.canPersist) {
       evictRoom(roomId, room)
       return
@@ -476,6 +503,9 @@ export function createYjsService({
     const results = { flushed: 0, failed: 0, timedOut: false }
     const work = Promise.all(dirty.map(async (room) => {
       if (!room.hydrated && room.hydrationPromise) await room.hydrationPromise
+      // A note waiting for its automatic version gets it now, so the
+      // snapshot below records it as saved.
+      if (autosave.pending(room)) await withTimeout(autosave.runNow(room), autosaveShutdownMs, null)
       // A save already in flight (e.g. the last-leave flush started by a
       // close handler) must finish before the process may exit.
       while (room.saving) await room.saving
@@ -504,6 +534,7 @@ export function createYjsService({
     if (room.destroyed) return true
     room.destroyed = true
     if (room.retryTimer) clearTimeout(room.retryTimer)
+    autosave.dispose(room)
     if (relay && room.relayHandler) {
       relay.leave(roomId, room.relayHandler)
         .catch((err) => console.error(`yjs: relay leave failed room=${roomId}: ${err && err.message}`))
@@ -554,10 +585,14 @@ export function createYjsService({
     conn.once('close', () => clearInterval(timer))
   }
 
-  function handleYjsConnection(conn, { roomId, tenantId, docId }, { canEdit = true, cookie = '' } = {}) {
+  function handleYjsConnection(conn, { roomId, tenantId, docId }, { canEdit = true, cookie = '', userId = '' } = {}) {
     const room = getRoom(roomId, tenantId, docId)
     room.clients.add(conn)
     conn.canEdit = canEdit
+    // Who this connection's session belongs to (auth /me). An edit applied
+    // from this socket has the socket as its origin, which is how an
+    // automatic note version knows its author.
+    conn.userId = typeof userId === 'string' ? userId : String(userId || '')
     // Awareness clientIDs this connection owns (CB-10). Claimed in
     // ownAwarenessUpdate; released on close, when their states are removed
     // so the user's cursor/presence disappears for everyone.
@@ -701,7 +736,7 @@ export function createYjsService({
             conn.close(1012, 'server restarting')
             return
           }
-          handleYjsConnection(conn, parsed, { canEdit: authResult.canEdit, cookie: authResult.cookie })
+          handleYjsConnection(conn, parsed, { canEdit: authResult.canEdit, cookie: authResult.cookie, userId: authResult.userId })
         })
         .catch((err) => {
           console.error('yjs: authorize threw', err)
@@ -719,10 +754,11 @@ export function createYjsService({
     stopping = true
   }
 
-  /** Stop background work (relay resync timer and reconnect listener). */
+  /** Stop background work (relay resync timer, reconnect listener, pending saves). */
   function close() {
     if (resyncTimer) clearInterval(resyncTimer)
     if (offReconnect) offReconnect()
+    for (const room of rooms.values()) autosave.dispose(room)
   }
 
   return { attach, rooms, flushAll, stopIntake, close }

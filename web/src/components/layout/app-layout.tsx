@@ -15,9 +15,9 @@ import { useRailCollapsed, useRouteShell } from './route-shell'
 // `shell: 'bare'` drops the rail and header for a full-bleed page, `flush`
 // drops the content padding for a page that owns its scroll.
 //
-// The command palette is mounted in both modes (the bare branch returns early,
-// so it appears twice below): Ctrl/Cmd+K and `/` work on a bare page too, where
-// there is no header trigger to open it.
+// Search: the header's field (AppTopbar) owns Ctrl/Cmd+K and `/` in the normal shell.
+// A bare page has no header, so the centred command palette is mounted there instead,
+// and the same two keys open it.
 export function AppLayout({ children }: { children: ReactNode }) {
   const { t } = useTranslation('common')
   const { shell, flush } = useRouteShell()
@@ -56,7 +56,6 @@ export function AppLayout({ children }: { children: ReactNode }) {
       {skipLink}
       <AppSidebar />
       <MobileSidebar open={mobileOpen} onOpenChange={setMobileOpen} />
-      <CommandPalette />
       <div
         className={cn(
           // Single soft canvas behind the rail, topbar, and content —

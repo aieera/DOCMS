@@ -13,15 +13,11 @@ import (
 	"context"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
-
-	"github.com/aieera/sedoc/pkg/database"
-	"github.com/aieera/sedoc/pkg/testutil"
 )
 
 type confidenceFixture struct {
@@ -34,20 +30,10 @@ type confidenceFixture struct {
 
 func newConfidenceFixture(t *testing.T) *confidenceFixture {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	t.Cleanup(cancel)
-	dsn, stop, err := testutil.NewPostgresContainer(ctx)
-	require.NoError(t, err)
-	t.Cleanup(stop)
-	require.NoError(t, database.RunMigrations(dsn, "../../migrations"))
-	cfg := database.DefaultPoolConfig()
-	cfg.SkipRLSPostureCheck = true
-	pool, err := database.NewPool(ctx, dsn, cfg)
-	require.NoError(t, err)
-	t.Cleanup(pool.Close)
+	ctx, pool := newMigratedPool(t)
 
 	f := &confidenceFixture{ctx: ctx, pool: pool, tenant: uuid.New(), document: uuid.New(), version: uuid.New()}
-	_, err = pool.Exec(ctx, `INSERT INTO organizations (id, name, slug) VALUES ($1, 'T', $2)`,
+	_, err := pool.Exec(ctx, `INSERT INTO organizations (id, name, slug) VALUES ($1, 'T', $2)`,
 		f.tenant, "t-"+f.tenant.String()[:8])
 	require.NoError(t, err)
 	return f

@@ -5,6 +5,7 @@ import { AuthShell } from '@/components/layout/auth-shell'
 import { PasswordStep, SsoStep, StartStep } from '@/components/auth/steps/CredentialSteps'
 import { SentStep } from '@/components/auth/steps/SentStep'
 import { MfaPickerStep, MfaRecoveryStep, MfaVerifyStep } from '@/components/auth/steps/MfaSteps'
+import { ChangePasswordStep } from '@/components/auth/steps/ChangePasswordStep'
 import { useSignIn } from '@/components/auth/useSignIn'
 import { useAuthStore } from '@/store/authStore'
 import { safeRedirectPath } from '@/lib/safeRedirect'
@@ -47,6 +48,7 @@ function LoginPage() {
       {c.step === 'mfa-picker' ? <MfaPickerStep c={c} /> : null}
       {c.step === 'mfa-verify' ? <MfaVerifyStep c={c} /> : null}
       {c.step === 'mfa-recovery' ? <MfaRecoveryStep c={c} /> : null}
+      {c.step === 'change-password' ? <ChangePasswordStep c={c} /> : null}
     </AuthShell>
   )
 }

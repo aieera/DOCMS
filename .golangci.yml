@@ -59,6 +59,12 @@ linters:
         - fieldalignment
     misspell:
       locale: US
+      # "cancelled" is the wire spelling: workflow_instances.status and task
+      # outcomes are CHECK-constrained to it, and it is in event subjects
+      # (dms.workflow.step_cancelled.v1). Renaming it is a migration and a
+      # protocol break, so the linter must not ask for it in code or comments.
+      ignore-rules:
+        - cancelled
   exclusions:
     generated: lax
     rules:

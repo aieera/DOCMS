@@ -37,6 +37,12 @@ const indexerHandlerTimeout = 30 * time.Second
 // cancelling it on SIGTERM cascades into every in-flight handler so
 // shutdown drains cleanly without leaked goroutines.
 func handlerCtx(parent context.Context, msg *nats.Msg) (context.Context, context.CancelFunc) {
+	return handlerCtxWithin(parent, msg, indexerHandlerTimeout)
+}
+
+// handlerCtxWithin is handlerCtx with a timeout of the caller's choosing, for
+// the one handler whose work grows with the tenant (reconcile).
+func handlerCtxWithin(parent context.Context, msg *nats.Msg, timeout time.Duration) (context.Context, context.CancelFunc) {
 	carrier := make(map[string]string, len(msg.Header))
 	for k := range msg.Header {
 		carrier[k] = msg.Header.Get(k)
@@ -45,7 +51,7 @@ func handlerCtx(parent context.Context, msg *nats.Msg) (context.Context, context
 		attribute.String("messaging.system", "nats"),
 		attribute.String("messaging.destination", msg.Subject),
 	)
-	ctx, cancel := context.WithTimeout(spanCtx, indexerHandlerTimeout)
+	ctx, cancel := context.WithTimeout(spanCtx, timeout)
 	if corrID := msg.Header.Get("correlation-id"); corrID != "" {
 		ctx = auth.SetCorrelationID(ctx, corrID)
 	}
@@ -63,6 +69,7 @@ type Indexer struct {
 	debouncer *PermissionDebouncer // ADR 0083 — coalesces permission events
 	ocrText   OCRTextSource        // claim check for dms.version.ocr_completed.v1
 	docState  DocumentStateSource  // the document as Postgres has it now
+	liveDocs  LiveDocumentSource   // which indexed ids Postgres still has, for reconcile
 	js        nats.JetStreamContext
 	log       zerolog.Logger
 	subs      []*nats.Subscription
@@ -83,6 +90,14 @@ type DocumentStateSource interface {
 	DocumentState(ctx context.Context, tenantID, documentID string) (*model.DocumentState, error)
 }
 
+// LiveDocumentSource answers, for the reconcile pass, which of a tenant's
+// indexed ids still have a live row, and whether the tenant's rows are visible
+// at all. The search repository implements it; tests substitute a fake.
+type LiveDocumentSource interface {
+	LiveDocumentIDs(ctx context.Context, tenantID string, ids []string) (map[string]bool, error)
+	HasDocumentRows(ctx context.Context, tenantID string) (bool, error)
+}
+
 // NewIndexer creates the consumer. Call Start to begin receiving.
 // debouncer may be nil — when nil, permission events propagate
 // synchronously (the legacy path), which is convenient for tests
@@ -92,6 +107,7 @@ func NewIndexer(svc *Service, debouncer *PermissionDebouncer, js nats.JetStreamC
 	if svc != nil && svc.repo != nil {
 		ix.ocrText = svc.repo
 		ix.docState = svc.repo
+		ix.liveDocs = svc.repo
 	}
 	return ix
 }
@@ -139,6 +155,9 @@ func (ix *Indexer) subscriptions() []subscription {
 		// version_count on the indexed doc. OCR content arrives
 		// separately via dms.version.ocr_completed.v1.
 		{"dms.version.uploaded.v1", ix.onVersionUploaded},
+		// The end of a whole-tenant reindex pass: the pass rebuilt every live
+		// document, and this removes what Postgres no longer has.
+		{"dms.search.reconcile_requested.v1", ix.onReconcileRequested},
 	}
 }
 
@@ -245,6 +264,13 @@ func (ix *Indexer) docCreated(msg *nats.Msg) ackOutcome {
 	}
 	ctx, cancel := handlerCtx(ix.parent, msg)
 	defer cancel()
+	// Only a document Postgres still has is written. created.v1 and
+	// deleted.v1 have durables of their own, so the delete of a document
+	// deleted straight after its creation can be handled first, find
+	// nothing and be acked; indexing it afterwards would keep it for good.
+	if live, outcome := ix.liveOrRemoved(ctx, doc.TenantID, doc.DocumentID); !live {
+		return outcome
+	}
 	if _, inline := data["content"].(string); !inline && boolField(data, "content_in_store") {
 		// A full replace from source of truth: an empty read means the
 		// current version has no OCR text, so the content is empty.
@@ -259,7 +285,34 @@ func (ix *Indexer) docCreated(msg *nats.Msg) ackOutcome {
 		ix.log.Error().Err(err).Str("document_id", doc.DocumentID).Msg("index failed")
 		return ackNak
 	}
+	// A delete that committed after the read above may have had its event
+	// handled before this write landed. Its commit is visible by now, so a
+	// second read settles it; a delete committing later still has its event
+	// to come, and that removes the document after this write.
+	if _, outcome := ix.liveOrRemoved(ctx, doc.TenantID, doc.DocumentID); outcome != ackDone {
+		return outcome
+	}
 	return ackDone
+}
+
+// liveOrRemoved reports whether the document has a live row in Postgres. When
+// it has none (deleted, purged, or never this tenant's), its index doc is
+// removed and the outcome is ackDone; a failed read or delete gives the
+// outcome to finish the message with.
+func (ix *Indexer) liveOrRemoved(ctx context.Context, tenantID, docID string) (bool, ackOutcome) {
+	state, outcome, err := ix.documentState(ctx, tenantID, docID)
+	if err != nil {
+		return false, outcome
+	}
+	if state != nil {
+		return true, ackDone
+	}
+	if err := ix.svc.DeleteDocument(ctx, tenantID, docID); err != nil {
+		ix.log.Error().Err(err).Str("document_id", docID).Msg("removing a deleted document from the index failed")
+		return false, ackNak
+	}
+	ix.log.Info().Str("document_id", docID).Msg("document has no live row; not indexed")
+	return false, ackDone
 }
 
 // docUpdateWhitelist maps updated.v1 `changed` keys onto index fields
@@ -606,6 +659,82 @@ func (ix *Indexer) updateIndexedDoc(ctx context.Context, tenantID, docID string,
 	}
 	ix.log.Warn().Err(err).Str("document_id", docID).Msg("partial update failed; nak for retry")
 	return ackNak
+}
+
+// reconcilePageSize is how many index ids the reconcile pass checks against
+// Postgres in one read.
+var reconcilePageSize = 500
+
+// reconcileTimeout bounds one reconcile pass. Its work grows with the tenant,
+// so it does not share the per-event timeout; each page also tells JetStream
+// the message is in progress, so the ack wait does not redeliver it meanwhile.
+const reconcileTimeout = 15 * time.Minute
+
+func (ix *Indexer) onReconcileRequested(msg *nats.Msg) {
+	applyStoreReadOutcome(msg, ix.reconcile(msg))
+}
+
+// reconcile removes from the tenant's index every document that has no live
+// row in Postgres: deleted since (an event that never came, like the orphan
+// sweep's before it wrote one, or one handled out of order) or purged. The
+// document service's whole-tenant reindex asks for it after it has rebuilt
+// every live document, so one pass repairs drift both ways.
+//
+// "No row" is read as "remove", so the pass first checks it can see the
+// tenant's rows at all, and stops if it cannot. Pages are checked as the
+// scroll returns them; a document created while the pass runs is live in
+// Postgres before its created event is written, so it is never removed.
+func (ix *Indexer) reconcile(msg *nats.Msg) ackOutcome {
+	data, ok := ix.parseData(msg)
+	if !ok {
+		return ackHandled
+	}
+	tenantID := strField(data, "tenant_id")
+	if tenantID == "" {
+		ix.log.Warn().Msg("reconcile request without a tenant")
+		return ackTerm
+	}
+	if ix.liveDocs == nil {
+		ix.log.Error().Msg("the indexer has no live document reader; reconcile skipped")
+		return ackNak
+	}
+	ctx, cancel := handlerCtxWithin(ix.parent, msg, reconcileTimeout)
+	defer cancel()
+	visible, err := ix.liveDocs.HasDocumentRows(ctx, tenantID)
+	if err != nil {
+		ix.log.Error().Err(err).Str("tenant_id", tenantID).Msg("reconcile: reading documents failed; retrying later")
+		return ackRetryLater
+	}
+	if !visible {
+		ix.log.Error().Str("tenant_id", tenantID).
+			Msg("reconcile: the tenant shows no documents rows; nothing removed, as every index doc would look gone")
+		return ackTerm
+	}
+	removed := 0
+	err = ix.svc.IndexedDocumentIDs(ctx, tenantID, reconcilePageSize, func(ids []string) error {
+		_ = msg.InProgress() // unbound in tests; nothing to extend there
+		live, readErr := ix.liveDocs.LiveDocumentIDs(ctx, tenantID, ids)
+		if readErr != nil {
+			return readErr
+		}
+		for _, id := range ids {
+			if live[id] {
+				continue
+			}
+			if delErr := ix.svc.DeleteDocument(ctx, tenantID, id); delErr != nil {
+				return delErr
+			}
+			removed++
+		}
+		return nil
+	})
+	if err != nil {
+		ix.log.Error().Err(err).Str("tenant_id", tenantID).Int("removed", removed).
+			Msg("reconcile failed part way; retrying later")
+		return ackRetryLater
+	}
+	ix.log.Info().Str("tenant_id", tenantID).Int("removed", removed).Msg("reconcile: index docs with no live row removed")
+	return ackDone
 }
 
 // onFolderDeleted fans the document-side cascade out to OpenSearch.

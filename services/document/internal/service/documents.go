@@ -1275,7 +1275,7 @@ func (s *DocumentService) CopyDocument(ctx context.Context, in *CopyDocumentInpu
 			}
 			v, getByIDErr := s.appendVersionLocked(ctx, tx, tenantID, userID, dst,
 				srcV.ContentBlobID, srcV.SizeBytes, srcV.SHA256Hash, srcV.MimeType, "",
-				fmt.Sprintf("copied from %q v%d", src.Title, srcV.VersionNumber))
+				fmt.Sprintf("copied from %q v%d", src.Title, srcV.VersionNumber), true)
 			if getByIDErr != nil {
 				return getByIDErr
 			}
@@ -1543,7 +1543,7 @@ func (s *DocumentService) CreateVersion(ctx context.Context, in *CreateVersionIn
 
 		v, err := s.appendVersionLocked(ctx, tx, tenantID, userID, doc,
 			in.ContentBlobID, size, sha, mime,
-			in.CreatedByName, in.ChangeSummary)
+			in.CreatedByName, in.ChangeSummary, !in.NoUploadNotice)
 		if err != nil {
 			return err
 		}
@@ -1565,13 +1565,18 @@ func (s *DocumentService) CreateVersion(ctx context.Context, in *CreateVersionIn
 	return out, err
 }
 
-// reopenApprovedTx takes an approved document back to draft when a new head
-// version carries different content: "Approved" must not appear to cover
-// content nobody approved. It runs in the version's own transaction, after
-// the hold, record and WORM gates have let the version through, so a refused
-// upload leaves the approval alone. The caller must not yet have replaced
-// doc.SHA256Hash: bytes equal to the head changed nothing and keep the
-// approval (a re-upload of the approved file). doc is updated to match.
+// reopenApprovedTx handles new content arriving as the document's head: what
+// was approved, or is being approved, must not appear to cover content nobody
+// saw. It runs in the version's own transaction, after the hold, record and
+// WORM gates have let the version through, so a refused upload changes
+// nothing. The caller must not yet have replaced doc.SHA256Hash: bytes equal
+// to the head are not new content (a re-upload of the same file).
+//
+//   - Active: back to draft (QA finding of 2026-11-07).
+//   - In review or draft with an approval run open (hand-back decision 4): the
+//     run is cancelled (cancelReviewTx) and a document In review goes back
+//     to draft. In review with no run open is the Start-or-Withdraw state and
+//     stays as it is: the next run reviews the newest content.
 //
 // Every way a version arrives comes through here: upload, office save-back,
 // intake, restore, the ERP push and bulk import. The one exception is a
@@ -1579,16 +1584,29 @@ func (s *DocumentService) CreateVersion(ctx context.Context, in *CreateVersionIn
 // approved contract must not un-approve it. A seal of an older version is not
 // that: it brings back content the approval never covered, so it comes here.
 func (s *DocumentService) reopenApprovedTx(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, doc *model.Document, v *model.Version) error {
-	if doc.LifecycleState != model.StateActive || strings.EqualFold(doc.SHA256Hash, v.SHA256Hash) {
+	if strings.EqualFold(doc.SHA256Hash, v.SHA256Hash) {
 		return nil
 	}
+	switch doc.LifecycleState {
+	case model.StateActive:
+		return s.reviseTx(ctx, tx, tenantID, userID, doc,
+			fmt.Sprintf("version %d has content the approval did not cover", v.VersionNumber))
+	case model.StateInReview, model.StateDraft:
+		return s.cancelReviewTx(ctx, tx, tenantID, userID, doc, v)
+	}
+	return nil
+}
+
+// reviseTx takes the document back to draft (ActionRevise) and says why with
+// dms.document.state_changed.v1.
+func (s *DocumentService) reviseTx(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, doc *model.Document, reason string) error {
 	from := doc.LifecycleState
 	target, err := model.ValidateTransition(from, model.ActionRevise)
 	if err != nil {
 		return err
 	}
-	if err := repository.TransitionLifecycleState(ctx, tx, tenantID, doc.ID, from, target); err != nil {
-		return err
+	if transErr := repository.TransitionLifecycleState(ctx, tx, tenantID, doc.ID, from, target); transErr != nil {
+		return transErr
 	}
 	doc.LifecycleState = target
 	evt, err := model.NewOutboxEvent(tenantID, "dms.document.state_changed.v1", "document", doc.ID,
@@ -1597,13 +1615,73 @@ func (s *DocumentService) reopenApprovedTx(ctx context.Context, tx pgx.Tx, tenan
 			FromState:  string(from),
 			ToState:    string(target),
 			Action:     string(model.ActionRevise),
-			Reason:     fmt.Sprintf("version %d has content the approval did not cover", v.VersionNumber),
+			Reason:     reason,
 			ChangedBy:  userID.String(),
 		})
 	if err != nil {
 		return err
 	}
 	return s.repos.Outbox.Insert(ctx, tx, evt)
+}
+
+// cancelReviewTx cancels the approval runs deciding the document because
+// version v arrived during their review (hand-back decision 4). In the
+// version's transaction: the runs' rows and open tasks close
+// (repository.CancelOpenApprovalRunsTx), a document In review goes back to
+// draft, dms.document.approval_cancelled.v1 asks the workflow service to end
+// each Temporal run through its cancel path, and each run's initiator gets an
+// in-app notification. Nothing happens when no run is open.
+func (s *DocumentService) cancelReviewTx(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, doc *model.Document, v *model.Version) error {
+	runs, err := repository.CancelOpenApprovalRunsTx(ctx, tx, tenantID, doc.ID, v.ID,
+		fmt.Sprintf("Version %d was added during review, so this approval was cancelled.", v.VersionNumber))
+	if err != nil || len(runs) == 0 {
+		return err
+	}
+	if doc.LifecycleState == model.StateInReview {
+		if err := s.reviseTx(ctx, tx, tenantID, userID, doc,
+			fmt.Sprintf("v%d was added during review, so the approval was cancelled and the document is back in draft", v.VersionNumber)); err != nil {
+			return err
+		}
+	}
+	notified := map[uuid.UUID]bool{}
+	for _, r := range runs {
+		evt, err := model.NewOutboxEvent(tenantID, "dms.document.approval_cancelled.v1", "document", doc.ID, map[string]any{
+			"document_id":    doc.ID.String(),
+			"instance_id":    r.ID.String(),
+			"version_id":     v.ID.String(),
+			"version_number": v.VersionNumber,
+			"reason":         "new_version",
+			"cancelled_by":   userID.String(),
+		})
+		if err != nil {
+			return err
+		}
+		if err := s.repos.Outbox.Insert(ctx, tx, evt); err != nil {
+			return err
+		}
+		if r.StartedBy == nil || notified[*r.StartedBy] {
+			continue
+		}
+		notified[*r.StartedBy] = true
+		// The notification consumer reads `data` as a DeliveryPayload; the web
+		// re-renders this sentence from its catalogue (lib/notificationText).
+		note, err := model.NewOutboxEvent(tenantID, "dms.notify.workflow_cancelled.v1", "document", doc.ID, map[string]any{
+			"tenant_id":     tenantID.String(),
+			"user_ids":      []string{r.StartedBy.String()},
+			"type":          "workflow.cancelled",
+			"title":         "Approval cancelled",
+			"body":          fmt.Sprintf("%q v%d was added during review, so its approval was cancelled.", doc.Title, v.VersionNumber),
+			"resource_type": "document",
+			"resource_id":   doc.ID.String(),
+		})
+		if err != nil {
+			return err
+		}
+		if err := s.repos.Outbox.Insert(ctx, tx, note); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // blobClaimMaxDocs bounds how many referencing documents a blob claim check
@@ -1736,7 +1814,10 @@ func (s *DocumentService) UploadRegionFor(ctx context.Context, documentID, folde
 // the upsert-by-external-key append path so both produce identical version
 // rows + events. The UNIQUE(document_id, version_number) constraint serializes
 // concurrent writers; the loser surfaces as ErrAlreadyExists.
-func (s *DocumentService) appendVersionLocked(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, doc *model.Document, blobID uuid.UUID, size int64, sha, mime, createdByName, changeSummary string) (*model.Version, error) {
+//
+// notifyUploader adds the uploader's "Document uploaded" inbox notice. Only
+// an automatic note save (CreateVersionInput.NoUploadNotice) goes without it.
+func (s *DocumentService) appendVersionLocked(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, doc *model.Document, blobID uuid.UUID, size int64, sha, mime, createdByName, changeSummary string, notifyUploader bool) (*model.Version, error) {
 	n, err := s.repos.Versions.NextVersionNumber(ctx, tx, tenantID, doc.ID)
 	if err != nil {
 		return nil, err
@@ -1797,6 +1878,9 @@ func (s *DocumentService) appendVersionLocked(ctx context.Context, tx pgx.Tx, te
 		return nil, err
 	}
 	versionUploadedEmitted.WithLabelValues("dms.version.uploaded.v1").Inc()
+	if !notifyUploader {
+		return v, nil
+	}
 
 	// Dual-publish a notify event so the uploader gets an inbox row.
 	// The notification consumer subscribes to dms.notify.> and reads
@@ -1924,7 +2008,7 @@ func (s *DocumentService) RestoreVersion(ctx context.Context, documentID, versio
 		}
 		// The aggregate is the document, not the new version row: audit files
 		// an event under its aggregate, and a document's own history (Activity,
-		// the visualisation, the Merkle proof) reads document/<id>.
+		// the visualization, the Merkle proof) reads document/<id>.
 		evt, err := model.NewOutboxEvent(tenantID, "dms.version.restored.v1", "document", doc.ID,
 			model.VersionCreatedPayload{
 				VersionID:     v.ID.String(),
@@ -2075,6 +2159,23 @@ func (s *DocumentService) UpdateLifecycle(ctx context.Context, in *UpdateLifecyc
 			return vdmserr.Validation("action", err.Error())
 		}
 
+		// Hand-back decision 4: while an approval workflow run decides the
+		// document, its approvers decide it, from their approval task. No
+		// direct way out of review, so a run cannot be bypassed; the run's own
+		// decision does not come through here (the workflow service's
+		// SetDocumentLifecycleForRun writes it). A legal hold still goes on:
+		// it decides nothing about the content, and the run's write then
+		// refuses while it is held.
+		if doc.LifecycleState == model.StateInReview && in.Action != model.ActionApplyHold {
+			running, runErr := repository.HasOpenApprovalRun(ctx, tx, tenantID, doc.ID)
+			if runErr != nil {
+				return runErr
+			}
+			if running {
+				return vdmserr.ErrWorkflowActive
+			}
+		}
+
 		// Binding-table legal hold FREEZES every lifecycle transition (the
 		// §lifecycle invariant), except hold management itself. ValidateTransition
 		// only catches the in-band legal_hold STATE; a legal hold placed via the
@@ -2205,6 +2306,12 @@ func (s *DocumentService) UpdateLifecycle(ctx context.Context, in *UpdateLifecyc
 		if in.Action != model.ActionApplyHold && in.Action != model.ActionReleaseHold {
 			if assertErr := s.assertNotHeld(ctx, tx, tenantID, doc.ID, "lifecycle_transition"); assertErr != nil {
 				return assertErr
+			}
+		}
+		// A disposed document's Protect & share copies stop opening with it.
+		if target == model.StateDisposed {
+			if err := s.disposeContainersTx(ctx, tx, tenantID, doc.ID, userID); err != nil {
+				return err
 			}
 		}
 		doc.LifecycleState = target

@@ -11,6 +11,7 @@ import { TaskRowMenu } from '@/components/tasks/TaskRowMenu'
 import { stretchedTarget } from '@/components/ui/CardGrid'
 import { useTaskActions } from '@/hooks/useTaskActions'
 import { cn } from '@/lib/cn'
+import { BidiText } from '@/components/shared/BidiText'
 
 interface TaskRowProps {
   task: Task
@@ -56,7 +57,7 @@ export function TaskRow({ task, nameOf, onOpen }: TaskRowProps) {
             finished ? 'text-muted-foreground line-through' : 'text-foreground hover:underline',
           )}
         >
-          {task.title}
+          <BidiText text={task.title} />
         </button>
         <TaskMeta task={task} nameOf={nameOf} />
       </div>

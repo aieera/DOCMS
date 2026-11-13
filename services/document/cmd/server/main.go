@@ -131,11 +131,11 @@ func newGatewayMux() *runtime.ServeMux {
 	)
 }
 
-// gatewayErrorHandler answers a held document's refusal with 423 Locked and
-// the {type, message} body the REST routes use, and leaves every other error
-// to grpc-gateway.
+// gatewayErrorHandler answers a held document's refusal with 423 Locked, and a
+// coded conflict (WORKFLOW_ACTIVE) with 409, each with the {type, message}
+// body the REST routes use, and leaves every other error to grpc-gateway.
 func gatewayErrorHandler(ctx context.Context, mux *runtime.ServeMux, m runtime.Marshaler, w http.ResponseWriter, r *http.Request, err error) {
-	held, ok := vdmserr.HTTPErrorFromGRPC(err, auth.GetCorrelationID(r.Context()))
+	held, ok := vdmserr.HTTPErrorFromGRPC(err, auth.GetCorrelationID(ctx))
 	if !ok {
 		runtime.DefaultHTTPErrorHandler(ctx, mux, m, w, r, err)
 		return
@@ -694,11 +694,26 @@ func main() {
 	// §note — note/wiki creation. SessionAuth so CreateNote can resolve the
 	// caller and enforce the folder "edit" permission, like every other
 	// authenticated document mutation.
+	//
+	// Saving a note's text as a version (owner decision 5): the editor's Save
+	// on the same SessionAuth chain, and the collaboration service's automatic
+	// save on /internal/ (internal service key + the editing user, re-read
+	// from the database). Both upload through storage and write through
+	// CreateVersion (handler/note_save.go). Their bodies carry the note's
+	// text, so each mount caps its own body (selfLimitedRoutes).
 	notesMux := http.NewServeMux()
-	handler.NewNotesHandler(svc, *log.Z()).Register(notesMux)
-	rootMux.Handle("POST /api/v1/notes", middleware.CorrelationHTTP(
+	notesH := handler.NewNotesHandler(svc, *log.Z()).
+		WithVersions(handler.NewDBNoteSaver(pool, s3c, storageClient, svc, *log.Z()), pool)
+	notesH.Register(notesMux)
+	notesAuth := middleware.CorrelationHTTP(
 		middleware.SessionAuth(middleware.SessionAuthConfig{Pool: pool})(notesMux),
-	))
+	)
+	rootMux.Handle("POST /api/v1/notes", notesAuth)
+	rootMux.Handle("POST /api/v1/notes/{document_id}/versions", notesAuth)
+	notesInternalMux := http.NewServeMux()
+	notesH.RegisterInternal(notesInternalMux)
+	rootMux.Handle("POST /internal/v1/notes/{document_id}/versions",
+		middleware.CorrelationHTTP(notesInternalMux))
 
 	// Retention policies admin — Wave 10 + Phase 5 preview/exempt.
 	retentionPolicyMux := http.NewServeMux()

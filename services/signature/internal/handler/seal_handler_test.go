@@ -40,7 +40,7 @@ func sealMux(t *testing.T, document http.HandlerFunc) *http.ServeMux {
 
 func postSeal(mux *http.ServeMux, path string) *httptest.ResponseRecorder {
 	body := `{"document_id":"` + uuid.NewString() + `","version_id":"` + uuid.NewString() + `"}`
-	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, strings.NewReader(body))
 	r = r.WithContext(auth.WithUser(r.Context(), auth.UserInfo{ID: uuid.New(), TenantID: uuid.New(), Role: "admin"}))
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, r)

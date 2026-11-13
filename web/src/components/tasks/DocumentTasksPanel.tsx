@@ -17,6 +17,7 @@ import { Badge } from '@/components/ui/shadcn/badge'
 import { Button } from '@/components/ui/shadcn/button'
 import { Spinner } from '@/components/ui/Spinner'
 import { formatNumber } from '@/lib/formatters'
+import { BidiText } from '@/components/shared/BidiText'
 
 export interface DocumentTasksPanelProps {
   documentId: string
@@ -101,7 +102,7 @@ function DocumentTaskRow({ task, onOpen }: { task: Task; onOpen: () => void }) {
       >
         <div className="flex items-center justify-between gap-2">
           <span dir="auto" className="truncate text-sm font-medium">
-            {task.title}
+            <BidiText text={task.title} />
           </span>
           <Badge variant="secondary" className="shrink-0 text-[10px]">
             {STATUS_LABEL[task.status] ? t(STATUS_LABEL[task.status]) : task.status}

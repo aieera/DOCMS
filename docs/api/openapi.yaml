@@ -105,6 +105,36 @@ components:
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
 
+    PasswordPolicy:
+      type: object
+      description: >
+        A tenant's password rules, read and written whole: every field is sent and is taken as given, so there are
+        no per-field defaults on a write (an omitted boolean is false and an omitted `min_length` is refused).
+        What a tenant that has saved no policy gets, and what `GET` answers for it, is a minimum length of 12, the
+        four `require_*` rules on and `require_change_on_admin_set` off. Lengths are bytes, not characters (an Arabic
+        letter takes two). The special characters are fixed (`!@#$%^&*`) and the 72-byte maximum is not
+        configurable (bcrypt's limit).
+      required: [min_length, require_upper, require_lower, require_digit, require_special, require_change_on_admin_set]
+      properties:
+        min_length:                  { type: integer, minimum: 8, maximum: 72 }
+        require_upper:               { type: boolean }
+        require_lower:               { type: boolean }
+        require_digit:               { type: boolean }
+        require_special:             { type: boolean }
+        require_change_on_admin_set:
+          type: boolean
+          description: 'the default for "must choose a new password at first sign-in" on users an administrator creates with a password'
+
+    PublicPasswordPolicy:
+      type: object
+      description: The rules of PasswordPolicy and nothing else.
+      properties:
+        min_length:      { type: integer, minimum: 8, maximum: 72 }
+        require_upper:   { type: boolean }
+        require_lower:   { type: boolean }
+        require_digit:   { type: boolean }
+        require_special: { type: boolean }
+
     SearchResult:
       type: object
       properties:
@@ -174,7 +204,77 @@ paths:
                   user: { type: object }
                   token: { type: string }
                   tenant_id: { type: string }
+                  password_change_required:
+                    type: boolean
+                    description: >
+                      True instead of a session when an administrator set this user's password and
+                      required a change at first sign-in. Every sign-in route answers it (password, TOTP,
+                      recovery code, passkey, SMS, push, other second factors), after the second factor. No
+                      session or CSRF cookie is set; the response is `Cache-Control: no-store`. Spend
+                      `password_change_token` at `POST /auth/password/change-required`.
+                  password_change_token:
+                    type: string
+                    description: >
+                      "<tenant_id>.<64 hex>", valid 10 minutes. Present with `password_change_required`.
+                      Never put it in a URL.
         '401': { description: Invalid credentials }
+
+  # -- Password policy and forced change ---------------------------------------
+  /auth/password-policy:
+    get:
+      tags: [Auth]
+      summary: The rules a new password must meet in a tenant (public)
+      description: >
+        Public, per-IP rate limited. For the pages that ask for a new password before anyone is signed in
+        (accept invitation, reset, forced change). An unknown tenant answers 200 with the default rules, in the
+        same shape, so the endpoint does not reveal which tenants exist. It never returns
+        `require_change_on_admin_set`; that is the administrator's (`GET /admin/password-policy`).
+      security: []
+      parameters:
+        - { name: tenant, in: query, schema: { type: string }, description: 'tenant slug or tenant id; left out, the default rules are answered' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicPasswordPolicy' }
+        '429': { description: Too many requests from this address }
+
+  /auth/password/change-required:
+    post:
+      tags: [Auth]
+      summary: Choose a new password after an administrator set the old one (completes the sign-in)
+      description: >
+        Public, per-IP rate limited; the change token from `POST /auth/login` (or a second-factor route) is the only
+        credential. The password is checked against the tenant's policy as it stands now, and must differ from the
+        temporary one. On success the password is set, the user's other sessions are revoked and the sign-in
+        completes exactly as `POST /auth/login` does: the session and CSRF cookies are set and the body is the
+        login body. A refused password does not use up the token; after five refusals the token is burned.
+        Every response is `Cache-Control: no-store`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, new_password]
+              properties:
+                token:        { type: string, description: 'password_change_token from the sign-in' }
+                new_password: { type: string, description: 'at most 72 bytes, and the tenant policy' }
+      responses:
+        '200':
+          description: Signed in (session and CSRF cookies set)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { type: object }
+                  expires_at: { type: string, format: date-time }
+        '400': { description: 'Password refused: a field error on `password` (policy, 72-byte limit, or the temporary password again). The token stays usable.' }
+        '401': { description: 'Token unknown, expired, already used or burned (one generic answer)' }
+        '429': { description: Too many requests from this address }
 
   /documents:
     get:
@@ -477,6 +577,39 @@ paths:
                         created_at: { type: string, format: date-time }
                         last_login_at: { type: string, format: date-time, nullable: true }
                   next_cursor: { type: string }
+    post:
+      tags: [Admin]
+      summary: Create a user with a password the administrator sets (admin, owner)
+      description: >
+        The password is checked against the tenant's policy. `must_change_password` decides whether the user must
+        choose their own password at first sign-in (the sign-in then answers `password_change_required`); left out,
+        it takes the tenant's `require_change_on_admin_set`. Owners cannot be created here.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, display_name, role]
+              properties:
+                email:        { type: string, format: email }
+                password:     { type: string, description: 'at most 72 bytes, and the tenant policy' }
+                display_name: { type: string }
+                role:         { type: string, enum: [admin, member, guest] }
+                must_change_password:
+                  type: boolean
+                  description: 'optional; absent = the tenant default (`require_change_on_admin_set`)'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { type: object }
+        '400': { description: 'Field validation error (a refused password is a field error on `password`)' }
+        '409': { description: A user with this email already exists }
 
   /admin/users/invite:
     post:
@@ -521,6 +654,68 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         '204': { description: MFA reset }
+
+  /admin/users/{id}/reset-link:
+    post:
+      tags: [Admin]
+      summary: Mint a password reset link for a user (admin, owner)
+      description: >
+        Returns a single-use token valid 30 minutes; the administrator hands the link
+        (`/reset-password?token=<reset_token>`) to the user, and nothing is emailed. A new link voids the user's
+        previous unused one. Using the link sets the user's password, signs them out everywhere and clears their
+        sign-in lockout. The token is in this response only (never logged, never in the audit event
+        `dms.user.password_reset_issued.v1`), so every response is `Cache-Control: no-store`. At most 20 requests per
+        administrator per hour. The target must be an active user of the caller's tenant with a local password, and
+        not the caller. An owner may target anyone else; an admin only a member, guest, viewer or compliance officer.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reset_token: { type: string, description: '"<tenant_id>.<64 hex>"' }
+                  expires_at:  { type: string, format: date-time }
+        '403': { description: An admin asked for an owner or another admin }
+        '404': { description: No such user in the caller's tenant }
+        '409': { description: 'The caller themselves, a user who is not active, or one with no local password (a pending invitation, or an SSO or LDAP account)' }
+        '429': { description: The administrator's hourly limit is used up }
+
+  # -- Admin password policy ---------------------------------------------------
+  /admin/password-policy:
+    get:
+      tags: [Admin]
+      summary: Read the tenant's password policy (admin, owner)
+      description: The tenant's saved policy; the default rules (see PasswordPolicy) when it has saved none.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PasswordPolicy' }
+    put:
+      tags: [Admin]
+      summary: Replace the tenant's password policy (admin, owner)
+      description: >
+        A full replace: send all six fields, each is read as given. A `require_*` or `require_change_on_admin_set`
+        left out is saved as false (so a body of just `{"min_length":14}` turns every character-class rule off), and
+        a `min_length` left out is a 400. Emits the audit event `dms.auth.password_policy_changed.v1`. A tightened
+        policy applies to new passwords only: nobody is asked to change a password they already have.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PasswordPolicy' }
+      responses:
+        '200':
+          description: The saved policy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PasswordPolicy' }
+        '400': { description: 'Field error on `min_length` (outside 8..72)' }
 
   # -- Admin settings (owner-only user-facing view of billing features) -------
   /admin/settings:

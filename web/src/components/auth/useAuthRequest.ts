@@ -30,7 +30,7 @@ const KEPT_ON_EDIT: ReadonlySet<AuthErrorKind> = new Set(['reset_expired', 'rate
  * caught error is classified and dropped, never logged: an axios error's `config.data` holds the
  * password (PF-44).
  */
-export function useAuthRequest(flow: 'invite' | 'reset') {
+export function useAuthRequest(flow: 'invite' | 'reset' | 'change') {
   const [failure, setFailure] = useState<AuthFailure | null>(null)
   const { pending, blockedUntil, start, end, hold } = useAttemptGuard({
     onWaitEnd: () => setFailure((current) => (current?.kind === 'rate_limited' ? null : current)),

@@ -10,9 +10,12 @@ import { SubmitButton } from '@/components/auth/SubmitButton'
 import { NewPasswordFields } from '@/components/auth/NewPasswordFields'
 import { useAuthRequest } from '@/components/auth/useAuthRequest'
 import { useNewPassword } from '@/components/auth/useNewPassword'
+import { usePublicPasswordPolicy } from '@/hooks/usePublicPasswordPolicy'
+import { tenantOfResetToken } from '@/lib/tenantHint'
 
-// The steps of /reset-password while `auth.passwordReset` is on, each the content of its AuthShell
-// card. A 410 (used or expired) and a 401 (unknown token) read the same: a dead link (PF-4).
+// The steps of /reset-password, each the content of its AuthShell
+// card. A 410 (used or expired) and a 401 (unknown token) read the same: a dead link (PF-4). The rules
+// shown are those of the tenant the token names (its id leads it), the default ones until they arrive.
 const HEADING_ID = 'reset-title'
 
 export function ResetForm({ token }: { token: string }) {
@@ -20,7 +23,8 @@ export function ResetForm({ token }: { token: string }) {
   const navigate = useNavigate()
   const requestNewRef = useRef<HTMLAnchorElement>(null)
   const { pending, blocked, failure, send, clearFailure, refuse } = useAuthRequest('reset')
-  const pw = useNewPassword(clearFailure)
+  const policy = usePublicPasswordPolicy(tenantOfResetToken(token))
+  const pw = useNewPassword(clearFailure, policy)
   const expired = failure?.kind === 'reset_expired'
 
   // The link can't work again, so the way on is the next thing to reach. It exists only once the

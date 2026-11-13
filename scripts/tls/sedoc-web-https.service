@@ -1,0 +1,32 @@
+[Unit]
+Description=SeDoc web frontend (production build on https://192.168.70.22:3000; plain http:// there redirects)
+
+[Service]
+WorkingDirectory=/home/sedoc/DOCMS/web
+# Installed by scripts/tls-cutover.sh as ~/.config/systemd/user/sedoc-web.service;
+# scripts/tls-rollback.sh puts the previous unit back. Runbook:
+# docs/runbooks/06-session-cookies-csrf.md, "HTTPS on :3000".
+#
+# Production build, then the built app, as before (decision 2026-11-04: the dev
+# server was too slow). A restart rebuilds, so after every merge into new-ui:
+# `systemctl --user restart sedoc-web`.
+#
+# server/serve-https.mjs runs vite preview with the same vite.config.ts, proxy
+# and web/.env (SEDOC_GATEWAY_SECRET; TLS from SEDOC_WEB_TLS_CERT and
+# SEDOC_WEB_TLS_KEY) on 127.0.0.1:3443, and a front on :3000 that hands TLS
+# connections to it on the same socket and redirects plain HTTP to https://.
+Environment=SEDOC_WEB_PORT=3000
+Environment=SEDOC_WEB_INTERNAL_PORT=3443
+Environment=SEDOC_WEB_PUBLIC_HOST=192.168.70.22:3000
+ExecStartPre=/usr/bin/npm run build
+ExecStart=/usr/bin/node server/serve-https.mjs
+Restart=always
+RestartSec=5
+# 78 = a setting is wrong (TLS files missing or unreadable, bad port). Restarting
+# would only rebuild again, so systemd leaves it failed: fix web/.env and restart.
+RestartPreventExitStatus=78
+TimeoutStartSec=900
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

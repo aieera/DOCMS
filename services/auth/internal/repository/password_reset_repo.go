@@ -46,11 +46,28 @@ func (r *userRepo) FindPasswordResetToken(ctx context.Context, tx pgx.Tx, tenant
 	return &t, nil
 }
 
-// MarkPasswordResetTokenUsed sets used_at=now(), making the token single-use.
-func (r *userRepo) MarkPasswordResetTokenUsed(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, tokenHash string) error {
+// ConsumePasswordResetToken spends the token: it sets used_at=now() and
+// reports true only if the token was still unused and unexpired at `now`.
+// The UPDATE is the gate that makes the token single use. Of concurrent
+// callers exactly one gets true; the others wait on the row lock, then find
+// it used and get false, as does a token a newer link voided meanwhile.
+func (r *userRepo) ConsumePasswordResetToken(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, tokenHash string, now time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE password_reset_tokens SET used_at = now()
+		WHERE tenant_id = $1 AND token_hash = $2 AND used_at IS NULL AND expires_at >= $3`,
+		tenantID, tokenHash, now)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// InvalidatePasswordResetTokens sets used_at=now() on every unused token of
+// the user, expired or not: after it the user has no live reset link.
+func (r *userRepo) InvalidatePasswordResetTokens(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) error {
 	_, err := tx.Exec(ctx, `
 		UPDATE password_reset_tokens SET used_at = now()
-		WHERE tenant_id = $1 AND token_hash = $2 AND used_at IS NULL`,
-		tenantID, tokenHash)
+		WHERE tenant_id = $1 AND user_id = $2 AND used_at IS NULL`,
+		tenantID, userID)
 	return err
 }

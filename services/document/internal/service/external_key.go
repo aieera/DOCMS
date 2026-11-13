@@ -329,7 +329,7 @@ func (s *DocumentService) appendBlobVersion(ctx context.Context, tx pgx.Tx, tena
 	if mime == "" {
 		mime = mimeHint
 	}
-	v, err := s.appendVersionLocked(ctx, tx, tenantID, userID, doc, blob.ID, blob.SizeBytes, blob.SHA256Hash, mime, "", changeSummary)
+	v, err := s.appendVersionLocked(ctx, tx, tenantID, userID, doc, blob.ID, blob.SizeBytes, blob.SHA256Hash, mime, "", changeSummary, true)
 	if err != nil {
 		return nil, err
 	}

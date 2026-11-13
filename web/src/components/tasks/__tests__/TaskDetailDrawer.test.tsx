@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
@@ -77,6 +77,16 @@ describe('TaskDetailDrawer', () => {
       </QueryClientProvider>,
     )
     expect(container).toBeEmptyDOMElement()
+  })
+
+  // QA 2026-11-07: "+971…" read "…971+" inside an Arabic sentence.
+  it('holds a phone number in an Arabic title and description left to right', async () => {
+    mockTaskRoutes({ title: 'اتصل بالمورد +971 55 808 6462', description: 'أو راسل sales@acme.ae' })
+    renderDrawer()
+    const heading = await screen.findByRole('heading', { name: /اتصل بالمورد/ })
+    expect(heading).toHaveAttribute('dir', 'auto')
+    expect(heading.querySelector('bdi[dir="ltr"]')?.textContent).toBe('+971 55 808 6462')
+    expect(screen.getByText(/أو راسل/).querySelector('bdi[dir="ltr"]')?.textContent).toBe('sales@acme.ae')
   })
 
   it('shows the task detail, status/priority badges and linked documents', async () => {
@@ -177,6 +187,31 @@ describe('TaskDetailDrawer', () => {
     await userEvent.type(await screen.findByTestId('task-comment-input'), 'looks fine')
     await userEvent.click(screen.getByRole('button', { name: /comment/i }))
     await waitFor(() => expect(body).toEqual({ body: 'looks fine' }))
+  })
+
+  // The box shows "@Alice", never the wire token "@[Alice](uuid)"; what is posted is still the token.
+  it('shows a picked mention as @name in the comment box and posts the wire token', async () => {
+    const ALICE = '01a1b786-fcb2-7519-b647-2f11abbfa78e'
+    mockTaskRoutes()
+    let body: unknown
+    server.use(
+      http.get('*/api/v1/auth/users/directory', () =>
+        HttpResponse.json({ users: [{ id: ALICE, email: 'alice@example.com', display_name: 'Alice' }] }),
+      ),
+      http.post('*/api/v1/tasks/t1/comments', async ({ request }) => {
+        body = await request.json()
+        return HttpResponse.json({ id: 'c1', body: 'x', mentions: [] }, { status: 201 })
+      }),
+    )
+    renderDrawer()
+
+    const input = await screen.findByTestId('task-comment-input')
+    await userEvent.type(input, 'Hey @al')
+    await userEvent.click(await within(await screen.findByTestId('task-comment-mentions')).findByRole('button', { name: /Alice/ }))
+    expect(input).toHaveValue('Hey @Alice ')
+    await userEvent.type(input, 'please check')
+    await userEvent.click(screen.getByRole('button', { name: /comment/i }))
+    await waitFor(() => expect(body).toEqual({ body: `Hey @[Alice](${ALICE}) please check` }))
   })
 })
 

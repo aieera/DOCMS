@@ -33,6 +33,7 @@ import { createSnooze } from '@/api/notification-prefs'
 import { formatNumber, formatRelativeTime, notificationTypeLabel, formatDateTime } from '@/lib/formatters'
 import { cn } from '@/lib/cn'
 import { notificationText } from '@/lib/notificationText'
+import { BidiText } from '@/components/shared/BidiText'
 
 // Map the event-type taxonomy (dms.{domain}.{action}) onto an icon +
 // colour so the list scans by kind at a glance. Prefix match keeps new
@@ -427,9 +428,9 @@ function NotificationRow({ n, onOpen, onRead, onSnooze, snoozing }: RowProps) {
             end. */}
         <span dir="auto" className="min-w-0 flex-1 truncate text-sm">
           <span className={n.read ? 'text-muted-foreground' : 'font-medium text-foreground'}>
-            {title}
+            <BidiText text={title} />
           </span>
-          {body && <span className="text-muted-foreground"> &middot; {body}</span>}
+          {body && <span className="text-muted-foreground"> &middot; <BidiText text={body} /></span>}
         </span>
 
         {isDigest && (

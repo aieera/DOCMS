@@ -55,6 +55,19 @@ describe('The Notifications page in Arabic', () => {
     expect(screen.getByRole('button', { name: new RegExp(arCommon.notifications_page.cat.task) })).toBeInTheDocument()
   })
 
+  // QA 2026-11-07: "+971…" read "…971+" inside an Arabic sentence. The body is the server's text.
+  it('holds a phone number in a notification body left to right', async () => {
+    document.documentElement.setAttribute('dir', 'rtl')
+    server.use(http.get('*/api/v1/notifications', () => HttpResponse.json({
+      items: [{ id: 'n9', type: 'task.overdue', title: 'Task is overdue', body: 'اتصل بالمورد +971 55 808 6462', read: false, created_at: now, resource_type: 'task', resource_id: 't9' }],
+      total: 1,
+    })))
+    renderWithProviders(<Page />)
+    const row = await screen.findByTestId('notif-open-n9')
+    expect(row.querySelector('bdi[dir="ltr"]')?.textContent).toBe('+971 55 808 6462')
+    document.documentElement.removeAttribute('dir')
+  })
+
   it('translates the labels a screen reader and a tooltip use', async () => {
     renderWithProviders(<Page />)
     await screen.findByText(arCommon.notif_text.title.document_uploaded)

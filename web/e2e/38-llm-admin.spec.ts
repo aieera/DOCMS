@@ -100,7 +100,7 @@ test.describe('Journey 38 — Admin tenant AI provider', () => {
     // Save without typing anything in the key input.
     await page.getByTestId('llm-rate-limit').fill('120')
     await page.getByTestId('llm-save').click()
-    await expect(page.getByText(/Saved/i)).toBeVisible()
+    await expect(page.getByText('Saved', { exact: true })).toBeVisible()
   })
 
   test('PUT body INCLUDES api_key when user pastes a new key', async ({ page }) => {

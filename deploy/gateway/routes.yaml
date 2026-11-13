@@ -45,6 +45,20 @@ routes:
     methods: [POST]
     auth: public
     rate: auth-login
+  # Forced password change at sign-in: spends the change token the sign-in
+  # answered with. Public; the token is the credential.
+  - service: auth
+    prefix: /api/v1/auth/password/change-required
+    methods: [POST]
+    auth: public
+    rate: auth-login
+  # Sign-in / reset / invite pages show the tenant's password rules before
+  # anyone is signed in. Read-only; an unknown tenant gets the defaults.
+  - service: auth
+    prefix: /api/v1/auth/password-policy
+    methods: [GET]
+    auth: public
+    rate: auth-login
   - service: auth
     prefix: /api/v1/auth/logout
     methods: [POST]
@@ -301,6 +315,14 @@ routes:
     prefix: /api/v1/signatures/esign/webhook
     methods: [POST]
     auth: public
+  # ADR 0072 — server-side validation of a stored version:
+  # GET /api/v1/signatures/documents/{documentId}/versions/{versionId}/verification
+  # (view on the document; the bytes are read as the caller). Carried by
+  # the /api/v1/signatures route in kong.yaml and the Vite proxy.
+  - service: signature
+    prefix: /api/v1/signatures/documents
+    methods: [GET]
+    auth: required
   - service: signature
     prefix: /api/v1/signatures
     methods: []
@@ -338,6 +360,7 @@ routes:
   # route, so they 404'd in prod. Mirrored into kong.yaml the same day.
   - { service: auth, prefix: /api/v1/admin/ldap, methods: [], auth: admin }
   - { service: auth, prefix: /api/v1/admin/mfa, methods: [], auth: admin }
+  - { service: auth, prefix: /api/v1/admin/password-policy, methods: [], auth: admin }
   - { service: auth, prefix: /api/v1/admin/notifications, methods: [], auth: admin }
   - { service: document, prefix: /api/v1/comments, methods: [], auth: required }
   - { service: document, prefix: /api/v1/threads, methods: [], auth: required }

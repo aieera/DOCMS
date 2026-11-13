@@ -128,12 +128,14 @@ func (a *Activities) CompleteTask(ctx context.Context, tenantID, instanceID stri
 
 // instanceStatusFor maps how a run ended onto the workflow_instances.status
 // CHECK (pending, running, completed, failed, cancelled). A rejected run ran
-// to its end: it is 'completed', and result.outcome says how.
+// to its end: it is 'completed', and result.outcome says how. An expired run
+// (its history purged before its end was recorded) is 'failed': whatever it
+// decided was lost.
 func instanceStatusFor(outcome string) string {
 	switch outcome {
 	case "recalled", "cancelled":
 		return "cancelled"
-	case "failed":
+	case "failed", OutcomeExpired:
 		return "failed"
 	default:
 		return "completed"

@@ -562,6 +562,11 @@ async def translate_endpoint(
         user_role=ident.role,
     ):
         raise HTTPException(404, "document not found")
+    # Refuse here, not after queueing: a disabled tenant used to get a
+    # pending row that the worker then failed with "translation disabled".
+    from app.tasks import translate as translate_mod
+    if not (await translate_mod._load_config(tenant))["enabled"]:
+        raise HTTPException(403, "Translation is turned off for this organisation.")
 
     from app.db.pool import get_pool
     import uuid as _uuid
@@ -1011,6 +1016,8 @@ class TenantLLMConfigBody(BaseModel):
     rate_limit_rpm: Optional[int] = None
     daily_budget_usd: Optional[float] = None
     air_gapped: Optional[bool] = None
+    # "Automatic AI may send document text to the provider" (000134).
+    automatic_llm_allowed: Optional[bool] = None
 
 
 @admin_router.get("/tenant/llm-config")
@@ -1082,12 +1089,48 @@ async def put_tenant_llm_config_endpoint(
             rate_limit_rpm=body.rate_limit_rpm,
             daily_budget_usd=body.daily_budget_usd,
             air_gapped=body.air_gapped,
+            automatic_llm_allowed=body.automatic_llm_allowed,
         )
     except RuntimeError as exc:
         # KEK not configured — refuse to write rather than silently
         # storing plaintext. 503 prompts the admin to fix the deploy
         # config; the call doesn't degrade silently.
         raise HTTPException(503, str(exc))
+
+
+@router.get("/ai-disclosure")
+async def ai_disclosure_endpoint(ident: Identity = Depends(require_identity)):
+    """Where each AI feature sends document text — provider, model, whether
+    it leaves the server, and the switch states — for the notice under Ask,
+    document Q&A, Translate and Summarise. Any signed-in user: it carries no
+    key, key status or base URL (those stay on the admin GET)."""
+    from app.ai_disclosure import ai_disclosure
+    return await ai_disclosure(ident.tenant_id)
+
+
+class TranslationConfigBody(BaseModel):
+    enabled: bool
+
+
+@admin_router.get("/tenant/translation-config")
+async def get_translation_config_endpoint(ident: Identity = Depends(require_identity)):
+    """translation_config.enabled. The other columns keep their defaults;
+    they have no admin surface yet."""
+    require_admin(ident)
+    from app.tasks import translate as translate_mod
+    cfg = await translate_mod._load_config(ident.tenant_id)
+    return {"enabled": bool(cfg["enabled"])}
+
+
+@admin_router.put("/tenant/translation-config")
+async def put_translation_config_endpoint(
+    body: TranslationConfigBody,
+    ident: Identity = Depends(require_identity),
+):
+    require_admin(ident)
+    from app.tasks import translate as translate_mod
+    cfg = await translate_mod.set_enabled(ident.tenant_id, body.enabled)
+    return {"enabled": bool(cfg["enabled"])}
 
 
 class WorkspaceAISettingsBody(BaseModel):

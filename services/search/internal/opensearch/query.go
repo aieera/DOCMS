@@ -248,11 +248,12 @@ func BuildAutocompleteQuery(tenantID, userID string, groupIDs []string, q string
 // outranking a hit on part of a file name. An index not yet migrated has no such
 // field, and the clause then simply matches nothing.
 func orTitleParts(query string, clause map[string]any) map[string]any {
-	should := []any{clause}
 	words := strings.Fields(query)
 	if len(words) > maxTitlePartsWords {
 		words = words[:maxTitlePartsWords]
 	}
+	should := make([]any, 0, 1+len(words))
+	should = append(should, clause)
 	for _, word := range words {
 		should = append(should, map[string]any{
 			"match": map[string]any{

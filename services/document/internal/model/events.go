@@ -83,6 +83,12 @@ type DocumentDeletedPayload struct {
 	SoftDelete bool   `json:"soft_delete"`
 }
 
+// SearchReconcileRequestedPayload is dms.search.reconcile_requested.v1, the
+// end of a whole-tenant search reindex; the tenant rides the envelope.
+type SearchReconcileRequestedPayload struct {
+	Reason string `json:"reason"`
+}
+
 type DocumentMovedPayload struct {
 	DocumentID    string `json:"document_id"`
 	FromFolderID  string `json:"from_folder_id"`

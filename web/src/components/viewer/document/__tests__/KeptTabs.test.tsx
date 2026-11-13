@@ -27,7 +27,9 @@ vi.mock('@/components/workflows/WorkflowTab', () => ({
   ),
 }))
 vi.mock('@/components/documents/SignaturesPanel', () => ({
-  SignaturesPanel: (p: { documentId: string }) => <p data-testid="signatures-stub">{`signatures ${p.documentId}`}</p>,
+  SignaturesPanel: (p: { documentId: string; versionId?: string; mimeType?: string }) => (
+    <p data-testid="signatures-stub">{`signatures ${p.documentId} ${p.versionId} ${p.mimeType}`}</p>
+  ),
 }))
 
 // The registry also lists the Analysis and Compliance tabs; Analysis reaches pdf.js through the
@@ -85,7 +87,7 @@ describe('<WorkflowKeptTab>', () => {
 describe('<SignaturesTab>', () => {
   it('gives the panel the document', () => {
     renderInViewer(<SignaturesTab />)
-    expect(screen.getByTestId('signatures-stub')).toHaveTextContent('signatures d1')
+    expect(screen.getByTestId('signatures-stub')).toHaveTextContent('signatures d1 v1 application/pdf')
   })
 })
 

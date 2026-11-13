@@ -97,6 +97,13 @@ var (
 	// is a conflict with the current state (409), and not a concurrent edit,
 	// so it carries its own code instead of the generic CONFLICT.
 	ErrStillReferenced = &Error{Kind: KindConflict, Code: "STILL_REFERENCED", Message: "still referenced by other records"}
+	// ErrWorkflowActive refuses a direct lifecycle decision (approve, reject,
+	// or any other way out of review) on a document an approval workflow run
+	// is deciding: its approvers decide through their approval task. A 409 with
+	// a code of its own, which crosses the grpc-gateway (HTTPErrorFromGRPC),
+	// so a client can say so in the user's language.
+	ErrWorkflowActive = &Error{Kind: KindConflict, Code: "WORKFLOW_ACTIVE",
+		Message: "an approval workflow is running for this document: its approvers decide it from their approval task"}
 )
 
 // Validation constructs a validation error for a single field.
@@ -155,7 +162,7 @@ func KindOf(err error) Kind {
 
 // ForeignKey maps a foreign_key_violation (23503) by its direction, which
 // only the message says: Postgres fills the same fields for both, and always
-// names the child table. An unrecognised message (a non-English lc_messages)
+// names the child table. An unrecognized message (a non-English lc_messages)
 // keeps the 409 every FK violation used to be.
 func ForeignKey(pgErr *pgconn.PgError) *Error {
 	if strings.HasPrefix(pgErr.Message, "insert or update on") {
@@ -255,6 +262,9 @@ func ToGRPCError(err error) error {
 		// surface as HTTP 409 through the grpc-gateway, whose default
 		// mapping sends FailedPrecondition to 400. Clients (Word add-in,
 		// dms-sync, integration BFF) key their conflict handling on 409.
+		if codedConflicts[e.Code] {
+			return codedStatus(codes.Aborted, e)
+		}
 		return status.Error(codes.Aborted, e.Message)
 	case KindLegalHold:
 		return heldStatus(e)
@@ -273,11 +283,21 @@ func ToGRPCError(err error) error {
 // heldStatusDomain marks the ErrorInfo a held refusal carries.
 const heldStatusDomain = "sedoc.errors"
 
+// codedConflicts are the conflicts whose code a client acts on, so it crosses
+// gRPC as an ErrorInfo detail. The generic CONFLICT (and STILL_REFERENCED)
+// keep the bare Aborted status grpc-gateway renders as it always has.
+var codedConflicts = map[string]bool{ErrWorkflowActive.Code: true}
+
 // heldStatus is the status of a legal hold, declared record or WORM refusal:
 // FailedPrecondition, which region violations share, plus the domain code as
 // an ErrorInfo detail so the HTTP edge can tell them apart (HTTPErrorFromGRPC).
 func heldStatus(e *Error) error {
-	st := status.New(codes.FailedPrecondition, e.Message)
+	return codedStatus(codes.FailedPrecondition, e)
+}
+
+// codedStatus is a status of code carrying e's domain code as an ErrorInfo.
+func codedStatus(code codes.Code, e *Error) error {
+	st := status.New(code, e.Message)
 	withInfo, err := st.WithDetails(&errdetails.ErrorInfo{Reason: e.Code, Domain: heldStatusDomain})
 	if err != nil {
 		return st.Err()
@@ -285,10 +305,11 @@ func heldStatus(e *Error) error {
 	return withInfo.Err()
 }
 
-// HTTPErrorFromGRPC recovers the REST answer for a held refusal that crossed
-// gRPC: 423 Locked and the same {type, message} body ToHTTPError gives. It is
-// for a gRPC-to-HTTP edge, whose default maps FailedPrecondition to 400.
-// Reports false for every other error.
+// HTTPErrorFromGRPC recovers the REST answer for a refusal whose code crossed
+// gRPC as an ErrorInfo: for a held refusal 423 Locked, for a coded conflict
+// (WORKFLOW_ACTIVE) 409, each with the same {type, message} body ToHTTPError
+// gives. It is for a gRPC-to-HTTP edge, whose default maps FailedPrecondition
+// to 400 and drops the code. Reports false for every other error.
 func HTTPErrorFromGRPC(err error, correlationID string) (HTTPError, bool) {
 	st, ok := status.FromError(err)
 	if !ok {
@@ -296,7 +317,11 @@ func HTTPErrorFromGRPC(err error, correlationID string) (HTTPError, bool) {
 	}
 	for _, detail := range st.Details() {
 		if info, isInfo := detail.(*errdetails.ErrorInfo); isInfo && info.GetDomain() == heldStatusDomain {
-			return ToHTTPError(&Error{Kind: KindLegalHold, Code: info.GetReason(), Message: st.Message()}, correlationID), true
+			kind := KindLegalHold
+			if st.Code() == codes.Aborted {
+				kind = KindConflict
+			}
+			return ToHTTPError(&Error{Kind: kind, Code: info.GetReason(), Message: st.Message()}, correlationID), true
 		}
 	}
 	return HTTPError{}, false

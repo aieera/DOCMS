@@ -107,3 +107,42 @@ func TestOrphanGC_SkipsIntentionalMetadataOnly(t *testing.T) {
 	require.False(t, deleted(m365), "an m365 ingest filed without storage is metadata-only by design")
 	require.True(t, deleted(spoofed), "only the reserved _sedoc.source marker exempts a document")
 }
+
+// The sweep is a delete like any other, and every projection of the document
+// learns of a delete from dms.document.deleted.v1. Without it the search index
+// kept the reaped document for good: Reports counted it, and a reindex pass,
+// which only visits live documents, never touched it.
+func TestOrphanGC_AnnouncesTheDeleteThroughTheOutbox(t *testing.T) {
+	f := newGCFixture(t)
+	abandoned := f.doc(t, "file", `{}`)
+	note := f.doc(t, "note", `{}`)
+
+	New(f.pool, zerolog.Nop()).sweep(f.ctx)
+
+	require.True(t, f.deleted(t, abandoned))
+	events := func(id uuid.UUID) []map[string]any {
+		rows, err := f.pool.Query(f.ctx, `
+			SELECT payload FROM outbox
+			 WHERE tenant_id = $1 AND event_type = 'dms.document.deleted.v1' AND aggregate_id = $2`,
+			f.tenant, id)
+		require.NoError(t, err)
+		defer rows.Close()
+		var out []map[string]any
+		for rows.Next() {
+			var p map[string]any
+			require.NoError(t, rows.Scan(&p))
+			out = append(out, p)
+		}
+		require.NoError(t, rows.Err())
+		return out
+	}
+	got := events(abandoned)
+	require.Len(t, got, 1, "one deleted.v1 for the reaped document")
+	require.Equal(t, abandoned.String(), got[0]["document_id"])
+	require.Equal(t, true, got[0]["soft_delete"])
+	require.Empty(t, events(note), "nothing for a document the sweep leaves alone")
+
+	// A second sweep finds nothing to reap and announces nothing again.
+	New(f.pool, zerolog.Nop()).sweep(f.ctx)
+	require.Len(t, events(abandoned), 1)
+}

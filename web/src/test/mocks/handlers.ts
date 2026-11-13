@@ -40,6 +40,18 @@ export const handlers = [
     })
   }),
   http.post(`${API}/auth/logout`, () => HttpResponse.json({}, { status: 204 })),
+  // The public rules of the invite and reset pages (handler/password_policy.go:58): the defaults,
+  // as the server answers a tenant that never saved a policy. Without it a page test's request would
+  // leave MSW (`onUnhandledRequest: 'bypass'`) for whatever listens on the jsdom origin.
+  http.get(`${API}/auth/password-policy`, () =>
+    HttpResponse.json({
+      min_length: 12,
+      require_upper: true,
+      require_lower: true,
+      require_digit: true,
+      require_special: true,
+    }),
+  ),
   http.get(`${API}/auth/me`, () => HttpResponse.json(fixtures.user)),
   http.post(`${API}/auth/mfa/verify`, () =>
     HttpResponse.json({ user: fixtures.user, session_token: 'test-session-token', tenant_id: fixtures.tenantId }),
@@ -161,6 +173,16 @@ export const handlers = [
   // ---- Intelligence -----------------------------------------------------
   http.post(`${API}/intelligence/ask`, () =>
     HttpResponse.json({ answer: 'mock answer', sources: [], model: 'test', cost_usd: 0, elapsed_ms: 10 }),
+  ),
+  // Where AI features send text (the notice under Ask, Q&A, Translate and Summarise).
+  http.get(`${API}/intelligence/ai-disclosure`, () =>
+    HttpResponse.json({
+      air_gapped: false,
+      automatic_llm_allowed: true,
+      default: { provider: 'openai', model: 'openai/gpt-4o', external: true },
+      translation: { enabled: true, provider: 'openai', model: 'openai/gpt-4o', external: true },
+      ner_llm: { enabled: false, provider: 'anthropic', model: 'claude-haiku-4-5', external: true },
+    }),
   ),
 
   // ---- Storage ----------------------------------------------------------

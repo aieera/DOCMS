@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ocsp"
@@ -18,8 +19,11 @@ type Verifier struct {
 	opts VerifierOptions
 }
 
-// NewVerifier constructs a Verifier with the provided options.
+// NewVerifier constructs a Verifier with the provided options. ExtraRoots
+// are merged into one pool here, once: on top of Roots, or of a copy of the
+// OS store when Roots is nil.
 func NewVerifier(opts VerifierOptions) *Verifier {
+	opts.Roots = withExtraRoots(opts.Roots, opts.ExtraRoots)
 	return &Verifier{opts: opts}
 }
 
@@ -64,6 +68,9 @@ func (v *Verifier) Validate(ctx context.Context, pdf []byte) (*Report, error) {
 		if !info.TamperEvident {
 			rep.TamperEvident = false
 		}
+		if hasCode(info.Errors, codeVisibleFieldAdded) && !hasCode(rep.Errors, codeVisibleFieldAdded) {
+			rep.Errors = append(rep.Errors, codeVisibleFieldAdded)
+		}
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -71,6 +78,21 @@ func (v *Verifier) Validate(ctx context.Context, pdf []byte) (*Report, error) {
 	}
 	rep.LTVEnabled, rep.LTVAge = ltvSummary(doc, now)
 	return rep, nil
+}
+
+// codeVisibleFieldAdded is the report's code for "changed after signing: a
+// visible signature field was added" (errVisibleFieldAdded): on each
+// signature it applies to, with the detail, and once on the document.
+const codeVisibleFieldAdded = "visible_field_added_after_signing"
+
+// hasCode reports whether codes holds code, alone or followed by ": detail".
+func hasCode(codes []string, code string) bool {
+	for _, c := range codes {
+		if c == code || strings.HasPrefix(c, code+":") {
+			return true
+		}
+	}
+	return false
 }
 
 // validateTimeout bounds one Validate call, network lookups included
@@ -114,7 +136,11 @@ func (v *Verifier) validateOne(ctx context.Context, doc *parsedDoc, sig signatur
 	if end := sig.ByteRange[2] + sig.ByteRange[3]; end != int64(len(doc.Bytes)) {
 		if laterErr := laterRevisionsAllowed(ctx, doc, int(end)); laterErr != nil {
 			info.TamperEvident = false
-			info.Errors = append(info.Errors, "bytes_after_signature: "+laterErr.Error())
+			if errors.Is(laterErr, errVisibleFieldAdded) {
+				info.Errors = append(info.Errors, codeVisibleFieldAdded+": "+laterErr.Error())
+			} else {
+				info.Errors = append(info.Errors, "bytes_after_signature: "+laterErr.Error())
+			}
 		}
 	}
 
@@ -141,18 +167,25 @@ func (v *Verifier) validateOne(ctx context.Context, doc *parsedDoc, sig signatur
 	}
 
 	// Chain walk against configured roots.
-	chainValid, err := walkChain(signerCert, chain, v.opts.Roots, v.opts.Intermediates, now)
+	chainValid, anchor, err := walkChain(signerCert, chain, v.opts.Roots, v.opts.Intermediates, now)
 	info.ChainValid = chainValid
 	if err != nil && !chainValid {
 		info.Errors = append(info.Errors, "chain_unverifiable: "+err.Error())
 	}
 
-	// Cert status. Try embedded LTV first — that's the whole point
+	// Cert status. A signer certificate that is itself a trust anchor has
+	// nothing above it to answer for its revocation, and a trust anchor is
+	// not revocation-checked: it is valid while it is trusted (and inside
+	// its validity period, which walkChain checked). Otherwise try embedded
+	// LTV first — that's the whole point
 	// of /DSS: a B-LT signature stays verifiable past cert expiry
 	// because the embedded OCSP/CRL is the proof of "good at sign
 	// time". Fall through to live network lookup only when /DSS
 	// material doesn't cover this signature.
-	if status, used := validateEmbeddedLTV(ctx, doc, &sig, signerCert, chain); used {
+	if anchor {
+		info.TrustAnchor = true
+		info.CertStatus = StatusValid
+	} else if status, used := validateEmbeddedLTV(ctx, doc, &sig, signerCert, chain); used {
 		info.CertStatus = status
 	} else {
 		info.CertStatus = resolveCertStatus(ctx, signerCert, chain, now, v.opts.HTTPClient, v.opts.SkipNetworkLookups)
@@ -371,9 +404,14 @@ func findIssuer(cert *x509.Certificate, chain []*x509.Certificate) *x509.Certifi
 	return nil
 }
 
-func walkChain(leaf *x509.Certificate, chain []*x509.Certificate, roots, inters *x509.CertPool, now time.Time) (bool, error) {
+// walkChain verifies leaf up to a trust anchor at now. anchor reports that
+// leaf itself is the anchor (a chain of one: a pinned signing certificate).
+// Go's verifier lets a certificate issue another only when it is a CA
+// (basicConstraints CA, and keyCertSign when key usage is set), so a pinned
+// bare leaf vouches for itself and for nothing it signs.
+func walkChain(leaf *x509.Certificate, chain []*x509.Certificate, roots, inters *x509.CertPool, now time.Time) (valid, anchor bool, err error) {
 	if leaf == nil {
-		return false, errors.New("no leaf cert")
+		return false, false, errors.New("no leaf cert")
 	}
 	if inters == nil {
 		inters = x509.NewCertPool()
@@ -396,10 +434,16 @@ func walkChain(leaf *x509.Certificate, chain []*x509.Certificate, roots, inters 
 		CurrentTime:   now,
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	}
-	if _, err := leaf.Verify(opts); err != nil {
-		return false, err
+	chains, err := leaf.Verify(opts)
+	if err != nil {
+		return false, false, err
 	}
-	return true, nil
+	for _, c := range chains {
+		if len(c) == 1 {
+			anchor = true
+		}
+	}
+	return true, anchor, nil
 }
 
 func pickName(cert *x509.Certificate, fallback string) string {

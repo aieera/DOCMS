@@ -140,3 +140,36 @@ func TestReindexSearch_UnknownDocIs404(t *testing.T) {
 	_, err := h.svc.ReindexSearch(h.ctx, &ghost)
 	require.Error(t, err)
 }
+
+// A whole-tenant pass rebuilds every live document, and then asks search to
+// drop what Postgres no longer has (deleted or purged documents), so one pass
+// repairs the index both ways. A one-document repair asks for nothing more.
+func TestReindexSearch_WholeTenantPassAsksSearchToReconcile(t *testing.T) {
+	h := newHarness(t, true)
+	wsID := uuid.Must(uuid.NewV7())
+	folder := mustCreateFolder(t, h, wsID, "Root")
+	doc, err := h.svc.CreateDocument(h.ctx, &service.CreateDocumentInput{
+		UpdatedBy: h.user, WorkspaceID: wsID, FolderID: folder.ID,
+		Title: "Live one", RegionPin: "us-east-1",
+	})
+	require.NoError(t, err)
+
+	requests := func() int {
+		var n int
+		require.NoError(t, h.pool.QueryRow(h.ctx, `
+			SELECT count(*) FROM outbox
+			 WHERE tenant_id = $1 AND event_type = 'dms.search.reconcile_requested.v1'
+			   AND aggregate_type = 'tenant' AND aggregate_id = $1`, h.tenant).Scan(&n))
+		return n
+	}
+
+	_, err = h.svc.ReindexSearch(h.ctx, &doc.ID)
+	require.NoError(t, err)
+	require.Zero(t, requests(), "a one-document repair does not sweep the tenant")
+
+	_, err = h.svc.ReindexSearch(h.ctx, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, requests())
+	payload := outboxPayload(t, h, "dms.search.reconcile_requested.v1", h.tenant)
+	require.Equal(t, "reindex", payload["reason"])
+}

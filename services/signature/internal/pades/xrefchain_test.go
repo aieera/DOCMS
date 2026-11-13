@@ -130,7 +130,8 @@ func (d compressedDoc) build(t *testing.T) []byte {
 	p.obj(4, testContent)
 	members := []stmMember{{1, testCatalog}, {2, testPages}, {3, testPage("4 0 R")}, {5, testFont}}
 	p.objStm(t, 6, stm, members)
-	rows := []xsRow{{num: 4, kind: 1, a: p.offs[4]}, {num: 6, kind: 1, a: p.offs[6]}}
+	rows := make([]xsRow, 0, 2+len(members))
+	rows = append(rows, xsRow{num: 4, kind: 1, a: p.offs[4]}, xsRow{num: 6, kind: 1, a: p.offs[6]})
 	for i, m := range members {
 		rows = append(rows, xsRow{num: m.num, kind: 2, a: 6, b: i})
 	}
@@ -292,7 +293,7 @@ func TestSignedXref_RootIsTheOneTheTrailerNames(t *testing.T) {
 }
 
 // The same trick without object streams: an object whose header the scan does
-// not recognise is as hidden as a compressed one.
+// not recognize is as hidden as a compressed one.
 func TestSignedXref_HiddenPlainObject(t *testing.T) {
 	p := newRawPDF()
 	p.obj(1, testCatalog)
@@ -335,7 +336,8 @@ func TestSignedXref_UpdateIsComparedWithTheDefinitionInForce(t *testing.T) {
 		// A reader takes the place the xref gives and ignores the number.
 		members := []stmMember{{1, testCatalog}, {2, testPages}, {3, decoy}, {5, testFont}, {9, testPage("4 0 R")}}
 		p.objStm(t, 8, "/Type /ObjStm", members)
-		rows := []xsRow{{num: 4, kind: 1, a: p.offs[4]}, {num: 6, kind: 1, a: p.offs[6]}, {num: 8, kind: 1, a: p.offs[8]}}
+		rows := make([]xsRow, 0, 3+len(members))
+		rows = append(rows, xsRow{num: 4, kind: 1, a: p.offs[4]}, xsRow{num: 6, kind: 1, a: p.offs[6]}, xsRow{num: 8, kind: 1, a: p.offs[8]})
 		for i, m := range members {
 			if m.num == 3 {
 				i = 4
@@ -352,7 +354,8 @@ func TestSignedXref_UpdateIsComparedWithTheDefinitionInForce(t *testing.T) {
 		members := []stmMember{{1, testCatalog}, {2, testPages}, {3, testPage("4 0 R")}, {5, testFont}}
 		p.objStm(t, 8, "/Type /ObjStm", members)
 		p.objStm(t, 9, "/Type /ObjStm", []stmMember{{3, decoy}})
-		rows := []xsRow{{num: 4, kind: 1, a: p.offs[4]}, {num: 6, kind: 1, a: p.offs[6]}, {num: 8, kind: 1, a: p.offs[8]}, {num: 9, kind: 1, a: p.offs[9]}}
+		rows := make([]xsRow, 0, 4+len(members))
+		rows = append(rows, xsRow{num: 4, kind: 1, a: p.offs[4]}, xsRow{num: 6, kind: 1, a: p.offs[6]}, xsRow{num: 8, kind: 1, a: p.offs[8]}, xsRow{num: 9, kind: 1, a: p.offs[9]})
 		for i, m := range members {
 			rows = append(rows, xsRow{num: m.num, kind: 2, a: 8, b: i})
 		}
@@ -394,7 +397,8 @@ func TestSignedXref_ObjectStreamMembersMayNotOverlap(t *testing.T) {
 	}
 	stm := deflate(t, []byte(head.String()+"\n"+strings.Join(bodies[:3], "\n")))
 	p.obj(6, fmt.Sprintf("<< /Type /ObjStm /N 4 /First %d /Length %d /Filter /FlateDecode >>\nstream\n%s\nendstream", head.Len()+1, len(stm), stm))
-	rows := []xsRow{{num: 4, kind: 1, a: p.offs[4]}, {num: 9, kind: 1, a: p.offs[9]}, {num: 6, kind: 1, a: p.offs[6]}}
+	rows := make([]xsRow, 0, 6)
+	rows = append(rows, xsRow{num: 4, kind: 1, a: p.offs[4]}, xsRow{num: 9, kind: 1, a: p.offs[9]}, xsRow{num: 6, kind: 1, a: p.offs[6]})
 	for i, n := range []int{1, 2, 3} {
 		rows = append(rows, xsRow{num: n, kind: 2, a: 6, b: i})
 	}
@@ -421,7 +425,8 @@ func TestSignedXref_UnreadableObjectInForceFailsClosed(t *testing.T) {
 		p.obj(4, testContent)
 		members := []stmMember{{1, testCatalog}, {2, pages}}
 		p.objStm(t, 6, "/Type /ObjStm", members)
-		rows := []xsRow{{num: 4, kind: 1, a: p.offs[4]}, {num: 6, kind: 1, a: p.offs[6]}}
+		rows := make([]xsRow, 0, 2+len(members))
+		rows = append(rows, xsRow{num: 4, kind: 1, a: p.offs[4]}, xsRow{num: 6, kind: 1, a: p.offs[6]})
 		for i, m := range members {
 			rows = append(rows, xsRow{num: m.num, kind: 2, a: 6, b: i})
 		}
@@ -469,8 +474,9 @@ func TestVerify_LaterTrailerReplacesTheCatalog(t *testing.T) {
 
 func startxrefs(t *testing.T, pdf []byte) []int {
 	t.Helper()
-	var out []int
-	for _, m := range startxrefTestRE.FindAllSubmatch(pdf, -1) {
+	matches := startxrefTestRE.FindAllSubmatch(pdf, -1)
+	out := make([]int, 0, len(matches))
+	for _, m := range matches {
 		var n int
 		if _, err := fmt.Sscanf(string(m[1]), "%d", &n); err != nil {
 			t.Fatal(err)

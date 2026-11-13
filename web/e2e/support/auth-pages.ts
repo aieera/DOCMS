@@ -5,13 +5,13 @@
 
 import { expect, type Page } from '@playwright/test'
 
-import { ALICE, mockMfaRequired, mockSettings, mockSignedOut } from './sign-in-mocks'
+import { ALICE, json, mockMfaRequired, mockSettings, mockSignedOut, TENANT_ID } from './sign-in-mocks'
 
 /** The tenant a driver signs in to. */
 const TENANT = 'acme'
 
 export const AUTH_PAGES = [
-  'start', 'password', 'sso', 'mfa-picker', 'mfa-verify', 'mfa-recovery', 'accept-invite', 'forgot', 'reset',
+  'start', 'password', 'sso', 'mfa-picker', 'mfa-verify', 'mfa-recovery', 'change-password', 'accept-invite', 'forgot', 'reset',
 ] as const
 export type AuthPage = (typeof AUTH_PAGES)[number]
 
@@ -58,9 +58,42 @@ async function openPasswordStep(page: Page, search = '') {
   await atStep(page, 'password')
 }
 
+/** The rules the mocked tenant answers with: a longer minimum than the default, and all four classes. */
+const POLICY = {
+  min_length: 14,
+  require_upper: true,
+  require_lower: true,
+  require_digit: true,
+  require_special: true,
+}
+
+/**
+ * The tenant's password rules (`GET /auth/password-policy`, public): the accept-invite, reset and
+ * change-password forms read them before anyone is signed in. Answered here, so those pages draw the
+ * rules they would draw live (the longest list there is) and not the defaults a refused call would
+ * leave them with.
+ */
+async function mockPasswordPolicy(page: Page) {
+  await page.route('**/api/v1/auth/password-policy**', (r) => r.fulfill(json(POLICY)))
+}
+
+/**
+ * A sign-in whose password an administrator set: `POST /auth/login` answers the flag and the change
+ * token, never a session (spec §6). The token has the server's shape, "<tenant id>.<64 hex>".
+ */
+export async function mockChangeRequired(page: Page) {
+  await page.route('**/api/v1/auth/login', (r) =>
+    r.fulfill(json({ password_change_required: true, password_change_token: `${TENANT_ID}.${'ab'.repeat(32)}` })),
+  )
+}
+
+/** The reset link an administrator hands over: "<tenant id>.<64 hex>", the tenant's id first. */
+export const RESET_TOKEN = `${TENANT_ID}.${'cd'.repeat(32)}`
+
 /** The sign-in pages, signed out. The abort-all catch-all goes first (sign-in-mocks). */
 export async function openAuthPage(page: Page, which: AuthPage): Promise<void> {
   await mockSignedOut(page)
+  await mockPasswordPolicy(page)
   switch (which) {
     case 'start':
       await page.goto('/login')
@@ -90,17 +123,28 @@ export async function openAuthPage(page: Page, which: AuthPage): Promise<void> {
       await page.getByTestId('mfa-use-recovery').click()
       await atStep(page, 'mfa-recovery')
       break
+    // "Choose a new password": the sign-in answers that an administrator set this password, and the
+    // step takes the place of the second factor. No session exists yet.
+    case 'change-password':
+      await mockChangeRequired(page)
+      await openPasswordStep(page, `?tenant=${TENANT}`)
+      await submitPassword(page)
+      await atStep(page, 'change-password')
+      await expect(page.locator('input[name="new-password"]')).toBeVisible()
+      break
     case 'accept-invite':
       await page.goto(`/accept-invite?tenant=${TENANT}&token=inv-token`)
       await expect(card(page).locator('form button[type="submit"]')).toBeVisible()
       break
-    // `auth.passwordReset` is off (BB-604: no mail goes out), so both pages are the "ask your
-    // administrator" state, which has a heading and no form. The reset page drops its token from the URL.
+    // `auth.passwordReset` is off (BB-604: no mail goes out), so the forgot page is the "ask your
+    // administrator" state, which has a heading and no form. The reset page is live (an administrator
+    // hands the user its link): it shows its form, and drops its token from the URL.
     case 'forgot':
       await page.goto('/forgot-password')
       break
     case 'reset':
-      await page.goto('/reset-password?token=t')
+      await page.goto(`/reset-password?token=${RESET_TOKEN}`)
+      await expect(page.locator('input[name="new-password"]')).toBeVisible()
       break
   }
   await headed(page)

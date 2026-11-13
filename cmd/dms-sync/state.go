@@ -19,8 +19,11 @@ import (
 // restart resumes where it left off (and offline edits, which live on disk, are
 // re-detected). The filesystem itself is the offline queue.
 type State struct {
-	Cursor string           `json:"cursor"`
-	Files  map[string]Known `json:"files"` // relpath -> baseline
+	Cursor string `json:"cursor"`
+	// Selection is the server's hash of this device's selective-sync folder
+	// set as of the last completed pull ("" = no selection / older server).
+	Selection string           `json:"selection"`
+	Files     map[string]Known `json:"files"` // relpath -> baseline
 	// Folder tree (name + parent) so a document's relative dir can be rebuilt
 	// by walking parents; documents in the delta carry only their folder id.
 	FolderName   map[string]string `json:"folder_name"`

@@ -132,8 +132,12 @@ func (s *Service) StartQES(ctx context.Context, actor Actor, in *StartQESInput) 
 	if signer.Status == "signed" || signer.Status == "declined" {
 		return nil, fmt.Errorf("%w (status %s)", ErrAlreadySigned, signer.Status)
 	}
-	if actor.Email == "" || !strings.EqualFold(strings.TrimSpace(actor.Email), strings.TrimSpace(signer.Email)) {
+	if !isSignerAccount(actor.Email, signer) {
 		return nil, fmt.Errorf("%w: only the signer may start their QES ceremony", ErrForbidden)
+	}
+	// Before the QTSP is asked (and bills): a later signer waits their turn.
+	if err := checkTurn(req, signer); err != nil {
+		return nil, err
 	}
 
 	docBytes, err := s.versionBytes(ctx, actor, req.DocumentID, req.VersionID)
@@ -196,18 +200,7 @@ func (s *Service) StartQES(ctx context.Context, actor Actor, in *StartQESInput) 
 		if err := s.repo.CreateTSPSessionTx(ctx, tx, row); err != nil {
 			return err
 		}
-		audit, _ := json.Marshal(map[string]any{
-			"specversion": "1.0", "type": "dms.audit.qes.started.v1",
-			"source": "/vaultdms/signature",
-			"data": map[string]string{
-				"tenant_id": tenantID, "request_id": req.ID,
-				"signer_id": signer.ID, "session_id": sessionID,
-				"provider": string(in.Provider), "actor": actor.UserID,
-			},
-		})
-		evt := database.NewOutboxEvent(tenantUUID, "dms.audit.qes.started.v1",
-			"tsp_signing_session", sessionUUID, audit)
-		return s.outbox.Insert(ctx, tx, evt)
+		return s.outbox.Insert(ctx, tx, buildQESStartedEvent(tenantUUID, sessionUUID, req, signer.ID, sessionID, string(in.Provider), actor.UserID))
 	})
 	if err != nil {
 		return nil, fmt.Errorf("qes persist: %w", err)
@@ -340,9 +333,34 @@ func (s *Service) HandleReturn(ctx context.Context, tenantID string, in HandleRe
 		CreatedAt:     time.Now().UTC(),
 	}
 
-	// Persist cert + flip session completed + audit + (TODO when
-	// signer sidecar lands) hand signed hash to the embedder.
+	reqUUID, err := uuid.Parse(row.RequestID)
+	if err != nil {
+		return nil, err
+	}
+	// Persist cert + flip session completed + audit, and record the signature
+	// as every other path does (signTx): the signer is marked signed, the next
+	// turn is asked or the request completes, and dms.signature.completed.v1
+	// sends the version to the seal consumer. One transaction under the
+	// request's row lock, so a cancel or another signature that landed while
+	// the signer was at the QTSP is seen, not overwritten.
 	err = database.WithTenantTx(ctx, s.pool, tenantUUID, func(tx pgx.Tx) error {
+		req, err := s.repo.GetByIDForUpdateTx(ctx, tx, tenantID, row.RequestID)
+		if err != nil {
+			return err
+		}
+		if req == nil {
+			return ErrRequestNotFound
+		}
+		if err := checkSignable(req, time.Now().UTC()); err != nil {
+			return err
+		}
+		signer := findSigner(req, row.SignerID)
+		if signer == nil {
+			return ErrSignerNotFound
+		}
+		if signerDone(signer) {
+			return fmt.Errorf("%w (status %s)", ErrAlreadySigned, signer.Status)
+		}
 		if err := s.repo.CreateQESCertificateTx(ctx, tx, cert); err != nil {
 			return err
 		}
@@ -363,30 +381,29 @@ func (s *Service) HandleReturn(ctx context.Context, tenantID string, in HandleRe
 		if setErr := s.repo.SetSignerQESEvidenceTx(ctx, tx, tenantID, row.RequestID, row.SignerID, cert.ID, evidence); setErr != nil {
 			return setErr
 		}
-		audit, _ := json.Marshal(map[string]any{
-			"specversion": "1.0", "type": "dms.audit.qes.signed.v1",
-			"source": "/vaultdms/signature",
-			"data": map[string]string{
-				"tenant_id":  tenantID,
-				"request_id": row.RequestID,
-				"signer_id":  row.SignerID,
-				"session_id": row.ID,
-				"provider":   row.Provider,
-				"subject_dn": signed.SubjectDN,
-				"serial_hex": signed.SerialHex,
-			},
-		})
-		evt := database.NewOutboxEvent(tenantUUID, "dms.audit.qes.signed.v1",
-			"qes_certificate", sessionUUID, audit)
-		return s.outbox.Insert(ctx, tx, evt)
+		if err := s.outbox.Insert(ctx, tx, buildQESSignedEvent(tenantUUID, sessionUUID, req, row, signed.SubjectDN, signed.SerialHex)); err != nil {
+			return err
+		}
+		// The hash the QTSP signed is of the request's stored version,
+		// computed server-side at start (DEC-17).
+		signer.SignedDocHashSHA256 = row.DocumentHash
+		return s.signTx(ctx, tx, tenantUUID, reqUUID, req, signer, row.DocumentHash)
 	})
 	if err != nil {
-		// Persistence failed AFTER the QTSP minted the signature.
-		// Sign already debited the user's transaction. Best we can
-		// do is mark the session failed and surface a clear error
-		// to ops via the audit-failed event below.
-		_ = s.repo.MarkTSPSessionFailed(ctx, tenantID, row.ID, "post-sign persist: "+err.Error())
-		return &HandleReturnResult{RequestID: row.RequestID, Status: "failed", FailureReason: "post_sign_persist"}, nil
+		// Nothing above committed. A request that closed (cancelled, expired,
+		// completed) or a signer who signed another way meanwhile is an
+		// outcome, not a fault; anything else failed AFTER the QTSP minted the
+		// signature (Sign already debited the user's transaction), and the
+		// best we can do is mark the session failed with the cause for ops.
+		reason, stored := "post_sign_persist", "post-sign persist: "+err.Error()
+		switch {
+		case errors.Is(err, ErrRequestNotSignable):
+			reason, stored = "request_closed", "request_closed"
+		case errors.Is(err, ErrAlreadySigned):
+			reason, stored = "already_signed", "already_signed"
+		}
+		_ = s.repo.MarkTSPSessionFailed(ctx, tenantID, row.ID, stored)
+		return &HandleReturnResult{RequestID: row.RequestID, Status: "failed", FailureReason: reason}, nil
 	}
 
 	// Embedding hand-off to the signer sidecar is tracked in
@@ -430,4 +447,30 @@ func (s *Service) StartQESReaper(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// buildQESStartedEvent records that a signer went to a QTSP. Flat and filed
+// under the document, like the other signing events (lifecycle_events.go):
+// the old payload was a second CloudEvent envelope with no resource, so the
+// row sat in the chain and on no document.
+func buildQESStartedEvent(tenantUUID, sessionUUID uuid.UUID, req *model.SignatureRequest, signerID, sessionID, provider, actorID string) *database.OutboxEvent {
+	p := lifecyclePayload(req.TenantID, req.DocumentID, req.VersionID, req.ID)
+	p["signer_id"] = signerID
+	p["session_id"] = sessionID
+	p["provider"] = provider
+	p["actor"] = actorID
+	raw, _ := json.Marshal(p)
+	return database.NewOutboxEvent(tenantUUID, "dms.audit.qes.started.v1", "tsp_signing_session", sessionUUID, raw)
+}
+
+// buildQESSignedEvent records the qualified certificate the QTSP signed with.
+func buildQESSignedEvent(tenantUUID, sessionUUID uuid.UUID, req *model.SignatureRequest, row *repository.TSPSession, subjectDN, serialHex string) *database.OutboxEvent {
+	p := lifecyclePayload(req.TenantID, req.DocumentID, req.VersionID, req.ID)
+	p["signer_id"] = row.SignerID
+	p["session_id"] = row.ID
+	p["provider"] = row.Provider
+	p["subject_dn"] = subjectDN
+	p["serial_hex"] = serialHex
+	raw, _ := json.Marshal(p)
+	return database.NewOutboxEvent(tenantUUID, "dms.audit.qes.signed.v1", "qes_certificate", sessionUUID, raw)
 }

@@ -169,6 +169,8 @@ export interface Version {
   // unset. Mutable via PATCH /api/v1/documents/{doc}/versions/{ver}/label.
   label?: string
   size_bytes: number
+  // The stored type of this version's file (the API sends it; older rows may lack it).
+  mime_type?: string
   created_by: string
   created_by_name: string
   created_at: string

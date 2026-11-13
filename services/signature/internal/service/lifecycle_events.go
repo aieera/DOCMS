@@ -26,6 +26,9 @@ const (
 	subjectSignerSigned       = "dms.signature.signed.v1"
 	subjectSignatureCompleted = "dms.signature.completed.v1"
 	subjectNotifyCompleted    = "dms.notify.signature_completed.v1"
+	subjectNotifyRequested    = "dms.notify.signature_requested.v1"
+	subjectSignatureCancelled = "dms.signature.cancelled.v1"        //nolint:misspell // subject name, matches the persisted status
+	subjectNotifyCancelled    = "dms.notify.signature_cancelled.v1" //nolint:misspell // subject name
 )
 
 func lifecyclePayload(tenantID, documentID, versionID, requestID string) map[string]any {
@@ -44,9 +47,9 @@ func newLifecycleEvent(tenantUUID, reqUUID uuid.UUID, subject string, payload ma
 	return database.NewOutboxEvent(tenantUUID, subject, "signature_request", reqUUID, raw)
 }
 
-// buildSignatureRequestedEvent records who was asked to sign. The notify event
-// next to it is delivery, not a record: it names one recipient, and only the
-// first signer at that.
+// buildSignatureRequestedEvent records who was asked to sign. The notify events
+// (buildSignRequestNotifyEvent) are delivery, not a record: one per turn of the
+// signing order, to the signers whose turn it is.
 func buildSignatureRequestedEvent(tenantUUID, reqUUID uuid.UUID, req *model.SignatureRequest) *database.OutboxEvent {
 	signers := make([]map[string]any, 0, len(req.Signers))
 	for i := range req.Signers {
@@ -115,4 +118,57 @@ func (s *Service) insertCompletionNotice(ctx context.Context, tx pgx.Tx, tenantU
 		return fmt.Errorf("document title: %w", err)
 	}
 	return s.outbox.Insert(ctx, tx, buildSignatureCompletedNotifyEvent(tenantUUID, reqUUID, req, title))
+}
+
+// buildSignRequestNotifyEvent asks recipients to sign: user ids of tenant
+// accounts (an in-app row linked to the request, plus mail) and bare addresses
+// for signers without one (mail only). The link is the request, not a signing
+// URL: the token must never travel in an event, which the audit log keeps for
+// good. The web opens the signing page for the signed-in signer from it. The
+// title stays the one the notification catalogue already knows.
+func buildSignRequestNotifyEvent(tenantUUID, reqUUID uuid.UUID, req *model.SignatureRequest, recipients []string, title string) *database.OutboxEvent {
+	body := fmt.Sprintf("Please sign document %s", req.DocumentID)
+	if title != "" {
+		body = fmt.Sprintf("Please sign %q.", title)
+	}
+	return newLifecycleEvent(tenantUUID, reqUUID, subjectNotifyRequested, map[string]any{
+		"tenant_id":     req.TenantID,
+		"user_ids":      recipients,
+		"type":          "signature.requested",
+		"title":         "Signature Requested",
+		"body":          body,
+		"resource_type": "signature_request",
+		"resource_id":   req.ID,
+	})
+}
+
+// buildSignatureCancelledEvent records who voided the request and from which
+// state, on the document's trail like the other signing events.
+func buildSignatureCancelledEvent(tenantUUID, reqUUID uuid.UUID, req *model.SignatureRequest, cancelledBy, previousStatus string) *database.OutboxEvent {
+	p := lifecyclePayload(req.TenantID, req.DocumentID, req.VersionID, req.ID)
+	p["provider"] = req.Provider
+	p["signing_mode"] = req.SigningMode
+	p["cancelled_by"] = cancelledBy
+	p["previous_status"] = previousStatus
+	return newLifecycleEvent(tenantUUID, reqUUID, subjectSignatureCancelled, p)
+}
+
+// buildSignatureCancelledNotifyEvent tells the requester and the signers who
+// had been asked and not yet signed. It links to the document: the request
+// is closed, there is nothing left to sign. Like the completion notice, the
+// audit consumer files it under its aggregate, not on the document's trail.
+func buildSignatureCancelledNotifyEvent(tenantUUID, reqUUID uuid.UUID, req *model.SignatureRequest, recipients []string, title string) *database.OutboxEvent {
+	body := "A signature request was cancelled." //nolint:misspell // product copy, matches the status
+	if title != "" {
+		body = fmt.Sprintf("The signature request for %q was cancelled.", title) //nolint:misspell // product copy
+	}
+	return newLifecycleEvent(tenantUUID, reqUUID, subjectNotifyCancelled, map[string]any{
+		"tenant_id":     req.TenantID,
+		"user_ids":      recipients,
+		"type":          "signature.cancelled",         //nolint:misspell // notification type
+		"title":         "Signature request cancelled", //nolint:misspell // product copy
+		"body":          body,
+		"resource_type": "document",
+		"resource_id":   req.DocumentID,
+	})
 }

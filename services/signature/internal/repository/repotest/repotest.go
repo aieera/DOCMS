@@ -155,8 +155,9 @@ func SeedDocument(ctx context.Context, t testing.TB, super *pgxpool.Pool, tenant
 		  VALUES ($1, $2, $3, $4, 'Contract', 'us-east-1', $5)`, []any{tenantID, docID, wsID, folderID, createdBy}},
 		{`INSERT INTO content_blobs (id, tenant_id, sha256_hash, storage_bucket, storage_key, size_bytes)
 		  VALUES ($1, $2, $3, 'b', $4, 10)`, []any{blobID, tenantID, sha, "k/" + blobID.String()}},
-		{`INSERT INTO document_versions (tenant_id, id, document_id, version_number, content_blob_id, size_bytes, sha256_hash, created_by)
-		  VALUES ($1, $2, $3, 1, $4, 10, $5, $6)`, []any{tenantID, versionID, docID, blobID, sha, createdBy}},
+		// A PDF: a signature request is refused on any other type (RequirePDFVersion).
+		{`INSERT INTO document_versions (tenant_id, id, document_id, version_number, content_blob_id, size_bytes, sha256_hash, created_by, mime_type)
+		  VALUES ($1, $2, $3, 1, $4, 10, $5, $6, 'application/pdf')`, []any{tenantID, versionID, docID, blobID, sha, createdBy}},
 	}
 	for _, s := range stmts {
 		if _, err := super.Exec(ctx, s.sql, s.args...); err != nil {

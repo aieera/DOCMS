@@ -45,7 +45,7 @@ func (s *refusingServer) UpdateLifecycle(context.Context, *sedocv1.UpdateLifecyc
 // status crosses the wire the way it does in production.
 func gatewayOver(t *testing.T, srv sedocv1.DocumentServiceServer) http.Handler {
 	t.Helper()
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	grpcSrv := grpc.NewServer()
 	sedocv1.RegisterDocumentServiceServer(grpcSrv, srv)
@@ -78,7 +78,7 @@ func TestGateway_HeldRefusalsAre423(t *testing.T) {
 		for _, route := range heldRoutes {
 			t.Run(held.Code+"/"+route.name, func(t *testing.T) {
 				rec := httptest.NewRecorder()
-				mux.ServeHTTP(rec, httptest.NewRequest(route.method, route.path, strings.NewReader(route.body)))
+				mux.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), route.method, route.path, strings.NewReader(route.body)))
 
 				require.Equal(t, http.StatusLocked, rec.Code, rec.Body.String())
 				require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
@@ -105,8 +105,24 @@ func TestGateway_OtherRefusalsKeepTheirStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := gatewayOver(t, &refusingServer{err: tc.err})
 			rec := httptest.NewRecorder()
-			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/documents/"+gatewayDoc, nil))
+			mux.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/documents/"+gatewayDoc, nil))
 			require.Equal(t, tc.want, rec.Code, rec.Body.String())
 		})
 	}
+}
+
+// Hand-back decision 4: a direct decision on a document a workflow run is
+// deciding answers 409 with the code WORKFLOW_ACTIVE on the lifecycle route,
+// so the web can point the user to the approval task.
+func TestGateway_WorkflowActiveIs409WithItsCode(t *testing.T) {
+	mux := gatewayOver(t, &refusingServer{err: vdmserr.ErrWorkflowActive})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/documents/"+gatewayDoc+"/lifecycle",
+		strings.NewReader(`{"action":"LIFECYCLE_ACTION_APPROVE"}`)))
+
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	var body vdmserr.HTTPError
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, "WORKFLOW_ACTIVE", body.Type)
+	require.Equal(t, vdmserr.ErrWorkflowActive.Message, body.Message)
 }

@@ -44,7 +44,7 @@ describe('Notifications card', () => {
     const names = within(section)
       .getAllByRole('switch', { name: /in SeDoc$/ })
       .map((s) => s.getAttribute('aria-label')?.replace(/ in SeDoc$/, ''))
-    expect(names.filter((n) => n !== 'Signature completed')).toEqual([
+    expect(names.filter((n) => !['Signature completed', 'Signature cancelled'].includes(n ?? ''))).toEqual([
       'Mentions in comments',
       'Replies to my comments',
       'Mentions in tasks',

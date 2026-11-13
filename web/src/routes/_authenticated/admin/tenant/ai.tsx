@@ -1,19 +1,25 @@
 import { Trans, useTranslation } from 'react-i18next'
 import { PasswordInput } from '@/components/ui/PasswordInput'
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppMutation } from '@/hooks/useAppMutation'
 import { toast } from 'sonner'
-import { AlertTriangle, Beaker, Coins, KeyRound, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, Beaker, Coins, Globe, KeyRound, ShieldAlert } from 'lucide-react'
 
 import {
   getTenantLLMConfig,
+  getTranslationConfig,
   updateTenantLLMConfig,
+  updateTranslationConfig,
   testLLMCompletion,
   type TenantLLMConfig,
   type TenantLLMConfigPatch,
 } from '@/api/llm-config'
+import type { AIDisclosure, AIRoute } from '@/api/ai-disclosure'
+import { routeLabel } from '@/components/ai/aiRoute'
+import { Switch } from '@/components/ui/shadcn/switch'
+import { AI_DISCLOSURE_KEY, useAIDisclosure } from '@/hooks/useAIDisclosure'
 import { getLLMUsage } from '@/api/llm-usage'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { Button } from '@/components/ui/shadcn/button'
@@ -61,6 +67,14 @@ export function TenantAIPage() {
     queryFn: getLLMUsage,
     refetchInterval: 30_000,
   })
+  const translationConfig = useQuery({
+    queryKey: ['translation-config'],
+    queryFn: getTranslationConfig,
+  })
+  const { data: disclosure } = useAIDisclosure()
+  // The Translation switch is saved with the page's Save, like the other settings; null = unchanged.
+  const [translationDraft, setTranslationDraft] = useState<boolean | null>(null)
+  const translationEnabled = translationDraft ?? translationConfig.data?.enabled
 
   const [draft, setDraft] = useState<TenantLLMConfig | null>(null)
   // Plaintext key never round-trips — we only hold it in component
@@ -74,9 +88,19 @@ export function TenantAIPage() {
   }, [data])
 
   const saveMut = useAppMutation({
-    mutationFn: (patch: TenantLLMConfigPatch) => updateTenantLLMConfig(patch),
-    onSuccess: (next) => {
+    mutationFn: async ({ patch, translation }: { patch: TenantLLMConfigPatch; translation?: boolean }) => {
+      const next = await updateTenantLLMConfig(patch)
+      const tr = translation === undefined ? undefined : await updateTranslationConfig({ enabled: translation })
+      return { next, tr }
+    },
+    onSuccess: ({ next, tr }) => {
       qc.setQueryData(['tenant-llm-config'], next)
+      if (tr) {
+        qc.setQueryData(['translation-config'], tr)
+        setTranslationDraft(null)
+      }
+      // The notices under Ask, Q&A and Translate read the saved routes and switches.
+      void qc.invalidateQueries({ queryKey: AI_DISCLOSURE_KEY })
       setPendingKey('')
       toast.success(t('adm.aip.saved'))
     },
@@ -127,13 +151,17 @@ export function TenantAIPage() {
       rate_limit_rpm: Number(draft.rate_limit_rpm),
       daily_budget_usd: Number(draft.daily_budget_usd),
       air_gapped: draft.air_gapped,
+      automatic_llm_allowed: draft.automatic_llm_allowed,
     }
     if (pendingKey) patch.api_key = pendingKey
-    saveMut.mutate(patch)
+    // The translation switch goes only when it changed (and its endpoint answered).
+    const translation =
+      translationDraft !== null && translationDraft !== translationConfig.data?.enabled ? translationDraft : undefined
+    saveMut.mutate({ patch, translation })
   }
 
   const handleClearKey = () => {
-    saveMut.mutate({ api_key: '' })
+    saveMut.mutate({ patch: { api_key: '' } })
   }
 
   const modelOptions = PROVIDER_DEFAULT_MODELS[draft.provider]?.map((m) => ({ value: m, label: m })) ?? []
@@ -177,6 +205,15 @@ export function TenantAIPage() {
             icon={<Coins className="h-4 w-4 text-warning" />}
           />
         </div>
+
+        <DataSection
+          draft={draft}
+          onDraft={setDraft}
+          disclosure={disclosure}
+          savedAirGapped={data?.air_gapped ?? false}
+          translationEnabled={translationEnabled}
+          onTranslation={setTranslationDraft}
+        />
 
         <div className="grid gap-5 xl:grid-cols-2">
           <div className="min-w-0 space-y-5">
@@ -372,6 +409,113 @@ export function TenantAIPage() {
           </Button>
         </div>
       </div>
+    </div>
+  )
+}
+
+/**
+ * "Where document text goes": what every AI feature sends and where (from the saved routes in
+ * the AI disclosure, with this page's unsaved switches applied), and the two switches that
+ * decide it — automatic sending, and translation.
+ */
+function DataSection({ draft, onDraft, disclosure, savedAirGapped, translationEnabled, onTranslation }: {
+  draft: TenantLLMConfig
+  onDraft: (next: TenantLLMConfig) => void
+  disclosure: AIDisclosure | undefined
+  savedAirGapped: boolean
+  translationEnabled: boolean | undefined
+  onTranslation: (enabled: boolean) => void
+}) {
+  const { t } = useTranslation('common')
+  const automaticId = useId()
+  const translationId = useId()
+  const automatic = draft.automatic_llm_allowed ?? true
+  // The disclosure's air_gapped is the tenant's saved flag OR the deploy-wide one; the tenant's
+  // part follows this page's draft.
+  const gapped = draft.air_gapped || (!!disclosure?.air_gapped && !savedAirGapped)
+
+  const destFor = (route: AIRoute | undefined, opts: { automatic?: boolean; enabled?: boolean } = {}) => {
+    if (opts.enabled === false) return t('adm.aip.dest_off')
+    if (!route) return null
+    if (gapped || !route.external) return t('adm.aip.dest_local')
+    if (opts.automatic && !automatic) return t('adm.aip.dest_blocked')
+    return <bdi dir="ltr">{routeLabel(route, t)}</bdi>
+  }
+
+  const auto = [
+    { key: 'classify', dest: destFor(disclosure?.default, { automatic: true }) },
+    { key: 'extract', dest: destFor(disclosure?.default, { automatic: true }) },
+    { key: 'ner', dest: destFor(disclosure?.ner_llm, { automatic: true, enabled: disclosure?.ner_llm.enabled }) },
+  ]
+  const asked = [
+    { key: 'ask', dest: destFor(disclosure?.default) },
+    { key: 'qa', dest: destFor(disclosure?.default) },
+    { key: 'translate', dest: destFor(disclosure?.translation, { enabled: translationEnabled }) },
+    { key: 'summarize', dest: destFor(disclosure?.default) },
+  ]
+
+  return (
+    <Section title={t('adm.aip.s_data')} icon={<Globe className="h-4 w-4" />}>
+      <div data-testid="ai-data-summary">
+        <p className="mb-3 text-sm text-muted-foreground">{t('adm.aip.data_intro')}</p>
+        <div className="grid gap-4 lg:grid-cols-3">
+          <FeatureGroup title={t('adm.aip.data_auto')} items={auto} />
+          <FeatureGroup title={t('adm.aip.data_user')} items={asked} />
+          <div className="min-w-0">
+            <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">{t('adm.aip.data_local')}</h4>
+            <p className="text-sm">{t('adm.aip.local_what')}</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-4 flex items-start justify-between gap-3 rounded-md border border-border px-3 py-2">
+        <div className="min-w-0">
+          <label htmlFor={automaticId} className="text-sm font-medium">{t('adm.aip.automatic')}</label>
+          <p id={`${automaticId}-desc`} className="text-xs text-muted-foreground">{t('adm.aip.automatic_desc')}</p>
+        </div>
+        <Switch
+          id={automaticId}
+          checked={automatic}
+          onCheckedChange={(v) => onDraft({ ...draft, automatic_llm_allowed: v })}
+          aria-describedby={`${automaticId}-desc`}
+          data-testid="llm-automatic-allowed"
+        />
+      </div>
+      {translationEnabled !== undefined && (
+        <div className="mt-3 flex items-start justify-between gap-3 rounded-md border border-border px-3 py-2">
+          <div className="min-w-0">
+            <label htmlFor={translationId} className="text-sm font-medium">{t('adm.aip.translation')}</label>
+            <p id={`${translationId}-desc`} className="text-xs text-muted-foreground">{t('adm.aip.translation_desc')}</p>
+          </div>
+          <Switch
+            id={translationId}
+            checked={translationEnabled}
+            onCheckedChange={onTranslation}
+            aria-describedby={`${translationId}-desc`}
+            data-testid="translation-enabled"
+          />
+        </div>
+      )}
+    </Section>
+  )
+}
+
+function FeatureGroup({ title, items }: { title: string; items: { key: string; dest: React.ReactNode }[] }) {
+  const { t } = useTranslation('common')
+  return (
+    <div className="min-w-0">
+      <h4 className="mb-1.5 text-xs font-medium text-muted-foreground">{title}</h4>
+      <ul className="space-y-2">
+        {items.map(({ key, dest }) => (
+          <li key={key}>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-sm font-medium">{t(`adm.aip.f_${key}`)}</span>
+              <span className="shrink-0 text-xs text-muted-foreground" data-testid={`ai-dest-${key}`}>{dest}</span>
+            </div>
+            <p className="text-xs text-muted-foreground">{t(`adm.aip.f_${key}_what`)}</p>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

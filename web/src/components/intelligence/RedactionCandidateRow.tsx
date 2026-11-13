@@ -9,6 +9,7 @@ import { StatusBadge } from '@/components/ui/StatusBadge'
 import { Button } from '@/components/ui/shadcn/button'
 import { formatNumber } from '@/lib/formatters'
 import type { DotTone } from '@/lib/tones'
+import { BidiText } from '@/components/shared/BidiText'
 
 const STATE_LABEL: Record<RedactionStatus, string> = {
   pending: 'viewer.redaction.queue.state.pending',
@@ -43,7 +44,7 @@ export function CandidateRow({
           {c.entity_type}
         </span>
         <span dir="auto" title={c.entity_value} className="min-w-0 flex-1 truncate text-start font-mono text-xs">
-          {c.entity_value}
+          <BidiText text={c.entity_value} />
         </span>
         {c.page_number != null && (
           <span className="shrink-0 text-xs text-muted-foreground" title={t('viewer.redaction.queue.page_title')}>

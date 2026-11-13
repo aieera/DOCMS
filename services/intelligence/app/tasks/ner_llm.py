@@ -134,8 +134,9 @@ async def extract_via_llm(text: str, cfg: NERConfig, tenant_id: str = "") -> lis
     block the pipeline on a hallucinating model.
 
     Routed through llm_gateway.completion (M-19): the tenant's own key,
-    or nothing — a missing key, an air-gapped tenant, an exhausted budget
-    or an open breaker all end here as [] with no provider call.
+    or nothing — a missing key, an air-gapped tenant, automatic AI switched
+    off, an exhausted budget or an open breaker all end here as [] with no
+    provider call.
     """
     if not cfg.enabled or not text.strip() or not tenant_id:
         return []
@@ -152,6 +153,9 @@ async def extract_via_llm(text: str, cfg: NERConfig, tenant_id: str = "") -> lis
             model=cfg.model,
             temperature=0,
             max_tokens=2000,
+            # Runs on every document once the tier is on: the tenant's
+            # "Automatic AI may send document text" switch applies.
+            automatic=True,
         )
     except Exception as e:  # noqa: BLE001 — we *do* want to swallow everything here
         log.warning("ner_llm: %s call refused or failed: %s", cfg.model, e)

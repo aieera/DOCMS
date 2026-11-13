@@ -13,6 +13,7 @@ import (
 	"github.com/aieera/sedoc/pkg/database"
 	vdmserr "github.com/aieera/sedoc/pkg/errors"
 	"github.com/aieera/sedoc/services/document/internal/model"
+	"github.com/aieera/sedoc/services/document/internal/repository"
 )
 
 var (
@@ -500,6 +501,11 @@ func (s *Service) Dispose(ctx context.Context, tenantID, disposedBy, recordID uu
 			 WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL`,
 			tenantID, docID,
 		); err != nil {
+			return vdmserr.FromPgError(err)
+		}
+		// A disposed (or transferred) document's Protect & share copies stop
+		// opening with it, as they do on every path to `disposed`.
+		if _, err := repository.RevokeDocumentIRMTx(ctx, tx, tenantID, docID, disposedBy, repository.IRMRevokedByDisposal); err != nil {
 			return vdmserr.FromPgError(err)
 		}
 		return insertOutbox(ctx, tx, evt)

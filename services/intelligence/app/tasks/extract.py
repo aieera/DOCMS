@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from app.config import settings
 from app.events.publisher import publish_cloudevent
 from app.extraction_profiles import FieldSpec, normalize_class, resolve_profile
+from app.llm_routing import AutomaticLLMDisabledError
 from app.persist import (
     load_ocr_text,
     merge_custom_metadata,
@@ -67,6 +68,7 @@ def _llm_extract(text: str, field_keys: list[str], document_class: str, tenant_i
         messages=[{"role": "user", "content": prompt}],
         temperature=0.0,
         max_tokens=800,
+        automatic=True,
     )
     content = resp.get("content", "") if isinstance(resp, dict) else ""
     try:
@@ -82,11 +84,16 @@ def _llm_extract(text: str, field_keys: list[str], document_class: str, tenant_i
         return {}
 
 
-def _extract_fields_for(text: str, specs: list[FieldSpec], document_class: str, tenant_id: str) -> tuple[list[dict], str]:
-    """Produce the per-field extraction list + the overall method label."""
+def _extract_fields_for(
+    text: str, specs: list[FieldSpec], document_class: str, tenant_id: str,
+) -> tuple[list[dict], str, str | None]:
+    """Produce the per-field extraction list, the overall method label, and
+    why the LLM fallback was skipped ("automatic_llm_off" when the tenant
+    does not let automatic AI send text out; None otherwise)."""
     by_key = _regex_extract(text, specs)
     coverage = len(by_key) / len(specs) if specs else 0.0
     used_llm = False
+    llm_skipped: str | None = None
 
     if coverage < settings.extraction_llm_fallback_threshold:
         missing = [fs.key for fs in specs if fs.key not in by_key]
@@ -107,6 +114,11 @@ def _extract_fields_for(text: str, specs: list[FieldSpec], document_class: str, 
                         "method": "llm",
                         "is_doc_number": fs.key in doc_number_keys,
                     }
+            except AutomaticLLMDisabledError:
+                # The tenant's switch: regex results only, no retry.
+                llm_skipped = AutomaticLLMDisabledError.kind
+                log.info("LLM extract skipped for class=%s (automatic AI is off)",
+                         document_class)
             except Exception as e:  # noqa: BLE001
                 log.warning("LLM extract failed for class=%s: %s", document_class, e)
 
@@ -129,7 +141,7 @@ def _extract_fields_for(text: str, specs: list[FieldSpec], document_class: str, 
         overall = "llm"
     else:
         overall = "hybrid"
-    return fields, overall
+    return fields, overall, llm_skipped
 
 
 def _build_event(*, tenant_id, document_id, version_id, document_class,
@@ -203,7 +215,7 @@ def extract_fields(self, tenant_id: str, document_id: str, version_id: str,
         return {"status": "skipped", "reason": "no_text", "version_id": version_id}
 
     try:
-        fields, method = _extract_fields_for(text, specs, normalized, tenant_id)
+        fields, method, llm_skipped = _extract_fields_for(text, specs, normalized, tenant_id)
 
         # Persist the per-field rows (with per-field confidence).
         asyncio.run(replace_extracted_fields(
@@ -250,7 +262,7 @@ def extract_fields(self, tenant_id: str, document_id: str, version_id: str,
                 "tenant_id": tenant_id, "document_id": document_id,
                 "version_id": version_id, "document_class": normalized,
                 "field_count": len(fields), "method": method,
-                "document_number": document_number,
+                "document_number": document_number, "llm_skipped": llm_skipped,
             },
         )
         return {
@@ -262,6 +274,7 @@ def extract_fields(self, tenant_id: str, document_id: str, version_id: str,
             "fields": fields,
             "document_number": document_number,
             "method": method,
+            "llm_skipped": llm_skipped,
             "processing_time_ms": elapsed_ms,
         }
     except Exception as exc:

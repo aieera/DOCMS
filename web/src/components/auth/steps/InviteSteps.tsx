@@ -12,6 +12,7 @@ import { NewPasswordFields } from '@/components/auth/NewPasswordFields'
 import { TenantField } from '@/components/auth/TenantField'
 import { useAuthRequest } from '@/components/auth/useAuthRequest'
 import { useNewPassword } from '@/components/auth/useNewPassword'
+import { usePublicPasswordPolicy } from '@/hooks/usePublicPasswordPolicy'
 
 // The three steps of /accept-invite, each the content of its AuthShell card. One heading id: only
 // one step is on screen at a time.
@@ -29,7 +30,8 @@ export function InviteForm({
 }) {
   const { t } = useTranslation('auth')
   const { pending, blocked, failure, send, clearFailure, refuse } = useAuthRequest('invite')
-  const pw = useNewPassword(clearFailure)
+  const policy = usePublicPasswordPolicy(tenant)
+  const pw = useNewPassword(clearFailure, policy)
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault()

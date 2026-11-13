@@ -199,7 +199,7 @@ func (u xsUpdate) appendTo(t *testing.T, pdf []byte) []byte {
 	sort.Slice(rows, func(i, j int) bool { return rows[i].num < rows[j].num })
 
 	var raw bytes.Buffer
-	var index []string
+	index := make([]string, 0, len(rows))
 	for _, r := range rows {
 		raw.WriteByte(byte(r.kind))
 		_ = binary.Write(&raw, binary.BigEndian, uint32(r.a)) // #nosec G115 -- test offsets

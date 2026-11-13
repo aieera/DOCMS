@@ -67,7 +67,8 @@ const (
 	UploadOriginMetadataKey = "x-upload-origin"
 	// UploadOriginSignature marks the signing pipeline's output: a signed copy
 	// of a file the tenant already holds, which a seal makes slightly bigger.
-	// The tenant's per-file size limit does not apply to it.
+	// The tenant's per-file size limit does not apply to it, nor, when it is
+	// a PDF, the tenant's type lists (a list without PDF would lose the seal).
 	UploadOriginSignature = "signature"
 	// VersionSignedFromMetadataKey names the version a signed copy was sealed
 	// from, on the same internal call and stripped the same way.

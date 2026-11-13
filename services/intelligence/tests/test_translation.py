@@ -13,6 +13,7 @@ from app.tasks.translate import (
     _run_async as translate_run,
     _split_chunks,
 )
+from app.tasks import translate as translate_mod
 
 
 # ---- chunking -----------------------------------------------------------
@@ -244,3 +245,47 @@ async def test_translate_duplicate_event_short_circuits():
 def test_default_available_languages_includes_common_set():
     for code in ("en", "ar", "fr", "es", "de"):
         assert code in DEFAULT_AVAILABLE
+
+
+@pytest.mark.asyncio
+async def test_set_enabled_upserts_under_the_tenant_guc():
+    """translation_config.enabled (admin switch): the write runs inside the
+    tenant's RLS context and creates the row when the tenant has none."""
+    log: list = []
+
+    class _Conn:
+        async def execute(self, sql, *args):
+            log.append((sql, args))
+
+        def transaction(self):
+            return _Ctx(self)
+
+    class _Ctx:
+        def __init__(self, v):
+            self.v = v
+
+        async def __aenter__(self):
+            return self.v
+
+        async def __aexit__(self, *a):
+            return False
+
+    class _Pool:
+        def acquire(self):
+            return _Ctx(_Conn())
+
+    async def _get_pool():
+        return _Pool()
+
+    async def _after(_t):
+        return {**translate_mod.DEFAULT_CONFIG, "enabled": False}
+
+    with mock.patch("app.tasks.translate.get_pool", new=_get_pool), \
+         mock.patch("app.tasks.translate._load_config", new=_after):
+        out = await translate_mod.set_enabled("t1", False)
+
+    assert out["enabled"] is False
+    assert "app.current_tenant" in log[0][0] and log[0][1] == ("t1",)
+    sql, args = log[1]
+    assert "INSERT INTO translation_config" in sql and "ON CONFLICT (tenant_id)" in sql
+    assert args == ("t1", False)

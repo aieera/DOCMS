@@ -31,6 +31,20 @@ describe('humanizeEventSummary (SD-11)', () => {
     }
   })
 
+  // QA 2026-11-07: a cancel and the QES steps now reach the document's trail.
+  it('names a cancel and the qualified-signature steps', () => {
+    expect(humanizeEventSummary('dms.signature.cancelled.v1')).toBe('Signature request cancelled')
+    expect(humanizeEventSummary('dms.notify.signature_cancelled.v1')).toBe('Signers told of the cancellation')
+    expect(humanizeEventSummary('dms.notify.signature_requested.v1')).toBe('Signers asked to sign')
+    expect(humanizeEventSummary('dms.audit.qes.started.v1')).toBe('Qualified signing started')
+    expect(humanizeEventSummary('dms.audit.qes.signed.v1')).toBe('Qualified signature created')
+    for (const key of ['signature_cancelled', 'notify_signature_cancelled', 'audit_qes_started', 'audit_qes_signed'] as const) {
+      expect(enCommon.event[key]).toBeTruthy()
+      expect(arCommon.event[key]).toBeTruthy()
+      expect(arCommon.event[key]).not.toBe(enCommon.event[key])
+    }
+  })
+
   // QA finding 5: the audit service records a workflow step as the decision it carries.
   it('says what happened on a workflow step', () => {
     expect(humanizeEventSummary('dms.workflow.step_approved.v1')).toBe('Approval step approved')

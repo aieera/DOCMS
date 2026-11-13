@@ -311,6 +311,11 @@ type CreateVersionInput struct {
 	// reopenApprovedTx). Set only from metadata an internal service sends; no
 	// client can ask for it.
 	SignedFromVersionID *uuid.UUID
+	// NoUploadNotice leaves out the uploader's "Document uploaded" inbox
+	// notice. Set only for a note's automatic save, which nobody asked for and
+	// which would otherwise reach the author every few minutes of editing.
+	// Every other event of a new version still fires.
+	NoUploadNotice bool
 }
 
 type UpdateLifecycleInput struct {

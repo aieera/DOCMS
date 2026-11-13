@@ -7,7 +7,7 @@
 //   - Edit dialog persists name + interval + cron via PATCH
 //   - Subscribe dialog (admin-only) POSTs the user_id + channels
 //   - Delete confirms then DELETEs
-//   - the command palette (Ctrl+K) lists them and links to the page
+//   - the header search dropdown (click the field, or Ctrl+K) lists them and links to the page
 //
 // No backend required — all backend calls intercepted by page.route.
 
@@ -85,7 +85,7 @@ test.describe('Journey 41 — Saved searches', () => {
     await expect(page.getByTestId(`saved-search-row-${SS_ID_1}`)).toContainText('2 subscribers')
   })
 
-  test('saved searches are reachable from the palette', async ({ page }) => {
+  test('saved searches are reachable from the search dropdown', async ({ page }) => {
     await page.route('**/api/v1/saved-searches', (route) =>
       route.fulfill({
         status: 200,
@@ -96,16 +96,16 @@ test.describe('Journey 41 — Saved searches', () => {
       }),
     )
 
-    // The shell (and with it the palette) mounts once login has landed.
-    await expect(page.getByTestId('header-search-trigger')).toBeVisible()
-    await page.keyboard.press('Control+k')
-    await expect(page.getByTestId('command-palette')).toBeVisible()
+    // The shell (and with it the search field) mounts once login has landed.
+    await expect(page.getByTestId('header-search-input')).toBeVisible()
+    await page.getByTestId('header-search-input').click()
+    await expect(page.getByTestId('search-dropdown')).toBeVisible()
     await expect(page.getByTestId('palette-group-saved')).toBeVisible()
     await expect(page.getByTestId(`palette-saved-${SS_ID_1}`)).toContainText('Open contracts')
 
     await page.getByTestId('palette-manage-saved').click()
     await expect(page).toHaveURL(/\/saved-searches$/)
-    await expect(page.getByTestId('command-palette')).toHaveCount(0)
+    await expect(page.getByTestId('search-dropdown')).toHaveCount(0)
   })
 
   test('"Make alert" PATCHes notify=true', async ({ page }) => {

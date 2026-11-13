@@ -22,7 +22,7 @@
 // stored or put in a URL: an axios error's `config.data` holds the code (PF-44).
 import { useEffect, useRef, useState } from 'react'
 
-import { verifyMFA, verifyRecoveryCode } from '@/api/auth'
+import { verifyMFA, verifyRecoveryCode, type PasswordChangeOutcome } from '@/api/auth'
 import {
   listEnrolledMethodsByMFASession, startEmailOTP, startPushChallenge, startSMSOTP,
   verifyEmailOTP, verifyPushChallenge, verifySMSOTP, type MFAMethod,
@@ -43,9 +43,10 @@ export const MFA_ATTEMPTS_MAX = 3
 const KNOWN: readonly MFAMethod[] = ['passkey', 'totp', 'push', 'email', 'sms']
 // The server's empty list is its legacy "authenticator app only" (endpoints.go:130-133).
 const TOTP_ONLY: MethodOption = { method: 'totp', strength: 4 }
-const MFA_STEPS: readonly SignInStep[] = ['mfa-picker', 'mfa-verify', 'mfa-recovery']
+export const MFA_STEPS: readonly SignInStep[] = ['mfa-picker', 'mfa-verify', 'mfa-recovery']
 
-type Verified = { user: User }
+// `user` is absent when the answer is a request for a new password instead of a session.
+type Verified = { user: User } & PasswordChangeOutcome
 type Liveness = 'alive' | 'dead' | { err: unknown }
 type Which = MFAMethod | 'recovery'
 
@@ -102,6 +103,14 @@ export function useMfaChallenge(host: ChallengeHost): MfaChallenge {
   // Signed in. A refusal at the chokepoint (`tenant_missing`) leaves a spent session behind.
   const signedIn = (user: User | null | undefined) => {
     if (!host.finishHeld(user)) end({ kind: 'tenant_missing' })
+  }
+
+  // The last factor passed, but an administrator set the password: nothing was issued, and the
+  // change step takes over from here (it drops this challenge when the step changes). A challenge
+  // left meanwhile (Back, the expiry) has nothing to continue: the next sign-in starts again.
+  const changeInstead = (answer: PasswordChangeOutcome, tok: string | null) => {
+    if (token.current !== tok) return host.endAttempt()
+    host.holdForPasswordChange(answer)
   }
 
   const liveness = async (tok: string): Promise<Liveness> => {
@@ -173,6 +182,7 @@ export function useMfaChallenge(host: ChallengeHost): MfaChallenge {
       if (token.current !== tok) return host.endAttempt()
       return refused(err, which, tok, value)
     }
+    if (data.password_change_required) return changeInstead(data, tok)
     signedIn(data.user)
   }
 
@@ -193,6 +203,7 @@ export function useMfaChallenge(host: ChallengeHost): MfaChallenge {
       if (host.report(err, 'passkey') === 'passkey_off') gone('passkey')
       return
     }
+    if (data.password_change_required) return changeInstead(data, tok)
     signedIn(data.user as User | undefined)
   }
 

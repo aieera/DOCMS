@@ -32,6 +32,7 @@ import { formatRelativeTime } from '@/lib/formatters'
 
 import { CommentInput } from './CommentInput'
 import { ReactionBar } from './CommentReactions'
+import { BidiText } from '@/components/shared/BidiText'
 
 // The panel toasts a failed action itself, so the client's generic toast is off (one failure, one toast).
 const SILENT = { suppressErrorToast: true }
@@ -236,7 +237,7 @@ function CommentBubble({ c, currentUserId, authorNames }: { c: Comment; currentU
               {s.text}
             </span>
           ) : (
-            <span key={i}>{s.text}</span>
+            <span key={i}><BidiText text={s.text} /></span>
           ),
         )}
       </p>

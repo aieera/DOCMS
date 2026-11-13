@@ -306,6 +306,26 @@ async def _load_config(tenant_id: str) -> dict:
     }
 
 
+async def set_enabled(tenant_id: str, enabled: bool) -> dict:
+    """translation_config.enabled — the admin switch (Admin -> AI & Models).
+    Creates the row with the schema defaults when the tenant has none."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                "SELECT set_config('app.current_tenant', $1, true)", tenant_id
+            )
+            await conn.execute(
+                """
+                INSERT INTO translation_config (tenant_id, enabled)
+                VALUES ($1, $2)
+                ON CONFLICT (tenant_id) DO UPDATE SET enabled = EXCLUDED.enabled
+                """,
+                tenant_id, enabled,
+            )
+    return await _load_config(tenant_id)
+
+
 async def _fetch_ocr_text(tenant_id: str, version_id: str) -> str:
     pool = await get_pool()
     async with pool.acquire() as conn:

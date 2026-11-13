@@ -57,6 +57,13 @@ class BreakerOpenError(RoutingError):
     kind = "breaker_open"
 
 
+class AutomaticLLMDisabledError(RoutingError):
+    """The tenant turned off "Automatic AI may send document text to the
+    provider" (tenant_llm_config.automatic_llm_allowed) and an automatic
+    task asked for an external model. Callers keep their local result."""
+    kind = "automatic_llm_off"
+
+
 class AllProvidersDownError(RoutingError):
     """Raised when both primary and fallback failed (or fallback isn't
     configured). The gateway should surface this as 503 — every retry
@@ -266,6 +273,27 @@ def _check_air_gapped(config: dict[str, Any], provider: str) -> None:
         )
 
 
+# ---- automatic-task gate ---------------------------------------------
+
+def automatic_llm_allowed(config: dict[str, Any]) -> bool:
+    """tenant_llm_config.automatic_llm_allowed — "Automatic AI may send
+    document text to the provider". A config without the key (a cache
+    entry written before the column existed) reads as the column default,
+    TRUE, so nothing changes until an admin turns it off."""
+    value = config.get("automatic_llm_allowed")
+    return True if value is None else bool(value)
+
+
+def _check_automatic(config: dict[str, Any], provider: str, automatic: bool) -> None:
+    """Refuse an automatic task's call to an external provider when the
+    tenant switched automatic sending off. User-started calls
+    (automatic=False) and on-prem models are not affected."""
+    if automatic and is_external(provider) and not automatic_llm_allowed(config):
+        raise AutomaticLLMDisabledError(
+            f"automatic AI may not send document text to external provider {provider!r}"
+        )
+
+
 # ---- credential scoping ---------------------------------------------
 
 def _credentials_for(config: dict[str, Any], provider: str) -> tuple[str | None, str | None]:
@@ -360,8 +388,14 @@ def route_completion(
     model_override: str | None = None,
     temperature: float = 0.1,
     max_tokens: int = 2000,
+    automatic: bool = False,
 ) -> CompletionResult:
     """Resolve config → primary call → fallback on retryable error.
+
+    automatic=True marks a call no user asked for (classification,
+    field extraction, the NER LLM tier): it is refused before any
+    provider call when the tenant turned automatic sending off
+    (_check_automatic), like the air-gapped gate.
 
     Order of operations is significant for the air-gapped guarantee:
       1. Resolve provider for the chosen model FIRST.
@@ -381,6 +415,7 @@ def route_completion(
 
     primary_provider = resolve_provider(primary_model)
     _check_air_gapped(config, primary_provider)
+    _check_automatic(config, primary_provider, automatic)
     _check_budget(tenant_id, config.get("daily_budget_usd") or 0.0)
 
     start = time.monotonic()
@@ -400,6 +435,12 @@ def route_completion(
         except AirGappedError:
             log.info("skipping fallback %s — provider %s blocked by air-gapped",
                      attempt_model, attempt_provider)
+            continue
+        try:
+            _check_automatic(config, attempt_provider, automatic)
+        except AutomaticLLMDisabledError:
+            log.info("skipping fallback %s — automatic AI may not use external "
+                     "provider %s for this tenant", attempt_model, attempt_provider)
             continue
         # Per-attempt credential scoping: the tenant key only flows to
         # its own provider (see _credentials_for).

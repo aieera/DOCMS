@@ -28,6 +28,16 @@ describe('useAuthRequest', () => {
     expect(result.current.failure).toEqual({ kind: 'server', count: 60, reference: CORRELATION_ID })
   })
 
+  it('takes the change step\'s flow: a 401 is an expired sign-in, a 400 on password a refused one', async () => {
+    const { result } = renderHook(() => useAuthRequest('change'))
+    await act(async () => {
+      expect(await result.current.send(failWith(axiosFailure(401, authBody.unauthorized)))).toBe('change_expired')
+    })
+    await act(async () => {
+      expect(await result.current.send(failWith(axiosFailure(400, authBody.passwordSameAsTemporary)))).toBe('password_policy')
+    })
+  })
+
   it('holds every send while a 429 wait runs, then lets go and drops the wait sentence', async () => {
     const { result } = renderHook(() => useAuthRequest('invite'))
     await act(async () => {

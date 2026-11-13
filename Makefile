@@ -65,6 +65,21 @@ build: ## Build all service binaries into ./bin
 		fi; \
 	done
 
+# The dms-sync agent is its own stdlib-only module (not in go.work), so the
+# service targets above and `make test` never touch it.
+.PHONY: build-sync
+build-sync: ## Build the dms-sync agent for this machine into ./bin
+	@mkdir -p bin
+	cd cmd/dms-sync && GOWORK=off $(GO) build -ldflags="$(LDFLAGS)" -o ../../bin/dms-sync .
+
+.PHONY: test-sync
+test-sync: ## Test the dms-sync agent and its Linux/macOS/Windows installers
+	cd cmd/dms-sync && GOWORK=off $(GO) test -race -count=1 ./...
+
+.PHONY: release-sync
+release-sync: ## Cross-build dms-sync archives (Linux, macOS, Windows) + SHA256SUMS into dist/dms-sync/
+	@scripts/release-dms-sync.sh $(VERSION)
+
 # The repo root is not a Go module (go.work workspace), so a bare `./...`
 # fails under go1.26+. Targets below iterate the workspace modules instead.
 WORKSPACE_MODULE_DIRS = $$($(GO) list -m -f '{{.Dir}}')

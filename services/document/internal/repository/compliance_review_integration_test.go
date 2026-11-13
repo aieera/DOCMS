@@ -8,10 +8,10 @@
 // for a uuid column — every Acknowledge / Mark-remediated / False-positive
 // click 500ed. The fix casts the param ($3::uuid) inside the CASE.
 //
-// Runs against the dev DB (same harness as purge_cascade). Everything
-// happens inside a rolled-back tx so no rows survive the test.
+// Self-contained: seeds its own tenant, reviewer, document and version in a
+// disposable migrated Postgres (fixture_integration_test.go).
 //
-//	go test -tags integration ./services/document/internal/repository/...
+//	go test -tags integration -run UpdateFindingStatus ./internal/repository/...   (from services/document)
 
 package repository
 
@@ -21,23 +21,18 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 )
 
 func TestUpdateFindingStatus_RemediatedByCastsToUUID(t *testing.T) {
-	pool := mustOpenPool(t)
-	defer pool.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	f := newRepoFixture(t)
+	pool := f.pool
+	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
 	defer cancel()
 
-	tenantID := mustUUID(t, "864fef9c-386f-4c8c-aad0-7f23e49cf553") // seed acme tenant
-	reviewer := mustUUID(t, "d1127315-d945-4caf-98ac-c700c3c14ab6") // admin@acme.local
+	tenantID, reviewer := f.tenant, f.alice
 	findingID := uuid.Must(uuid.NewV7())
-	// Real seed-tenant document + version (compliance_findings FKs onto
-	// documents/document_versions). The finding row itself is new and
-	// rolled back, so this doesn't disturb the fixture doc.
-	docID := mustUUID(t, "5872b090-10e9-4f99-bdba-eabab27b699b")
-	versionID := mustUUID(t, "8d11dfe0-cdac-4493-8111-83a0a5e87b71")
+	// compliance_findings FKs onto documents/document_versions.
+	docID, versionID := f.document(t, "compliance review fixture")
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -81,6 +76,4 @@ func TestUpdateFindingStatus_RemediatedByCastsToUUID(t *testing.T) {
 	if got.RemediatedBy != nil {
 		t.Fatalf("remediated_by = %v after open reset, want nil", got.RemediatedBy)
 	}
-
-	_ = pgx.ErrNoRows // keep pgx import if future assertions need it
 }

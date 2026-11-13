@@ -16,6 +16,17 @@
         "cta": "Go to workspace to upload"
       }
     },
+    "note_save": {
+      "save": "Save",
+      "saving": "Saving…",
+      "saved": "Saved",
+      "saved_auto": "Saved automatically at {{time}}",
+      "unsaved": "Unsaved changes",
+      "not_saved": "Not saved yet",
+      "locked": "Not saved: this note is locked",
+      "autosave_failed": "Couldn't save automatically",
+      "save_failed": "Couldn't save the note"
+    },
     "coauthor": {
       "edit": "Edit in browser",
       "open": "Open in editor",
@@ -120,7 +131,8 @@
       },
       "queued": "Translation queued ({{language}})",
       "exists": "Translation already exists ({{language}})",
-      "request_failed": "Translation request failed"
+      "request_failed": "Translation request failed",
+      "turned_off": "Translation is turned off for your organisation."
     },
     "qa": {
       "title": "Ask about this document",
@@ -715,6 +727,7 @@
       "not_pdf": "No seal: only a PDF can carry a PAdES signature",
       "unreadable": "Could not validate this file",
       "tampered": "Tampered after signing",
+      "overlay": "Changed after signing: a visible signature field was added",
       "valid_one": "{{count, number}} valid signature",
       "valid_other": "{{count, number}} valid signatures",
       "indeterminate_one": "{{count, number}} signature (cert expired since signing)",
@@ -723,6 +736,9 @@
       "revoked_other": "{{count, number}} signatures revoked",
       "intact_one": "{{count, number}} signature intact, signer not verified",
       "intact_other": "{{count, number}} signatures intact, signer not verified",
+      "trusted_unchecked_one": "{{count, number}} signature by a trusted signer, revocation not checked",
+      "trusted_unchecked_other": "{{count, number}} signatures by a trusted signer, revocation not checked",
+      "pdf_only": "Only a PDF can be signed. Convert this file to PDF and upload it as a new version to request signatures.",
       "revalidate": "Re-validate",
       "revalidated": "Signature re-validated"
     },

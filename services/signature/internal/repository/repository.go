@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -405,18 +406,23 @@ func (r *Repository) CompleteTx(ctx context.Context, q Querier, tenantID, id str
 // one of `from`. ErrStateConflict when it is not (or the row is invisible).
 func (r *Repository) TransitionStatus(ctx context.Context, tenantID, id, to string, from ...string) error {
 	return r.withTenant(ctx, tenantID, func(tx pgx.Tx) error {
-		ct, err := tx.Exec(ctx,
-			`UPDATE signature_requests SET status = $1
-			  WHERE tenant_id = $2 AND id = $3 AND status = ANY($4)`,
-			to, tenantID, id, from)
-		if err != nil {
-			return err
-		}
-		if ct.RowsAffected() == 0 {
-			return ErrStateConflict
-		}
-		return nil
+		return r.TransitionStatusTx(ctx, tx, tenantID, id, to, from...)
 	})
+}
+
+// TransitionStatusTx is TransitionStatus in the caller's transaction.
+func (r *Repository) TransitionStatusTx(ctx context.Context, q Querier, tenantID, id, to string, from ...string) error {
+	ct, err := q.Exec(ctx,
+		`UPDATE signature_requests SET status = $1
+		  WHERE tenant_id = $2 AND id = $3 AND status = ANY($4)`,
+		to, tenantID, id, from)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrStateConflict
+	}
+	return nil
 }
 
 // MarkSignerSignedTx records one signer's signature and evidence. The
@@ -491,4 +497,34 @@ func (r *Repository) SetFinalHashTx(ctx context.Context, q Querier, tenantID, id
 func NewID() string {
 	id, _ := uuid.NewV7()
 	return id.String()
+}
+
+// ActiveUserIDsByEmailTx maps each address, lower-cased, to the id of the
+// active tenant user who has it. Addresses with no such account are absent.
+// Run it in the caller's tenant tx: users is RLS-scoped.
+func (r *Repository) ActiveUserIDsByEmailTx(ctx context.Context, q RowQuerier, tenantID string, emails []string) (map[string]string, error) {
+	out := make(map[string]string, len(emails))
+	if len(emails) == 0 {
+		return out, nil
+	}
+	lowered := make([]string, len(emails))
+	for i, e := range emails {
+		lowered[i] = strings.ToLower(strings.TrimSpace(e))
+	}
+	rows, err := q.Query(ctx, `
+		SELECT lower(email), id::text FROM users
+		 WHERE tenant_id = $1 AND lower(email) = ANY($2)
+		   AND status = 'active' AND deleted_at IS NULL`, tenantID, lowered)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var email, id string
+		if err := rows.Scan(&email, &id); err != nil {
+			return nil, err
+		}
+		out[email] = id
+	}
+	return out, rows.Err()
 }

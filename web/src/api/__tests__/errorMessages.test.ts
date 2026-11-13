@@ -79,6 +79,17 @@ describe('refusals with a sentence of their own', () => {
     expect(readErrorMessage(body('UPLOAD_INFECTED: file failed the virus scan')))
       .toBe('This file was blocked because the virus scan flagged it.')
   })
+
+  // Owner decision 6: the signature service refuses a request on a non-PDF with a code; the user
+  // reads the catalogue's sentence in their language, not the server's English detail.
+  it('a signature request on a non-PDF says only a PDF can be signed', () => {
+    const refused = { response: { status: 422, data: {
+      error: 'SIGNATURE_NOT_PDF: only a PDF can be signed; this version is image/jpeg',
+      code: 'SIGNATURE_NOT_PDF', message: 'Only a PDF can be signed.', message_ar: 'لا يمكن توقيع إلا ملفات PDF.',
+    } } }
+    expect(readErrorMessage(refused))
+      .toBe('Only a PDF can be signed. Convert the file to PDF, upload it as a new version, then request signatures.')
+  })
 })
 
 describe('readErrorMessage', () => {

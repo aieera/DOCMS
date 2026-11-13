@@ -143,6 +143,15 @@ func TestEventResource_CompletionNoticeStaysOffTheDocumentTrail(t *testing.T) {
 	if rt != "document" || rid != "doc-1" {
 		t.Fatalf("completion filed under %s/%s, want the document", rt, rid)
 	}
+	// Likewise a cancel: dms.signature.cancelled.v1 is the record.
+	rt, rid = eventResource("dms.notify.signature_cancelled.v1", envelope, data)
+	if rt != "signature_request" || rid != "req-1" {
+		t.Fatalf("cancel notice filed under %s/%s, want its request", rt, rid)
+	}
+	rt, rid = eventResource("dms.signature.cancelled.v1", envelope, data)
+	if rt != "document" || rid != "doc-1" {
+		t.Fatalf("cancel filed under %s/%s, want the document", rt, rid)
+	}
 	rt, rid = eventResource("dms.notify.document.uploaded.v1", map[string]any{"subject": "document/doc-1"}, data)
 	if rt != "document" || rid != "doc-1" {
 		t.Fatalf("other notices keep their resource, got %s/%s", rt, rid)

@@ -49,4 +49,27 @@ test.describe('Machine text in an RTL page', () => {
       expect(plus).toBeLessThan(digit)
     })
   }
+
+  // A value inside running text (a notification body, a comment, a task title or description) is
+  // held by <BidiText> (components/shared/BidiText.tsx) in <bdi dir="ltr">. Without it the groups
+  // of "+971 55 808 6462" come out in reverse order behind the sentence, "6462 808 55 971+".
+  test('keeps a grouped phone number in order inside an Arabic sentence, as <BidiText> holds it', async ({ page }) => {
+    const xs = await page.evaluate(() => {
+      const host = document.createElement('div')
+      host.innerHTML = '<p dir="auto">اتصل بالمورد على <bdi dir="ltr">+971 55 808 6462</bdi> اليوم</p>'
+      document.body.appendChild(host)
+      const node = host.querySelector('bdi')!.firstChild as Text
+      const x = (i: number) => {
+        const range = document.createRange()
+        range.setStart(node, i)
+        range.setEnd(node, i + 1)
+        return range.getBoundingClientRect().left
+      }
+      // "+", then the first digit of each group: "9", "5", "8", "6".
+      const out = [0, 1, 5, 8, 12].map(x)
+      host.remove()
+      return out
+    })
+    for (let i = 1; i < xs.length; i++) expect(xs[i - 1]).toBeLessThan(xs[i])
+  })
 })

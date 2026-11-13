@@ -91,6 +91,10 @@ func (r *recordingActivities) SetDocumentLifecycle(_ context.Context, _, _, _ st
 	return nil
 }
 
+func (r *recordingActivities) SetDocumentLifecycleForRun(_ context.Context, _, _, _, _ string) error {
+	return nil
+}
+
 func (r *recordingActivities) PublishEvent(_ context.Context, _, _ string, _ map[string]string) error {
 	return nil
 }

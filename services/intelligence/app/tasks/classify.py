@@ -32,6 +32,7 @@ from app.metrics import (
     classify_duration_seconds,
     classify_method_total,
 )
+from app.llm_routing import AutomaticLLMDisabledError
 from app.ocr_text import resolve_ocr_text
 from app.persist import apply_document_class, upsert_classification
 from app.worker import celery_app
@@ -132,17 +133,38 @@ def _tier3_llm(text: str, tenant_id: str) -> tuple[str, float, str, str]:
         messages=[{"role": "user", "content": prompt}],
         temperature=0.0,
         max_tokens=200,
+        automatic=True,
     )
+    # The model the gateway really used (the tenant's, or its fallback), not
+    # the deploy default: the stored model_version names the provider.
+    model_used = resp.get("model") or settings.default_llm_model
+    parsed = _parse_json_object(resp.get("content") or "")
+    if parsed is None:
+        # An unreadable answer is a failed tier, not an LLM verdict of
+        # "Other": the caller keeps the local result.
+        raise ValueError("tier3 LLM reply was not a JSON object")
+    return (
+        parsed.get("class", "Other"),
+        float(parsed.get("confidence", 0.5)),
+        parsed.get("reasoning", ""),
+        model_used,
+    )
+
+
+def _parse_json_object(content: str) -> dict | None:
+    """The reply's JSON object, also when the model wraps it in a ``` fence
+    or a sentence (gpt-4o does). None when there is none."""
     try:
-        parsed = json.loads(resp["content"])
-        return (
-            parsed.get("class", "Other"),
-            float(parsed.get("confidence", 0.5)),
-            parsed.get("reasoning", ""),
-            settings.default_llm_model,
-        )
-    except (json.JSONDecodeError, KeyError, ValueError):
-        return "Other", 0.3, resp.get("content", ""), settings.default_llm_model
+        parsed = json.loads(content)
+    except json.JSONDecodeError:
+        start, end = content.find("{"), content.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        try:
+            parsed = json.loads(content[start:end + 1])
+        except json.JSONDecodeError:
+            return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _build_completed_envelope(
@@ -157,6 +179,7 @@ def _build_completed_envelope(
     top3: list[dict],
     correlation_id: str,
     auto_applied: bool = False,
+    llm_skipped: str | None = None,
 ) -> dict:
     return {
         "specversion": "1.0",
@@ -182,6 +205,10 @@ def _build_completed_envelope(
             # AND was written onto documents.document_class. False means
             # "suggestion only — the document is still unclassified".
             "auto_applied": auto_applied,
+            # "automatic_llm_off" when the LLM tier would have run but the
+            # tenant does not let automatic AI send text out: the result is
+            # the local (rules/ML) one, usually low-confidence. None otherwise.
+            "llm_skipped": llm_skipped,
         },
     }
 
@@ -235,11 +262,18 @@ def classify_document(
             except Exception as e:
                 log.warning("tier2 ML failed: %s", e)
 
+        llm_skipped: str | None = None
         if conf < 0.8:
             try:
                 llm_cls, llm_conf, _reasoning, llm_model = _tier3_llm(text, tenant_id)
                 if llm_conf > conf:
                     cls, conf, method, model_version = llm_cls.lower(), llm_conf, "llm", llm_model
+            except AutomaticLLMDisabledError:
+                # The tenant's switch, not a failure: keep the local result
+                # (a suggestion below the auto-apply threshold) and say so.
+                llm_skipped = AutomaticLLMDisabledError.kind
+                log.info("classify: LLM tier skipped (automatic AI is off for tenant %s)",
+                         tenant_id)
             except Exception as e:
                 log.warning("tier3 LLM failed: %s", e)
 
@@ -287,6 +321,7 @@ def classify_document(
             top3=top3,
             correlation_id=correlation_id,
             auto_applied=auto_applied,
+            llm_skipped=llm_skipped,
         )
         try:
             asyncio.run(publish_cloudevent(
@@ -311,6 +346,7 @@ def classify_document(
                 "confidence": round(conf, 3),
                 "method": method,
                 "auto_applied": auto_applied,
+                "llm_skipped": llm_skipped,
                 "attempt": self.request.retries + 1,
             },
         )
@@ -324,6 +360,7 @@ def classify_document(
             "method": method,
             "model_version": model_version,
             "auto_applied": auto_applied,
+            "llm_skipped": llm_skipped,
             "processing_time_ms": int((time.monotonic() - start) * 1000),
         }
     except Exception as exc:

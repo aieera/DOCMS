@@ -17,6 +17,7 @@ import { Badge } from '@/components/ui/shadcn/badge'
 import { Button } from '@/components/ui/shadcn/button'
 import { LabeledSelect as Select } from '@/components/ui/shadcn/select'
 import { HighlightedText } from './HighlightedText'
+import { BidiText } from '@/components/shared/BidiText'
 
 // Per ADR 0078. Keep in sync with allowedEntityTypes in ner_service.go.
 const ENTITY_TYPES = [
@@ -298,7 +299,7 @@ function EntityRow({ entity, documentId, qc }: EntityRowProps) {
       {entity.is_pii && (
         <Lock className="h-3 w-3 text-rose-600" aria-label="PII" />
       )}
-      <span className="truncate font-mono">{entity.entity_value}</span>
+      <span className="truncate font-mono"><BidiText text={entity.entity_value} /></span>
       <span className="flex-1" />
       <Badge variant="archived" className="text-[10px]">
         {SOURCE_LABEL[entity.source] ?? entity.source}

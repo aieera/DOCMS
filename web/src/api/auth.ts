@@ -9,10 +9,20 @@ import type { User } from '@/types/api'
 // the client's generic toast would be a second report of it (QA SD-08). A catch here must never
 // log the error: its `config.data` holds the password.
 
+/**
+ * What every sign-in route answers, instead of a session, for a user whose password an administrator
+ * set (spec §6): 200 with the flag and the token that `changeRequiredPassword` spends, no `user`, no
+ * cookie. `omitempty` on the wire: a broken answer has the flag and no token.
+ */
+export interface PasswordChangeOutcome {
+  password_change_required?: boolean
+  password_change_token?: string
+}
+
 // Silent like the rest: the sign-in page shows every failure of this call inline (PF-18), the 429
 // wait included.
 export async function login(email: string, password: string, tenantSlug: string) {
-  const { data } = await api.post<{
+  const { data } = await api.post<PasswordChangeOutcome & {
     user: User
     expires_at?: string
     mfa_required?: boolean
@@ -43,6 +53,22 @@ export async function forgotPassword(tenantSlug: string, email: string): Promise
 
 export async function resetPassword(token: string, newPassword: string): Promise<void> {
   await api.post('/auth/reset-password', { token, new_password: newPassword }, SILENT)
+}
+
+// Spends the change token a sign-in answered with (`PasswordChangeOutcome`) on the person's own
+// password. Success is a sign-in: the session and CSRF cookies are set and the body is the login's.
+// A refused password is a 400 on `password` (the tenant's rules, or the temporary password again); a
+// token that is unknown, expired, used or burned is one generic 401. Silent: the sign-in page says
+// each failure inline. A catch must never log the error: its `config.data` holds the token and the
+// new password.
+export async function changeRequiredPassword(token: string, newPassword: string): Promise<{ user: User }> {
+  const { data } = await api.post<{ user: User }>(
+    '/auth/password/change-required',
+    { token, new_password: newPassword },
+    SILENT,
+  )
+  // The session is the HttpOnly cookie; never hand session_token on.
+  return stripSessionToken(data)
 }
 
 // Minimal tenant people directory — available to EVERY authenticated
@@ -95,14 +121,17 @@ export async function revokeSessionForUnload(): Promise<void> {
 }
 
 export async function verifyMFA(mfa_session_token: string, totp_code: string) {
-  const { data } = await api.post<{ user: User }>(
+  const { data } = await api.post<{ user: User } & PasswordChangeOutcome>(
     '/auth/mfa/verify', { mfa_session_token, totp_code }, SILENT,
   )
   return stripSessionToken(data)
 }
 
-export async function verifyRecoveryCode(mfaSessionToken: string, recoveryCode: string): Promise<{ user: User }> {
-  const { data } = await api.post<{ user: User }>(
+export async function verifyRecoveryCode(
+  mfaSessionToken: string,
+  recoveryCode: string,
+): Promise<{ user: User } & PasswordChangeOutcome> {
+  const { data } = await api.post<{ user: User } & PasswordChangeOutcome>(
     '/auth/mfa/recovery', { mfa_session_token: mfaSessionToken, recovery_code: recoveryCode }, SILENT,
   )
   return stripSessionToken(data)

@@ -61,6 +61,9 @@ type deltaResp struct {
 	Changes    []deltaChange `json:"changes"`
 	NextCursor string        `json:"next_cursor"`
 	HasMore    bool          `json:"has_more"`
+	// Selection identifies the device's selective-sync folder set the page
+	// was filtered by; absent from servers that predate the feature.
+	Selection string `json:"selection"`
 }
 
 func (c *Client) Delta(ctx context.Context, workspaceID, deviceID, cursor string) (*deltaResp, error) {

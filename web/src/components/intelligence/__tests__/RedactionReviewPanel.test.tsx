@@ -92,6 +92,14 @@ describe('<RedactionReviewPanel> the queue', () => {
     expect(within(row).getByText('Pending')).toBeInTheDocument()
   })
 
+  // QA 2026-11-07: "+971…" read "…971+" inside an Arabic value.
+  it('holds a phone number in an Arabic candidate value left to right', async () => {
+    serve([cand('c1', 'pending', { entity_type: 'phone', entity_value: 'هاتف +971 4 123 4567' })])
+    renderPanel()
+    const value = await screen.findByText(/هاتف/)
+    expect(value.querySelector('bdi[dir="ltr"]')?.textContent).toBe('+971 4 123 4567')
+  })
+
   it('approves a candidate', async () => {
     const user = userEvent.setup()
     serve([cand('c1', 'pending')])

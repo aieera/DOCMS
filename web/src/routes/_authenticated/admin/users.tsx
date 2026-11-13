@@ -1,6 +1,6 @@
 import { PasswordInput } from '@/components/ui/PasswordInput'
 import { copyText } from '@/lib/clipboard'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { createFileRoute, Link, redirect } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppMutation } from '@/hooks/useAppMutation'
@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next'
 import { Copy, Plus, FileUp, Info } from 'lucide-react'
 
 import { createUser, getUsers, inviteUser, type InviteUserResponse } from '@/api/admin'
+import { getAdminPasswordPolicy } from '@/api/passwordPolicy'
 import { PageHeader } from '@/components/shared/PageHeader'
 import { UserTable } from '@/components/admin/UserTable'
 import { BulkInviteDialog } from '@/components/admin/BulkInviteDialog'
@@ -22,10 +23,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/shadcn/dialog'
+import { Checkbox } from '@/components/ui/shadcn/checkbox'
 import { Input } from '@/components/ui/shadcn/input'
+import { Label } from '@/components/ui/label'
 import { LabeledSelect as Select } from '@/components/ui/shadcn/select'
 import { Card } from '@/components/ui/card'
 import { cn } from '@/lib/cn'
+import { DEFAULT_PASSWORD_POLICY, MAX_PASSWORD_BYTES } from '@/lib/passwordPolicy'
 
 const ROLE_OPTIONS = [
   { value: 'member', label: 'Member' },
@@ -56,11 +60,33 @@ export function UsersPage() {
   const [displayName, setDisplayName] = useState('')
   const [role, setRole] = useState('member')
   const [password, setPassword] = useState('')
+  // null until the administrator touches the box: until then it follows the tenant's default, so the
+  // default that arrives late (or is saved on the policy page meanwhile) still fills it, and a choice
+  // made by hand is never overwritten.
+  const [mustChangeChoice, setMustChangeChoice] = useState<boolean | null>(null)
   const [issued, setIssued] = useState<InviteUserResponse | null>(null)
+  const mustChangeId = useId()
 
   const reset = () => {
     setEmail(''); setDisplayName(''); setRole('member'); setPassword(''); setIssued(null); setMode('invite')
+    setMustChangeChoice(null)
   }
+  const close = () => { setOpen(false); reset() }
+
+  // The tenant's rules, read through the policy page's own key so a save there refreshes this. Only
+  // while the dialog is open. While it loads, or when it fails, the default rules and an unticked box
+  // stand in and the server remains the authority on the password.
+  const policyQuery = useQuery({
+    queryKey: ['admin-password-policy'],
+    queryFn: getAdminPasswordPolicy,
+    enabled: open,
+  })
+  const minLength = policyQuery.data?.min_length ?? DEFAULT_PASSWORD_POLICY.min_length
+  // What goes to the server: the admin's choice, else the tenant default once it is known. While it is
+  // unknown (loading, or the read failed) and the box is untouched this is undefined, so the field is
+  // left out and the server applies the tenant's default; sending the unticked box would override it.
+  const mustChangeToSend = mustChangeChoice ?? policyQuery.data?.require_change_on_admin_set
+  const mustChange = mustChangeToSend ?? false // what the box shows
 
   const invite = useAppMutation({
     mutationFn: () => inviteUser(email.trim(), role, displayName.trim() || email.trim()),
@@ -73,7 +99,7 @@ export function UsersPage() {
   })
 
   const create = useAppMutation({
-    mutationFn: () => createUser(email.trim(), password, displayName.trim() || email.trim(), role),
+    mutationFn: () => createUser(email.trim(), password, displayName.trim() || email.trim(), role, mustChangeToSend),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['admin', 'users'] })
       toast.success(`User ${email.trim()} created`)
@@ -84,7 +110,9 @@ export function UsersPage() {
   })
 
   const emailOk = EMAIL_RE.test(email.trim())
-  const passwordOk = password.length >= 12 && password.length <= 128
+  // Bytes, as the server counts them (bcrypt refuses more than 72): a letter that takes two bytes counts twice.
+  const passwordBytes = new TextEncoder().encode(password).length
+  const passwordOk = passwordBytes >= minLength && passwordBytes <= MAX_PASSWORD_BYTES
   const busy = invite.isPending || create.isPending
 
   // QA SD-21: `required` handed refusals to the native browser bubble
@@ -175,7 +203,7 @@ export function UsersPage() {
             </DialogDescription>
           </DialogHeader>
           {issued ? (
-            <ActivationLinkPanel issued={issued} onClose={() => { setOpen(false); reset() }} />
+            <ActivationLinkPanel issued={issued} onClose={close} />
           ) : (
             <form className="space-y-4" onSubmit={onSubmit}>
               <ModeTabs mode={mode} onChange={setMode} disabled={busy} />
@@ -204,25 +232,41 @@ export function UsersPage() {
               />
               <Select label={t('identity.users.role')} value={role} onValueChange={setRole} options={ROLE_OPTIONS} />
               {mode === 'direct' && (
-                <PasswordInput
-                  label={t('identity.users.initial_password')}
-                  placeholder={t('identity.users.password_placeholder')}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  autoComplete="new-password"
-                  error={
-                    password === ''
-                      ? (submitted ? 'Enter an initial password (12–128 characters).' : undefined)
-                      : password.length < 12
-                        ? 'Must be at least 12 characters'
-                        : password.length > 128
-                          ? 'Must be 128 characters or fewer'
-                          : undefined
-                  }
-                />
+                <>
+                  <PasswordInput
+                    label={t('identity.users.initial_password')}
+                    placeholder={t('identity.users.password_placeholder')}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="new-password"
+                    error={
+                      password === ''
+                        ? (submitted
+                            ? t('identity.users.password_required', { min: minLength, max: MAX_PASSWORD_BYTES })
+                            : undefined)
+                        : passwordBytes < minLength
+                          ? t('identity.users.password_too_short', { min: minLength })
+                          : passwordBytes > MAX_PASSWORD_BYTES
+                            ? t('identity.users.password_too_long', { max: MAX_PASSWORD_BYTES })
+                            : undefined
+                    }
+                  />
+                  <div className="flex items-start gap-2">
+                    <Checkbox
+                      id={mustChangeId}
+                      className="mt-0.5"
+                      checked={mustChange}
+                      onCheckedChange={(v) => setMustChangeChoice(v === true)}
+                      disabled={busy}
+                    />
+                    <Label htmlFor={mustChangeId} className="font-normal leading-snug">
+                      {t('identity.users.must_change_password')}
+                    </Label>
+                  </div>
+                </>
               )}
               <DialogFooter>
-                <Button type="button" variant="ghost" onClick={() => setOpen(false)} disabled={busy}>
+                <Button type="button" variant="ghost" onClick={close} disabled={busy}>
                   {t('identity.users.cancel')}
                 </Button>
                 <Button type="submit" disabled={busy} loading={busy}>

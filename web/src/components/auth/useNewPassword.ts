@@ -3,16 +3,17 @@
 import { useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 
-import { failingField } from '@/lib/passwordPolicy'
+import { failingField, type PasswordPolicy } from '@/lib/passwordPolicy'
 import type { NewPasswordFieldsProps } from './NewPasswordFields'
 
 /**
  * The two values, which field the last refusal marked, and the checks before a send. A refusal is
  * said out loud, as the server's own refusal is (A I-1): the caller's alert and the field's
  * `aria-invalid` are drawn first (`flushSync`), then the field that fails takes the focus. An edit
- * lifts the mark, and `onEdit` lets the caller lift its alert.
+ * lifts the mark, and `onEdit` lets the caller lift its alert. The pair is held to the tenant's
+ * `policy`, the default one when there is none; `fields` carries it to the rules it draws.
  */
-export function useNewPassword(onEdit: () => void) {
+export function useNewPassword(onEdit: () => void, policy?: PasswordPolicy) {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [invalid, setInvalid] = useState<NewPasswordFieldsProps['invalid']>(null)
@@ -31,6 +32,7 @@ export function useNewPassword(onEdit: () => void) {
     password,
     confirm,
     invalid,
+    policy,
     passwordRef,
     confirmRef,
     onPasswordChange: (value) => {
@@ -50,7 +52,7 @@ export function useNewPassword(onEdit: () => void) {
     password,
     /** True when the pair can go; else `alert` is drawn, the failing field marked and focused. */
     check(alert: () => void): boolean {
-      const field = failingField(password, confirm)
+      const field = failingField(password, confirm, policy)
       if (field) mark(field, alert)
       return field === null
     },

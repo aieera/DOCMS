@@ -227,6 +227,17 @@ describe('AskComposer', () => {
     expect(screen.getByRole('status')).toHaveTextContent('3,900 / 4,000')
   })
 
+  it('shows a footer under the card, inside the pinned composer', () => {
+    const ref = createRef<HTMLTextAreaElement>()
+    render(
+      <AskComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} scopeLabel="Legal"
+        inputRef={ref} footer={<p data-testid="footer-note">note</p>} />,
+    )
+    const note = screen.getByTestId('footer-note')
+    expect(card()).not.toContainElement(note)
+    expect(card().parentElement).toContainElement(note)
+  })
+
   it('reads in Arabic', async () => {
     i18n.addResourceBundle('ar', 'common', arCommon, true, true)
     await act(async () => { await i18n.changeLanguage('ar') })

@@ -23,6 +23,7 @@ import { formatDateTime, formatRelativeTime } from '@/lib/formatters'
 import { notificationText } from '@/lib/notificationText'
 import { useUIStore } from '@/store/uiStore'
 import type { Notification } from '@/types/api'
+import { BidiText } from '@/components/shared/BidiText'
 
 /**
  * The header's bell and its menu of the latest notifications. "See all" goes to the
@@ -207,8 +208,8 @@ function NotificationRow({ n, onOpen, onRead }: { n: Notification; onOpen: () =>
         <div className="min-w-0 flex-1">
           {/* Titles and bodies carry document and people names (user text): their own
               direction, and the whole title on hover where the 320px menu truncates it. */}
-          <p dir="auto" title={title} className="truncate text-sm font-medium">{title}</p>
-          {body && <p dir="auto" className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{body}</p>}
+          <p dir="auto" title={title} className="truncate text-sm font-medium"><BidiText text={title} /></p>
+          {body && <p dir="auto" className="mt-0.5 line-clamp-2 text-xs text-muted-foreground"><BidiText text={body} /></p>}
           <p className="mt-0.5 text-[10px] text-muted-foreground" title={formatDateTime(n.created_at)}>
             {formatRelativeTime(n.created_at)}
           </p>

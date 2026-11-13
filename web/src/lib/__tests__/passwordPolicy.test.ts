@@ -1,6 +1,15 @@
 import { describe, it, expect } from 'vitest'
 
-import { evaluatePasswordPolicy, failingField, passwordMeetsPolicy, PASSWORD_SPECIALS } from '../passwordPolicy'
+import {
+  activeRules,
+  DEFAULT_PASSWORD_POLICY,
+  evaluatePasswordPolicy,
+  failingField,
+  MAX_PASSWORD_BYTES,
+  passwordMeetsPolicy,
+  PASSWORD_SPECIALS,
+  type PasswordPolicy,
+} from '../passwordPolicy'
 
 const GOOD = 'Abcdefghij1!'
 
@@ -75,5 +84,126 @@ describe('failingField', () => {
     expect(failingField(GOOD, `${GOOD}x`)).toBe('confirm')
     expect(failingField('', '')).toBe('password')
     expect(failingField(GOOD, GOOD)).toBeNull()
+  })
+})
+
+const RELAXED: PasswordPolicy = {
+  min_length: 8,
+  require_upper: true,
+  require_lower: true,
+  require_digit: true,
+  require_special: false,
+}
+
+describe('DEFAULT_PASSWORD_POLICY', () => {
+  it('is what the server serves a tenant that never saved one: 12 bytes and every class', () => {
+    expect(DEFAULT_PASSWORD_POLICY).toEqual({
+      min_length: 12,
+      require_upper: true,
+      require_lower: true,
+      require_digit: true,
+      require_special: true,
+    })
+  })
+
+  it('has a fixed ceiling of 72 bytes, the most bcrypt can hash', () => {
+    expect(MAX_PASSWORD_BYTES).toBe(72)
+  })
+})
+
+describe('activeRules', () => {
+  it('lists the length, each class the policy asks for and the match, in the order they are shown', () => {
+    expect(activeRules(DEFAULT_PASSWORD_POLICY)).toEqual(['length', 'upper', 'lower', 'digit', 'special', 'match'])
+  })
+
+  it('leaves out each class the policy does not ask for', () => {
+    expect(activeRules(RELAXED)).toEqual(['length', 'upper', 'lower', 'digit', 'match'])
+    expect(activeRules({ ...RELAXED, require_upper: false, require_digit: false })).toEqual([
+      'length', 'lower', 'match',
+    ])
+  })
+
+  it('keeps the length and the match when no class is asked for', () => {
+    const bare = { ...RELAXED, require_upper: false, require_lower: false, require_digit: false }
+    expect(activeRules(bare)).toEqual(['length', 'match'])
+  })
+})
+
+describe('evaluatePasswordPolicy with a tenant policy', () => {
+  it('reads a password as valid under a shorter minimum and no special requirement', () => {
+    expect(evaluatePasswordPolicy('Abcdefg1', 'Abcdefg1', RELAXED)).toEqual({
+      length: true, upper: true, lower: true, digit: true, special: true, match: true,
+    })
+    expect(failingField('Abcdefg1', 'Abcdefg1', RELAXED)).toBeNull()
+    expect(passwordMeetsPolicy('Abcdefg1', 'Abcdefg1', RELAXED)).toBe(true)
+  })
+
+  it('still fails that password under the default policy', () => {
+    const met = evaluatePasswordPolicy('Abcdefg1', 'Abcdefg1')
+    expect(met.length).toBe(false)
+    expect(met.special).toBe(false)
+    expect(failingField('Abcdefg1', 'Abcdefg1')).toBe('password')
+  })
+
+  it('takes the minimum from the policy, in bytes', () => {
+    expect(evaluatePasswordPolicy('Abcdef1', '', RELAXED).length).toBe(false) // 7 bytes
+    expect(evaluatePasswordPolicy('Abcdefg1', '', RELAXED).length).toBe(true) // 8 bytes
+    const strict = { ...DEFAULT_PASSWORD_POLICY, min_length: 20 }
+    expect(evaluatePasswordPolicy('Aa1!' + 'x'.repeat(15), '', strict).length).toBe(false) // 19 bytes
+    expect(evaluatePasswordPolicy('Aa1!' + 'x'.repeat(16), '', strict).length).toBe(true) // 20 bytes
+  })
+
+  it('counts a multi-byte password in bytes against the minimum', () => {
+    // 'ب' is 2 bytes: 4 of them are 8 bytes, which meets 8 though it is 4 characters.
+    expect(evaluatePasswordPolicy('ببب', '', RELAXED).length).toBe(false) // 6 bytes
+    expect(evaluatePasswordPolicy('بببب', '', RELAXED).length).toBe(true) // 8 bytes
+  })
+
+  it('keeps the 72 byte ceiling whatever the minimum is', () => {
+    const lowest = { ...RELAXED, min_length: 8 }
+    expect(evaluatePasswordPolicy('Aa1!' + 'x'.repeat(68), '', lowest).length).toBe(true) // 72 bytes
+    expect(evaluatePasswordPolicy('Aa1!' + 'x'.repeat(69), '', lowest).length).toBe(false) // 73 bytes
+    const highest = { ...RELAXED, min_length: 72 }
+    expect(evaluatePasswordPolicy('Aa1!' + 'x'.repeat(68), '', highest).length).toBe(true)
+  })
+
+  // RF 1: 37 Arabic letters are 74 bytes. The server answers a field error for it, never a 500, and
+  // the list must say so before it is asked, under any policy.
+  it.each([
+    ['the default policy', DEFAULT_PASSWORD_POLICY],
+    ['a tenant policy with the lowest minimum', RELAXED],
+  ])('fails 37 Arabic letters on length, which is 74 bytes, under %s (RF 1)', (_name, policy) => {
+    const arabic = 'ب'.repeat(37)
+    expect(new TextEncoder().encode(arabic).length).toBe(74)
+    expect(evaluatePasswordPolicy(arabic, arabic, policy).length).toBe(false)
+    expect(failingField(arabic, arabic, policy)).toBe('password')
+    // 36 of them are 72 bytes: at the ceiling, so length holds.
+    expect(evaluatePasswordPolicy('ب'.repeat(36), '', policy).length).toBe(true)
+  })
+
+  it('reads a class the policy does not ask for as met, whatever the password holds', () => {
+    const noClasses = { ...RELAXED, require_upper: false, require_lower: false, require_digit: false }
+    expect(evaluatePasswordPolicy('12345678', '12345678', noClasses)).toEqual({
+      length: true, upper: true, lower: true, digit: true, special: true, match: true,
+    })
+    expect(evaluatePasswordPolicy('abcdefgh', '', { ...RELAXED, require_upper: false, require_digit: false }).upper).toBe(true)
+  })
+
+  it('still fails a class the policy asks for', () => {
+    expect(evaluatePasswordPolicy('abcdefg1', '', RELAXED).upper).toBe(false)
+    expect(evaluatePasswordPolicy('Abcdefgh', '', RELAXED).digit).toBe(false)
+    expect(evaluatePasswordPolicy('Abcdefg1', '', { ...RELAXED, require_special: true }).special).toBe(false)
+  })
+
+  it('treats a missing policy as the default', () => {
+    for (const [pw, confirm] of [[GOOD, GOOD], ['Abcdefg1', 'Abcdefg1'], ['', ''], ['Abcdefghij1?', 'x']]) {
+      expect(evaluatePasswordPolicy(pw, confirm)).toEqual(evaluatePasswordPolicy(pw, confirm, DEFAULT_PASSWORD_POLICY))
+      expect(failingField(pw, confirm)).toBe(failingField(pw, confirm, DEFAULT_PASSWORD_POLICY))
+    }
+  })
+
+  it('still needs both fields equal under any policy', () => {
+    expect(evaluatePasswordPolicy('Abcdefg1', 'Abcdefg', RELAXED).match).toBe(false)
+    expect(failingField('Abcdefg1', 'Abcdefg', RELAXED)).toBe('confirm')
   })
 })

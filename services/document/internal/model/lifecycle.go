@@ -42,6 +42,12 @@ var lifecycleTransitions = map[transitionKey]LifecycleState{
 	// content replaced. Applied by the service, never asked for
 	// (DocumentService.reopenApprovedTx).
 	{StateActive, ActionRevise}: StateDraft,
+	// New content during review (hand-back decision 4): the run reviewing the
+	// document is cancelled, and the document goes back to draft rather than
+	// stay In review with nothing deciding it. Applied by the service, never
+	// asked for (DocumentService.reopenApprovedTx), and only while a run is
+	// open.
+	{StateInReview, ActionRevise}: StateDraft,
 }
 
 // ValidateTransition returns the target state for a (current, action) pair

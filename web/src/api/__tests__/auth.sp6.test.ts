@@ -6,7 +6,7 @@ const toastError = vi.hoisted(() => vi.fn())
 vi.mock('sonner', () => ({ toast: { error: toastError, success: vi.fn(), info: vi.fn(), warning: vi.fn() }, Toaster: () => null }))
 
 import { api } from '../client'
-import { acceptInvite, forgotPassword, resetPassword, verifyMFA, verifyRecoveryCode } from '../auth'
+import { acceptInvite, changeRequiredPassword, forgotPassword, login, resetPassword, verifyMFA, verifyRecoveryCode } from '../auth'
 import {
   listEnrolledMethodsByMFASession,
   startEmailOTP,
@@ -68,6 +68,39 @@ describe('the new calls send what the strict handlers decode', () => {
   })
 })
 
+describe('the forced change of an administrator-set password', () => {
+  it('changeRequiredPassword posts token and new_password, returns the user and drops session_token', async () => {
+    const bodies = answer('/auth/password/change-required', () =>
+      HttpResponse.json({ session_token: SECRET, expires_at: '2026-11-07T10:00:00Z', user }),
+    )
+    const data = await changeRequiredPassword('t-1.abc', 'Abcdefghij1!')
+    expect(bodies).toEqual([{ token: 't-1.abc', new_password: 'Abcdefghij1!' }])
+    expect(data).not.toHaveProperty('session_token')
+    expect(JSON.stringify(data)).not.toContain(SECRET)
+    expect(data.user).toEqual(user)
+  })
+
+  it('a 401 is the page\'s to read: no toast, and the session of a signed-out visitor is left alone', async () => {
+    answer('/auth/password/change-required', () => HttpResponse.json(authBody.unauthorized, { status: 401 }))
+    await expect(changeRequiredPassword('t-1.abc', 'Abcdefghij1!')).rejects.toMatchObject({ response: { status: 401 } })
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  // The sign-in routes answer 200 with the flag and the token instead of a session: the wire shape the
+  // machine reads. Nothing here may drop it.
+  it.each([
+    ['login', '/auth/login', () => login('a@b.co', 'temporary', 'acme')],
+    ['verifyMFA', '/auth/mfa/verify', () => verifyMFA('m', '123456')],
+    ['verifyRecoveryCode', '/auth/mfa/recovery', () => verifyRecoveryCode('m', 'ABCDEFGH')],
+    ['verifyEmailOTP', '/auth/mfa/email/verify', () => verifyEmailOTP('m', '123456')],
+    ['verifySMSOTP', '/auth/mfa/sms/verify', () => verifySMSOTP('m', '123456')],
+    ['verifyPushChallenge', '/auth/mfa/push/verify', () => verifyPushChallenge('m', 'c', 'a.b')],
+  ] as const)('%s hands the change token on', async (_name, path, call) => {
+    answer(path, () => HttpResponse.json({ password_change_required: true, password_change_token: 't-1.abc' }))
+    await expect(call()).resolves.toEqual({ password_change_required: true, password_change_token: 't-1.abc' })
+  })
+})
+
 describe('one failure, one report: the page reports, the interceptor stays quiet', () => {
   const calls: [string, string, () => Promise<unknown>][] = [
     ['acceptInvite', '/auth/accept-invite', () => acceptInvite('acme', 'tok', 'Abcdefghij1!')],
@@ -75,6 +108,7 @@ describe('one failure, one report: the page reports, the interceptor stays quiet
     ['verifyRecoveryCode', '/auth/mfa/recovery', () => verifyRecoveryCode('m', 'ABCDEFGH')],
     ['forgotPassword', '/auth/forgot-password', () => forgotPassword('acme', 'a@b.co')],
     ['resetPassword', '/auth/reset-password', () => resetPassword('tok', 'Abcdefghij1!')],
+    ['changeRequiredPassword', '/auth/password/change-required', () => changeRequiredPassword('tok', 'Abcdefghij1!')],
     ['listEnrolledMethodsByMFASession', '/auth/mfa/methods', () => listEnrolledMethodsByMFASession('m')],
     ['startEmailOTP', '/auth/mfa/email/start', () => startEmailOTP('m')],
     ['verifyEmailOTP', '/auth/mfa/email/verify', () => verifyEmailOTP('m', '123456')],
@@ -138,6 +172,15 @@ describe('loginWithPasskey', () => {
     const err = await loginWithPasskey({ tenant_slug: 'acme', email: 'a@b.co' }).catch((e: unknown) => e)
     expect(classifyAuthError(err, 'passkey')).toBe('server')
     expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it('hands the change token on from finish, and still drops session_token', async () => {
+    stubGet(async () => assertion)
+    answer('/auth/webauthn/login/finish', () =>
+      HttpResponse.json({ password_change_required: true, password_change_token: 't-1.abc', session_token: SECRET }),
+    )
+    const data = await loginWithPasskey({ tenant_slug: 'acme', email: 'a@b.co' })
+    expect(data).toEqual({ password_change_required: true, password_change_token: 't-1.abc' })
   })
 
   it('reads a browser that returns no credential as a cancel', async () => {

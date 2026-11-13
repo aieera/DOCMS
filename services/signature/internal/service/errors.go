@@ -17,6 +17,9 @@ var (
 	ErrRequestNotSignable = errors.New("signature request is not open for signing")
 	// ErrAlreadySigned — the signer already signed (or declined). → 409
 	ErrAlreadySigned = errors.New("signer has already signed")
+	// ErrNotYourTurn — a signer later in the signing order tried to sign
+	// before everyone ahead of them had. → 409
+	ErrNotYourTurn = errors.New("signer must wait for the signers before them")
 	// ErrForbidden — the caller is authenticated but not allowed. → 403
 	ErrForbidden = errors.New("forbidden")
 	// ErrInvalidRequest — the call is malformed or inconsistent with the

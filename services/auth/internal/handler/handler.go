@@ -90,6 +90,20 @@ func (h *Handler) writeJSON(w http.ResponseWriter, code int, v any) {
 // writeError maps domain errors to HTTP. Never includes stack traces in the
 // body. Correlation id pulled from the request context where available.
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	// Forced password change (spec §6) is not a failure: every sign-in path
+	// that reaches finishLogin lands here with a change token instead of a
+	// session. Handled before any logging or mapping so the token is never
+	// logged; no cookie is set and the answer must not be cached.
+	var pcr *service.PasswordChangeRequiredError
+	if errors.As(err, &pcr) {
+		w.Header().Set("Cache-Control", "no-store")
+		h.writeJSON(w, http.StatusOK, loginResponse{
+			PasswordChangeRequired: true,
+			PasswordChangeToken:    pcr.Token,
+		})
+		return
+	}
+
 	corr := auth.GetCorrelationID(r.Context())
 	body := vdmserr.ToHTTPError(err, corr)
 	if body.Code >= 500 {

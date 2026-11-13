@@ -7,6 +7,10 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
+import enCommon from '../../../public/locales/en/common.json'
+import { useAuthStore } from '@/store/authStore'
+import type { User } from '@/types/api'
+
 const getRequest = vi.fn()
 const recordSignature = vi.fn()
 const startQES = vi.fn()
@@ -67,6 +71,7 @@ beforeEach(() => {
   recordSignature.mockReset().mockResolvedValue(undefined)
   startQES.mockReset().mockResolvedValue({ redirect_url: '#', session_id: 's', provider: 'mock', expires_at: '' })
   fetchSpy.mockClear()
+  useAuthStore.setState({ user: { id: 'u-other', email: 'other@x.test' } as User })
 })
 
 describe('sign page token (S-13)', () => {
@@ -88,11 +93,26 @@ describe('sign page token (S-13)', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
-  it('shows an invalid-link message instead of signing when the token is missing', async () => {
+  it('without a token, tells another user whose signature this is instead of signing', async () => {
     search = {}
     renderPage()
-    await waitFor(() => expect(screen.getByText(/signing link is incomplete/i)).toBeInTheDocument())
+    const msg = enCommon.signing.sign.not_signer.split('{{email}}')[0]
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(msg))
+    expect(screen.getByRole('alert')).toHaveTextContent('s@x')
     expect(screen.queryByText('pad-submit')).not.toBeInTheDocument()
+  })
+
+  // The in-app invitation opens this page with no token: the signer, signed
+  // in as themselves, signs; the server checks the session is theirs.
+  it('lets the signed-in signer sign without a token', async () => {
+    search = {}
+    useAuthStore.setState({ user: { id: 'u-1', email: 'S@X' } as User })
+    renderPage()
+    fireEvent.click(await screen.findByText('pad-submit'))
+    await waitFor(() => expect(recordSignature).toHaveBeenCalledTimes(1))
+    const arg = recordSignature.mock.calls[0][0] as Record<string, unknown>
+    expect(arg).toMatchObject({ request_id: 'r-1', signer_id: 'sg-1' })
+    expect(arg.token).toBeUndefined()
   })
 
   it('QES start sends ids only (S-14), and needs no link token', async () => {

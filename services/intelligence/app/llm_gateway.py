@@ -38,6 +38,7 @@ def completion(
     model: str | None = None,
     temperature: float = 0.1,
     max_tokens: int = 2000,
+    automatic: bool = False,
 ) -> dict[str, Any]:
     """Synchronous LLM completion with per-tenant routing.
 
@@ -45,7 +46,11 @@ def completion(
     budget gate, circuit breaker, fallback model) lives in
     llm_routing.route_completion. We keep the dict-shaped return
     here for backward compatibility with every existing caller (Doc
-    Q&A, summarize, NER LLM, anomaly, classify, RAG)."""
+    Q&A, summarize, NER LLM, anomaly, classify, RAG).
+
+    automatic=True for a task no user started (classification, field
+    extraction, the NER LLM tier): it raises AutomaticLLMDisabledError,
+    with no provider call, when the tenant turned automatic sending off."""
     from app.llm_routing import route_completion
 
     result = route_completion(
@@ -54,6 +59,7 @@ def completion(
         model_override=model,
         temperature=temperature,
         max_tokens=max_tokens,
+        automatic=automatic,
     )
     _meter_usage(
         tenant_id, result.model,

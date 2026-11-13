@@ -32,7 +32,9 @@ const TITLE_KEYS: Record<string, string> = {
   'Task is overdue': 'notif_text.title.task_overdue',
   'Task completed': 'notif_text.title.task_completed',
   'Signature Requested': 'notif_text.title.signature_requested',
+  'Signature request cancelled': 'notif_text.title.signature_cancelled',
   'Workflow task assigned': 'notif_text.title.workflow_assigned',
+  'Approval cancelled': 'notif_text.title.approval_cancelled',
   'OCR quality is poor': 'notif_text.title.ocr_poor',
   'Compliance scan flagged a document': 'notif_text.title.compliance_flagged',
   'Redaction failed': 'notif_text.title.redaction_failed',
@@ -109,6 +111,11 @@ const BODY_RULES: BodyRule[] = [
     text: (m) => T('notif_text.body.workflow_task', { name: isolate(m[1]) }),
   },
   {
+    type: /^workflow\.cancelled$/,
+    re: /^"(.*)" v(\d+) was added during review, so its approval was cancelled\.$/,
+    text: (m) => T('notif_text.body.approval_cancelled', { file: isolate(unquote(m[1])), n: formatNumber(Number(m[2])) }),
+  },
+  {
     type: /^task\.assigned$/,
     re: /^(.+) \(due (\d{4}-\d{2}-\d{2})\)$/s,
     text: (m) => T('notif_text.body.task_due', { title: isolate(m[1]), date: formatDate(m[2], { utc: true }) }),
@@ -122,6 +129,21 @@ const BODY_RULES: BodyRule[] = [
     type: /^signature\.requested$/,
     re: /^Please sign document (\S+)$/,
     text: (m) => T('notif_text.body.sign_document', { id: isolateLtr(m[1]) }),
+  },
+  {
+    type: /^signature\.requested$/,
+    re: /^Please sign "(.*)"\.$/,
+    text: (m) => T('notif_text.body.sign_titled', { file: isolate(unquote(m[1])) }),
+  },
+  {
+    type: /^signature\.cancelled$/,
+    re: /^The signature request for "(.*)" was cancelled\.$/,
+    text: (m) => T('notif_text.body.signature_cancelled', { file: isolate(unquote(m[1])) }),
+  },
+  {
+    type: /^signature\.cancelled$/,
+    re: /^A signature request was cancelled\.$/,
+    text: () => T('notif_text.body.signature_cancelled_untitled'),
   },
   {
     type: /^saved_search_match$/,

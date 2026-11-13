@@ -30,6 +30,17 @@ var ErrNotFound = errors.New("not found")
 // caller; otherwise ErrNotFound.
 var ErrForbidden = errors.New("forbidden")
 
+// Why CompleteStep refused a decision (hand-back decision 4).
+var (
+	// ErrNotCurrentApprover: the caller does not hold the run's pending task.
+	ErrNotCurrentApprover = errors.New("only the current step's approver can decide it")
+	// ErrRunEnded: the run is closed; nobody can decide its steps any more.
+	ErrRunEnded = errors.New("this approval has ended")
+	// ErrInvalidDecision: not an approver's decision (approve, reject or
+	// delegate). Recall has its own endpoint; escalation is the SLA's.
+	ErrInvalidDecision = errors.New("a step decision is approve, reject or delegate")
+)
+
 const taskQueue = "vaultdms-workflow"
 
 // Service is the workflow facade.
@@ -128,14 +139,14 @@ func (s *Service) StartInstance(ctx context.Context, tenantID, defID, docID, ini
 	if err != nil || def == nil {
 		return nil, fmt.Errorf("definition not found")
 	}
-	if err := s.checkDefinitionAccess(ctx, def); err != nil {
+	if accessErr := s.checkDefinitionAccess(ctx, def); accessErr != nil {
 		// Same existence-leak guard as GetDefinition.
 		return nil, ErrNotFound
 	}
 	// Saved before ValidateSteps existed, or by an older client: refuse it
 	// here rather than start a run that asks nobody.
-	if err := model.ValidateSteps(def.Steps); err != nil {
-		return nil, err
+	if stepsErr := model.ValidateSteps(def.Steps); stepsErr != nil {
+		return nil, stepsErr
 	}
 	instID, _ := uuid.NewV7()
 	inst := &model.WorkflowInstance{
@@ -167,11 +178,40 @@ func (s *Service) GetInstance(ctx context.Context, tenantID, id string) (*model.
 	return s.repo.GetInstance(ctx, tenantID, id)
 }
 
-// CompleteStep sends a signal to the Temporal workflow.
+// CompleteStep sends an approver's decision (approve, reject or delegate) to
+// the run, as signal.ActorID, which the handler takes from the authenticated
+// caller. It refuses first, so a refused caller is told rather than answered
+// "signaled" (hand-back decision 4): the run must be open, and the caller must
+// hold the run's pending task. The engine assigns each task to the approver it
+// waits for and still ignores a signal from anyone else (executeStep), so this
+// is the endpoint saying what the run would do. Nobody decides for the
+// approver: not the initiator, not an admin.
 func (s *Service) CompleteStep(ctx context.Context, tenantID, instanceID string, signal model.StepSignal) error {
+	switch signal.Outcome {
+	case "approve", "reject", "delegate":
+	default:
+		return ErrInvalidDecision
+	}
+	if _, err := uuid.Parse(instanceID); err != nil {
+		return ErrNotFound
+	}
 	inst, err := s.repo.GetInstance(ctx, tenantID, instanceID)
-	if err != nil || inst == nil {
-		return fmt.Errorf("instance not found")
+	if err != nil {
+		return err
+	}
+	if inst == nil {
+		return ErrNotFound
+	}
+	switch inst.Status {
+	case "completed", "failed", "cancelled":
+		return ErrRunEnded
+	}
+	holds, err := s.repo.HoldsPendingTask(ctx, tenantID, inst.ID, signal.ActorID)
+	if err != nil {
+		return err
+	}
+	if !holds {
+		return ErrNotCurrentApprover
 	}
 	return s.temporal.SignalWorkflow(ctx, "wf-"+inst.ID, inst.TemporalRunID, workflows.StepCompletedSignal, signal)
 }

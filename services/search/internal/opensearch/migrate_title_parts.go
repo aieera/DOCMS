@@ -131,13 +131,13 @@ func (c *RealClient) migrateIndexTitleParts(ctx context.Context, index string, c
 	}
 	switch {
 	case !hasAnalyzer:
-		if err := c.addFilenameAnalyzer(ctx, index, settings); err != nil {
-			return fmt.Errorf("add analyzer: %w", err)
+		if addErr := c.addFilenameAnalyzer(ctx, index, settings); addErr != nil {
+			return fmt.Errorf("add analyzer: %w", addErr)
 		}
 	case closed:
 		// A crash between the two steps of addFilenameAnalyzer.
-		if err := c.openIndex(ctx, index); err != nil {
-			return fmt.Errorf("reopen: %w", err)
+		if openErr := c.openIndex(ctx, index); openErr != nil {
+			return fmt.Errorf("reopen: %w", openErr)
 		}
 	}
 
@@ -146,8 +146,8 @@ func (c *RealClient) migrateIndexTitleParts(ctx context.Context, index string, c
 		return fmt.Errorf("read mapping: %w", err)
 	}
 	if !hasMapping {
-		if _, err := c.raw.doJSON(ctx, http.MethodPut, "/"+index+"/_mapping", mapping); err != nil {
-			return fmt.Errorf("add sub-field: %w", err)
+		if _, mapErr := c.raw.doJSON(ctx, http.MethodPut, "/"+index+"/_mapping", mapping); mapErr != nil {
+			return fmt.Errorf("add sub-field: %w", mapErr)
 		}
 	}
 
@@ -172,15 +172,15 @@ func (c *RealClient) migrateIndexTitleParts(ctx context.Context, index string, c
 
 // addFilenameAnalyzer closes the index around the settings write and always
 // reopens it, on a context of its own: a closed index is down for search and
-// indexing, so neither a failed write nor a cancelled start may leave it so.
+// indexing, so neither a failed write nor a canceled start may leave it so.
 func (c *RealClient) addFilenameAnalyzer(ctx context.Context, index string, settings map[string]any) (err error) {
 	defer func() {
 		openCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		err = errors.Join(err, c.openIndex(openCtx, index))
 	}()
-	if _, err := c.raw.doJSON(ctx, http.MethodPost, "/"+index+"/_close", nil); err != nil {
-		return err
+	if _, closeErr := c.raw.doJSON(ctx, http.MethodPost, "/"+index+"/_close", nil); closeErr != nil {
+		return closeErr
 	}
 	_, err = c.raw.doJSON(ctx, http.MethodPut, "/"+index+"/_settings", settings)
 	return err

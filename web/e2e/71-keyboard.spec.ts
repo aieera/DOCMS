@@ -132,19 +132,35 @@ test.describe('Journey 71 — keyboard-only operability', () => {
     await expect(title).toBeHidden()
   })
 
-  test('Ctrl+K opens the command palette and Esc returns focus', async ({ page }) => {
+  test('Ctrl+K focuses the search field, Esc closes its dropdown and keeps focus, Esc again leaves', async ({ page }) => {
     await mockCore(page)
     await page.route('**/api/v1/tasks/mine**', (r) => r.fulfill(json([])))
     await page.goto('/')
-    const trigger = page.getByTestId('header-search-trigger')
-    await expect(trigger).toBeVisible()
-    await trigger.focus()
-    await expect(trigger).toBeFocused()
+    const field = page.getByTestId('header-search-input')
+    await expect(field).toBeVisible()
+    // From somewhere else on the page: the tasks link in the header.
+    const elsewhere = page.getByTestId('my-tasks-badge')
+    await elsewhere.focus()
+    await expect(elsewhere).toBeFocused()
     await page.keyboard.press('Control+k')
-    await expect(page.getByTestId('command-palette-input')).toBeFocused()
+    await expect(field).toBeFocused()
+    await expect(page.getByTestId('search-dropdown')).toBeVisible()
+    // Arrow keys move through the rows and Enter would run one: the field keeps DOM focus
+    // and points at the highlighted row.
+    await page.keyboard.press('ArrowDown')
+    const active = await field.getAttribute('aria-activedescendant')
+    expect(active).toBeTruthy()
+    await expect(page.locator(`[id="${active}"]`)).toHaveAttribute('role', 'option')
     await page.keyboard.press('Escape')
-    await expect(page.getByTestId('command-palette')).toHaveCount(0)
-    await expect(trigger).toBeFocused()
+    await expect(page.getByTestId('search-dropdown')).toHaveCount(0)
+    await expect(field).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(field).not.toBeFocused()
+    // Tab also leaves and closes it.
+    await page.keyboard.press('Control+k')
+    await expect(page.getByTestId('search-dropdown')).toBeVisible()
+    await page.keyboard.press('Tab')
+    await expect(page.getByTestId('search-dropdown')).toHaveCount(0)
   })
 
   // The explorer, populated: the root view lists the folders Drafts and NDAs above the root folder's

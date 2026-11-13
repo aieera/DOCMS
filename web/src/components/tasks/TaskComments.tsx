@@ -16,7 +16,7 @@ import {
   taskKeys,
   type TaskComment,
 } from '@/api/tasks'
-import { mentionToken, parseBodyForRender } from '@/api/comments'
+import { displayToWire, insertMention, mentionsIn, parseBodyForRender, wireToDisplay } from '@/api/comments'
 import { listUserDirectory } from '@/api/auth'
 import { useAppMutation } from '@/hooks/useAppMutation'
 import { useAuthStore } from '@/store/authStore'
@@ -24,6 +24,7 @@ import { Avatar } from '@/components/ui/shadcn/avatar'
 import { Button } from '@/components/ui/shadcn/button'
 import { Spinner } from '@/components/ui/Spinner'
 import { formatRelativeTime } from '@/lib/formatters'
+import { BidiText } from '@/components/shared/BidiText'
 
 export function TaskComments({ taskId }: { taskId: string }) {
   const qc = useQueryClient()
@@ -117,13 +118,16 @@ function CommentRow({
               {seg.text}
             </strong>
           ) : (
-            <span key={i}>{seg.text}</span>
+            <span key={i}><BidiText text={seg.text} /></span>
           ),
         )}
       </p>
     </li>
   )
 }
+
+// A fresh `@` and the name typed after it, up to the caret.
+const MENTION_AT_END = /@([A-Za-z0-9._-]*)$/
 
 function CommentInput({
   value,
@@ -138,16 +142,18 @@ function CommentInput({
 }) {
   const taRef = useRef<HTMLTextAreaElement>(null)
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
+  // `value` is what gets posted (a mention is its wire token); the box shows "@name".
+  const shown = wireToDisplay(value)
 
   // A fresh `@` followed by name chars opens the picker; anything else
   // closes it. Same detection the document comment box uses.
   useEffect(() => {
     const ta = taRef.current
     if (!ta) return
-    const upTo = value.slice(0, ta.selectionStart)
-    const m = upTo.match(/@([A-Za-z0-9._-]*)$/)
+    const upTo = shown.slice(0, ta.selectionStart)
+    const m = upTo.match(MENTION_AT_END)
     setMentionQuery(m ? m[1] : null)
-  }, [value])
+  }, [shown])
 
   const { data: candidates = [] } = useQuery({
     queryKey: ['mention-search', mentionQuery],
@@ -156,13 +162,10 @@ function CommentInput({
     staleTime: 30_000,
   })
 
-  const insertMention = (displayName: string, userId: string) => {
+  const pickMention = (user: { id: string; name: string; email: string }) => {
     const ta = taRef.current
     if (!ta) return
-    const pos = ta.selectionStart
-    const upTo = value.slice(0, pos)
-    const after = value.slice(pos)
-    onChange(upTo.replace(/@([A-Za-z0-9._-]*)$/, mentionToken(displayName, userId) + ' ') + after)
+    onChange(insertMention(value, ta.selectionStart, MENTION_AT_END, user))
     setMentionQuery(null)
     setTimeout(() => ta.focus(), 0)
   }
@@ -174,8 +177,8 @@ function CommentInput({
       <textarea
         ref={taRef}
         rows={2}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
+        value={shown}
+        onChange={(e) => onChange(displayToWire(e.target.value, mentionsIn(value)))}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) onSubmit()
         }}
@@ -193,7 +196,7 @@ function CommentInput({
             <li key={u.id}>
               <button
                 type="button"
-                onClick={() => insertMention(u.display_name || u.email, u.id)}
+                onClick={() => pickMention({ id: u.id, name: u.display_name || u.email, email: u.email })}
                 className="block w-full px-2 py-1 text-start text-sm hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <strong>{u.display_name || u.email}</strong>

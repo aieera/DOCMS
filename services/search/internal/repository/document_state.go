@@ -39,3 +39,62 @@ func (r *Repository) DocumentState(ctx context.Context, tenantID, documentID str
 	}
 	return &doc, nil
 }
+
+// LiveDocumentIDs returns which of ids have a live row in the tenant: the
+// reconcile pass removes the rest from the index. An id that is not a UUID
+// names no document and is never live.
+func (r *Repository) LiveDocumentIDs(ctx context.Context, tenantID string, ids []string) (map[string]bool, error) {
+	uids := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if u, err := uuid.Parse(id); err == nil {
+			uids = append(uids, u)
+		}
+	}
+	live := make(map[string]bool, len(uids))
+	if len(uids) == 0 {
+		return live, nil
+	}
+	err := r.withTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id FROM documents
+			WHERE tenant_id = $1 AND id = ANY($2) AND deleted_at IS NULL
+		`, tenantID, uids)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			live[id.String()] = true
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Index ids are written as the document service formats them; match
+	// them as given, not only in canonical form.
+	out := make(map[string]bool, len(live))
+	for _, id := range ids {
+		if u, err := uuid.Parse(id); err == nil && live[u.String()] {
+			out[id] = true
+		}
+	}
+	return out, nil
+}
+
+// HasDocumentRows reports whether the tenant shows any documents row at all,
+// deleted or not. The reconcile pass reads "no row" as "remove from the
+// index", so it first checks that it can see the tenant's rows: a role or
+// tenant-context fault would otherwise make every document look gone.
+func (r *Repository) HasDocumentRows(ctx context.Context, tenantID string) (bool, error) {
+	var exists bool
+	err := r.withTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM documents WHERE tenant_id = $1)`, tenantID).Scan(&exists)
+	})
+	return exists, err
+}

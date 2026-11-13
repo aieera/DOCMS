@@ -8,6 +8,8 @@ export interface TenantLLMConfig {
   rate_limit_rpm: number
   daily_budget_usd: number
   air_gapped: boolean
+  /** "Automatic AI may send document text to the provider" (default on). */
+  automatic_llm_allowed: boolean
   // Write-only invariant: GET never returns the key. The UI shows
   // "Key set <relative time>" off these two fields.
   key_set: boolean
@@ -18,7 +20,7 @@ export interface TenantLLMConfig {
 export type TenantLLMConfigPatch = Partial<
   Pick<TenantLLMConfig,
     'provider' | 'model' | 'fallback_model' | 'base_url' |
-    'rate_limit_rpm' | 'daily_budget_usd' | 'air_gapped'>
+    'rate_limit_rpm' | 'daily_budget_usd' | 'air_gapped' | 'automatic_llm_allowed'>
 > & {
   // Empty string = clear; undefined = preserve; any other string = encrypt+store.
   api_key?: string
@@ -31,6 +33,21 @@ export async function getTenantLLMConfig() {
 
 export async function updateTenantLLMConfig(patch: TenantLLMConfigPatch) {
   const { data } = await api.put<TenantLLMConfig>('/admin/tenant/llm-config', patch)
+  return data
+}
+
+/** translation_config.enabled: whether people may translate documents. */
+export interface TranslationConfig {
+  enabled: boolean
+}
+
+export async function getTranslationConfig() {
+  const { data } = await api.get<TranslationConfig>('/admin/tenant/translation-config')
+  return data
+}
+
+export async function updateTranslationConfig(patch: TranslationConfig) {
+  const { data } = await api.put<TranslationConfig>('/admin/tenant/translation-config', patch)
   return data
 }
 

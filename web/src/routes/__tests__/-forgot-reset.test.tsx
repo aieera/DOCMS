@@ -1,10 +1,12 @@
-// /forgot-password and /reset-password. Nothing emails a reset link yet (BB-604), so both pages sit
-// behind `auth.passwordReset`: while it is off neither shows a field or calls the server, and each
-// case here runs with the gate stated. Failure bodies are the server's own (src/test/authFixtures.ts).
-// Axe and the literal-text check: -forgot-reset.states.test.tsx.
+// /forgot-password and /reset-password. Nothing emails a reset link yet (BB-604), so /forgot-password
+// sits behind `auth.passwordReset`: while it is off it shows no field and calls no server, and each of
+// its cases states the gate. /reset-password is live: an administrator hands the user a link (POST
+// /admin/users/{id}/reset-link), so its cases all run with the gate OFF. Failure bodies are the
+// server's own (src/test/authFixtures.ts). Axe and the literal-text check: -forgot-reset.states.test.tsx.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import i18n from 'i18next'
+import { http, HttpResponse } from 'msw'
 
 const gate = vi.hoisted(() => ({ on: false }))
 
@@ -27,7 +29,9 @@ vi.mock('@/api/auth', async (importOriginal) => ({
 }))
 
 import { forgotPassword, resetPassword } from '@/api/auth'
+import { can } from '@/lib/capabilities'
 import { authBody, axiosFailure, CORRELATION_ID } from '@/test/authFixtures'
+import { server } from '@/test/mocks/server'
 import { LAST_TENANT_KEY } from '@/lib/lastTenant'
 import {
   confirmPassword, flush, GOOD_PASSWORD, heading, markedOnFocus, newPassword, typePasswords, WRONG_SPECIAL,
@@ -167,19 +171,22 @@ describe('/forgot-password — gate on', () => {
   })
 })
 
-describe('/reset-password — gate off', () => {
-  it('renders the ask-admin content, with no field, and still drops the token from the address', async () => {
+// The gate is off for every case below (beforeEach above): the page does not depend on it.
+describe('/reset-password', () => {
+  it('renders the form for a link while auth.passwordReset is off, with no ask-admin state', async () => {
+    expect(can('auth.passwordReset')).toBe(false)
     const router = await openReset()
-    expect(screen.getByText(ASK_ADMIN)).toBeInTheDocument()
-    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
-    expect(screen.queryByLabelText(/New password/)).not.toBeInTheDocument()
+    expect(newPassword()).toBeInTheDocument()
+    expect(confirmPassword()).toBeInTheDocument()
+    expect(screen.queryByText(ASK_ADMIN)).not.toBeInTheDocument()
+    // Still read once and stripped from the address.
     await waitFor(() => expect(router.state.location.href).toBe('/reset-password'))
   })
-})
 
-describe('/reset-password — gate on', () => {
-  beforeEach(() => {
-    gate.on = true
+  it('keeps /forgot-password on the ask-admin state while the same gate is off', async () => {
+    await openForgot()
+    expect(screen.getByText(ASK_ADMIN)).toBeInTheDocument()
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
   })
 
   it('renders the invalid-link layout without a token, with the way to a new link', async () => {
@@ -267,6 +274,78 @@ describe('/reset-password — gate on', () => {
     submitReset()
     expect(await screen.findByRole('alert')).toHaveTextContent("That password doesn't meet the rules below.")
     await waitFor(() => expect(newPassword()).toHaveFocus())
+  })
+
+  describe('the tenant policy', () => {
+    const RELAXED = { min_length: 8, require_upper: true, require_lower: true, require_digit: true, require_special: false }
+    const policyAsked: (string | null)[] = []
+    const servePolicy = (respond: () => Response) => {
+      policyAsked.length = 0
+      server.use(
+        http.get('*/api/v1/auth/password-policy', ({ request }) => {
+          policyAsked.push(new URL(request.url).searchParams.get('tenant'))
+          return respond()
+        }),
+      )
+    }
+
+    it('asks for the policy of the tenant in the token, and shows only its rules', async () => {
+      servePolicy(() => HttpResponse.json(RELAXED))
+      await openReset()
+      expect(await screen.findByText('8 to 72 characters')).toBeInTheDocument()
+      expect(policyAsked).toEqual([TOKEN.split('.')[0]])
+      expect(screen.queryByText(/^One of/)).not.toBeInTheDocument()
+      expect(within(newPassword().closest('form') as HTMLElement).getAllByRole('listitem')).toHaveLength(5)
+    })
+
+    it('never puts the secret half of the token in the request', async () => {
+      servePolicy(() => HttpResponse.json(RELAXED))
+      await openReset()
+      await screen.findByText('8 to 72 characters')
+      expect(JSON.stringify(policyAsked)).not.toContain(TOKEN.split('.')[1])
+    })
+
+    it('sends a password that meets the tenant policy and not the default one', async () => {
+      servePolicy(() => HttpResponse.json(RELAXED))
+      await openReset()
+      await screen.findByText('8 to 72 characters')
+      typePasswords('Abcdefg1')
+      submitReset()
+      await waitFor(() => expect(resetPassword).toHaveBeenCalledWith(TOKEN, 'Abcdefg1'))
+    })
+
+    it('holds a password to a stricter minimum than the default', async () => {
+      servePolicy(() => HttpResponse.json({ ...RELAXED, min_length: 20, require_special: true }))
+      await openReset()
+      await screen.findByText('20 to 72 characters')
+      typePasswords('Abcdefghij1!') // 12 bytes: enough for the default, short for this tenant
+      submitReset()
+      await flush()
+      expect(resetPassword).not.toHaveBeenCalled()
+      expect(screen.getByRole('alert')).toHaveTextContent("That password doesn't meet the rules below.")
+      expect(newPassword()).toHaveFocus()
+    })
+
+    it('keeps the default rules when the policy cannot be read, and the server decides', async () => {
+      servePolicy(() => HttpResponse.json({ type: 'INTERNAL', message: 'internal error' }, { status: 500 }))
+      await openReset()
+      await waitFor(() => expect(policyAsked).toHaveLength(1))
+      await flush()
+      expect(screen.getByText('12 to 72 characters')).toBeInTheDocument()
+      expect(screen.getByText(/^One of/)).toBeInTheDocument()
+      typePasswords('Abcdefg1')
+      submitReset()
+      await flush()
+      expect(resetPassword).not.toHaveBeenCalled()
+    })
+
+    it('asks for nothing when the token names no tenant', async () => {
+      servePolicy(() => HttpResponse.json(RELAXED))
+      await openReset('/reset-password?token=no-tenant-here')
+      await flush()
+      expect(policyAsked).toEqual([])
+      expect(screen.getByText('12 to 72 characters')).toBeInTheDocument()
+    })
   })
 
   it('gives a 500 its reference, and says nothing about signing in', async () => {

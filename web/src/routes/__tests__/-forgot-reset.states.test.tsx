@@ -1,5 +1,6 @@
 // /forgot-password and /reset-password in every state they draw: axe in light, dark and RTL, and no
-// English typed into the page (the pseudo-locale). Behaviour: -forgot-reset.test.tsx.
+// English typed into the page (the pseudo-locale). Behaviour: -forgot-reset.test.tsx. /forgot-password
+// is drawn with the gate stated; /reset-password is live, so it is always drawn with the gate off.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, screen, waitFor } from '@testing-library/react'
 import i18n from 'i18next'
@@ -65,7 +66,6 @@ describe('forgot and reset — every state', () => {
   })
 
   it.each(AXE_MODES)('the reset form has no axe violations in %s, nor with its alert', async (mode) => {
-    gated(true)
     vi.mocked(resetPassword).mockRejectedValue(axiosFailure(410, authBody.resetGone))
     await openReset(undefined, mode)
     await expectNoAxeViolations(document.body)
@@ -76,31 +76,31 @@ describe('forgot and reset — every state', () => {
   })
 
   it.each(AXE_MODES)('the invalid reset link has no axe violations in %s', async (mode) => {
-    gated(true)
     await openReset('/reset-password', mode)
     await expectNoAxeViolations(document.body)
   })
 
-  it('has no literal text in ask-admin, either form, the sent step or the invalid link', async () => {
+  it('has no literal text in ask-admin, the reset form, the invalid link, the forgot form or its sent step', async () => {
     await installPseudoLocale()
     const off = await openForgot()
     expect(findLiteralText(document.body)).toEqual([])
     off.unmountTree()
 
-    gated(true)
-    const form = await openForgot()
-    expect(findLiteralText(document.body)).toEqual([])
-    fillForgot('acme', 'a@b.co')
-    sendLink()
-    await waitFor(() => expect(screen.queryByRole('textbox')).not.toBeInTheDocument())
-    expect(findLiteralText(document.body)).toEqual([])
-    form.unmountTree()
-
+    // The reset pages are live with the gate off.
     const reset = await openReset()
     expect(findLiteralText(document.body)).toEqual([])
     reset.unmountTree()
 
-    await openReset('/reset-password')
+    const invalid = await openReset('/reset-password')
+    expect(findLiteralText(document.body)).toEqual([])
+    invalid.unmountTree()
+
+    gated(true)
+    await openForgot()
+    expect(findLiteralText(document.body)).toEqual([])
+    fillForgot('acme', 'a@b.co')
+    sendLink()
+    await waitFor(() => expect(screen.queryByRole('textbox')).not.toBeInTheDocument())
     expect(findLiteralText(document.body)).toEqual([])
   })
 })

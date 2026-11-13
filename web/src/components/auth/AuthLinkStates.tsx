@@ -73,9 +73,10 @@ export function InvalidLinkState({
 }
 
 /**
- * What the forgot and reset pages show while `auth.passwordReset` is off: nothing emails a reset link
- * yet (BB-604), so no form. PF-17: "ask for help" is all this may say, because no admin action resets
- * a password and a new invitation to an existing address answers 409.
+ * What the forgot page shows while `auth.passwordReset` is off: nothing emails a reset link yet
+ * (BB-604), so no form. PF-17: "ask for help" is all this may say: it names no way of its own, since
+ * what resets a password is an administrator's action. (The reset page is not gated: the link an
+ * administrator hands over opens it.)
  */
 export function AskAdminState() {
   const { t } = useTranslation('auth')

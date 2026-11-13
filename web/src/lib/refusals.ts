@@ -96,11 +96,24 @@ function withConflict(err: unknown, fallback: string, conflict: string): string 
 }
 
 /**
+ * The server's refusal of a direct lifecycle decision while an approval workflow run decides the
+ * document (hand-back decision 4): 409 `WORKFLOW_ACTIVE` on the REST envelope, or its message
+ * through a grpc-gateway that predates the code.
+ */
+export function isWorkflowActiveRefusal(err: unknown): boolean {
+  const data = responseOf(err).data
+  if (isRecord(data) && data.type === 'WORKFLOW_ACTIVE') return true
+  return responseOf(err).status === 409 && bodyMessages(data).some((m) => /approval workflow is running/i.test(m))
+}
+
+/**
  * What a refused `POST /documents/{id}/lifecycle` says: a held refusal (see `heldKind`), the
- * licence gate's sentence, a 409 (no version to submit: Conflict → Aborted) as
+ * licence gate's sentence, a running approval workflow as `common:errors.workflow_active` (which
+ * points to the approval task), any other 409 (no version to submit: Conflict → Aborted) as
  * `common:errors.no_version`, else the server's reason, else `fallback`.
  */
 export function lifecycleErrorMessage(err: unknown, fallback: string): string {
+  if (isWorkflowActiveRefusal(err)) return i18n.t('errors.workflow_active', { ns: 'common' })
   return withConflict(err, fallback, i18n.t('errors.no_version', { ns: 'common' }))
 }
 

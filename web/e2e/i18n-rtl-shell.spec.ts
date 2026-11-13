@@ -113,47 +113,58 @@ test.describe('RTL shell — ADR 0107', () => {
     })
   }
 
-  // The command palette is centred with `inset-x-0 mx-auto` and no translate,
-  // so it must sit midway between the viewport edges whichever way the page
-  // runs: 560px wide from the shell breakpoint up, the viewport less 16px each
-  // side on a phone. A leftover physical offset would push it off-centre in
-  // exactly one of the two directions.
+  // The header search is a field with its dropdown under it. From 1181px the dropdown's start
+  // edge is the field's (the right edge in Arabic) and it never leaves the viewport; on a phone
+  // the field takes over the header row (opened by the icon button, or Ctrl+K) and the dropdown
+  // spans the viewport under it. A leftover physical offset would put it on the wrong side or
+  // push it out of the window in exactly one of the two directions.
   for (const width of [1440, 390] as const) {
     test.describe(`at ${width}px`, () => {
       test.use({ viewport: { width, height: 844 } })
 
-      test('the palette is centred in Arabic', async ({ page }) => {
+      test('the search dropdown sits under the field and follows its start edge in Arabic', async ({ page }) => {
         await page.context().addCookies([{
           name:  'dms_locale',
           value: 'ar',
           url:   'http://localhost:4173',
         }])
-        // The palette reads the saved-searches list as it opens; answer it
+        // The dropdown reads the saved-searches list as it opens; answer it
         // here rather than let it reach a gateway a dev machine may have
         // running (a live 401 would log the test out).
         await page.route('**/api/v1/saved-searches', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '[]' }))
         await page.goto('/')
         await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
 
-        // Ctrl/Cmd+K works on every viewport, once the shell (which mounts
-        // the palette and its key handler) is on screen. Wait for the input
-        // to hold focus before measuring: the dialog moves focus to it as
-        // it opens.
-        await expect(page.getByTestId('header-search-trigger')).toBeVisible()
+        // Ctrl/Cmd+K works on every viewport, once the shell (which mounts the header and
+        // its search field) is on screen. Wait for the field to hold focus before measuring.
+        await expect(page.locator('header[role="banner"]')).toBeVisible()
         await page.keyboard.press('Control+k')
-        const palette = page.getByTestId('command-palette')
-        await expect(palette).toBeVisible()
-        await expect(page.getByTestId('command-palette-input')).toBeFocused()
+        const field = page.getByTestId('header-search-input')
+        await expect(field).toBeFocused()
+        const dropdown = page.getByTestId('search-dropdown')
+        await expect(dropdown).toBeVisible()
+        await expect(page.getByRole('dialog')).toHaveCount(0)
 
-        const box = await palette.boundingBox()
+        const box = await dropdown.boundingBox()
+        const bar = await page.getByTestId('header-search-bar').boundingBox()
         const vw  = page.viewportSize()!.width
-        expect(box, 'the palette should be on screen').not.toBeNull()
-        const startGap = box!.x
-        const endGap   = vw - box!.x - box!.width
-        expect(
-          Math.abs(startGap - endGap),
-          `palette gaps are ${startGap}px (left) and ${endGap}px (right) at ${vw}px wide`,
-        ).toBeLessThanOrEqual(1)
+        expect(box, 'the dropdown should be on screen').not.toBeNull()
+        expect(bar, 'the field should be on screen').not.toBeNull()
+        expect(box!.y, 'the dropdown sits under the field').toBeGreaterThanOrEqual(bar!.y + bar!.height)
+        expect(box!.x, 'the dropdown stays inside the window (left edge)').toBeGreaterThanOrEqual(-1)
+        expect(box!.x + box!.width, 'the dropdown stays inside the window (right edge)').toBeLessThanOrEqual(vw + 1)
+        if (width >= 1181) {
+          // Start edge on the field's: the right edge in RTL.
+          expect(
+            Math.abs((box!.x + box!.width) - (bar!.x + bar!.width)),
+            `dropdown right edge ${box!.x + box!.width}px vs field right edge ${bar!.x + bar!.width}px`,
+          ).toBeLessThanOrEqual(1)
+          expect(box!.width).toBeGreaterThanOrEqual(bar!.width - 1)
+        } else {
+          // Phone: the whole viewport width, edge to edge.
+          expect(Math.abs(box!.x)).toBeLessThanOrEqual(1)
+          expect(Math.abs(box!.width - vw)).toBeLessThanOrEqual(1)
+        }
       })
     })
   }

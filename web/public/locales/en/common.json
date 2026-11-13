@@ -65,8 +65,10 @@
     "upload_executable": "This file was blocked because it contains a program, whatever its name says.",
     "upload_infected": "This file was blocked because the virus scan flagged it.",
     "upload_not_stored": "This file couldn't be stored. Try uploading it again.",
+    "signature_not_pdf": "Only a PDF can be signed. Convert the file to PDF, upload it as a new version, then request signatures.",
     "generic": "Something went wrong. Try again.",
-    "network": "Can't reach the server. Check your connection and try again."
+    "network": "Can't reach the server. Check your connection and try again.",
+    "workflow_active": "An approval workflow is running for this document. Its approvers decide it from their approval task, on the Workflow tab or in My tasks."
   },
   "upload": {
     "done": "Upload complete",
@@ -189,7 +191,8 @@
     "empty": "You're all caught up",
     "preferences": "Notification preferences",
     "error_mark_read": "Couldn't mark as read",
-    "error_mark_all": "Couldn't mark all as read"
+    "error_mark_all": "Couldn't mark all as read",
+    "signature_unavailable": "This signature request could not be opened. It may have been removed, or you may no longer have access to it."
   },
   "saved_search": {
     "saved": "Search saved",
@@ -516,7 +519,9 @@
     "task.completed": "Task completed",
     "signature.requested": "Signature requested",
     "saved_search_match": "New results for a saved search",
-    "report_ready": "Report ready"
+    "report_ready": "Report ready",
+    "signature.cancelled": "Signature request cancelled",
+    "workflow.cancelled": "Approval cancelled"
   },
   "notif_domain": {
     "document": "Document",
@@ -1109,6 +1114,7 @@
     "admin_permissions": "Permission matrix",
     "admin_sso": "Single sign-on",
     "admin_mfa_policy": "MFA policy",
+    "admin_password_policy": "Password policy",
     "admin_capture": "Scan capture",
     "admin_ai": "AI & models",
     "admin_sync": "Devices & sync",
@@ -1307,6 +1313,10 @@
           "label": "Signature completed",
           "desc": "A signature request you sent has been completed"
         },
+        "signature.cancelled": {
+          "label": "Signature cancelled",
+          "desc": "A signature request you were asked to sign, or sent, was cancelled"
+        },
         "document.shared": {
           "label": "Shared with me",
           "desc": "Documents and workspaces people share with you"
@@ -1500,6 +1510,9 @@
       "admin_tenant_sync": {
         "desc": "Selective-sync devices, folders, status, revoke"
       },
+      "admin_password_policy": {
+        "desc": "Minimum length · required character types · forced change at first sign-in"
+      },
       "admin_records_retention": {
         "label": "Records & retention",
         "desc": "File plan · retention policies & schedules · disposition"
@@ -1607,7 +1620,11 @@
       "name_placeholder": "Jane Doe",
       "role": "Role",
       "initial_password": "Initial password",
-      "password_placeholder": "≥12 chars, mix of upper/lower/digit/special",
+      "password_placeholder": "Temporary password",
+      "password_required": "Enter an initial password ({{min}}–{{max}} bytes).",
+      "password_too_short": "Must be at least {{min}} bytes",
+      "password_too_long": "Must be {{max}} bytes or fewer",
+      "must_change_password": "User must choose a new password at first sign-in",
       "copy_link": "Copy link",
       "link_copied": "Link copied",
       "copy_failed": "Copy failed — select and copy manually",
@@ -1643,7 +1660,15 @@
       "reactivate": "Reactivate",
       "mfa_reset_toast": "MFA reset — user will be prompted to re-enroll",
       "suspended_toast": "User suspended — active sessions revoked",
-      "reactivated_toast": "User reactivated"
+      "reactivated_toast": "User reactivated",
+      "reset_password": "Reset password",
+      "reset_link_title": "Password reset link",
+      "reset_link_desc": "Give this link to <0>{{email}}</0>. They use it to choose a new password.",
+      "reset_link_label": "Reset link",
+      "reset_link_expires": "Expires <0>{{when}}</0>",
+      "reset_link_once": "The link works once and expires in 30 minutes.",
+      "reset_link_signs_out": "Using it signs the user out everywhere.",
+      "reset_link_failed": "Could not create a reset link"
     },
     "groups": {
       "title": "Groups",
@@ -2032,7 +2057,34 @@
       "title": "AI provider",
       "u_calls": "Calls",
       "u_cost": "Cost",
-      "u_tokens": "Total tokens"
+      "u_tokens": "Total tokens",
+      "s_data": "Where document text goes",
+      "data_intro": "What each AI feature sends, and where. Destinations follow the saved settings.",
+      "data_auto": "Automatic, for every new document",
+      "data_user": "When someone asks",
+      "data_local": "Always on this server",
+      "f_classify": "Classification",
+      "f_classify_what": "The first 2,000 characters, when the local result is below 80% confidence.",
+      "f_extract": "Field extraction",
+      "f_extract_what": "The first 4,000 characters, when patterns find too few fields.",
+      "f_ner": "Entity detection (LLM tier)",
+      "f_ner_what": "The first 8,000 characters, only if turned on in the NER tier tab.",
+      "f_ask": "Ask",
+      "f_ask_what": "The question, matching excerpts, the titles, folders and workspaces of documents in scope, and the recent conversation.",
+      "f_qa": "Document Q&A",
+      "f_qa_what": "The question, excerpts from that document, and the conversation.",
+      "f_translate": "Translate",
+      "f_translate_what": "The document's full text, up to 100,000 characters.",
+      "f_summarize": "Summarise",
+      "f_summarize_what": "The document's text.",
+      "local_what": "Text recognition (OCR), search embeddings and ranking, and built-in entity detection (spaCy) never send text out.",
+      "dest_local": "This server",
+      "dest_off": "Off",
+      "dest_blocked": "Not sent (switch off)",
+      "automatic": "Automatic AI may send document text to the provider",
+      "automatic_desc": "When off, classification and field extraction use local results only and the entity LLM tier is skipped. Documents the local models are unsure of stay unclassified for review. Ask, document Q&A, Translate and Summarise are not affected.",
+      "translation": "Translation",
+      "translation_desc": "Let people translate documents. When off, Translate is unavailable and requests are refused."
     },
     "anom": {
       "acknowledge": "Acknowledge",
@@ -3283,6 +3335,27 @@
       "threshold_note": "Vertical line marks the {{threshold}}s alert threshold. The {{threshold}}s baseline is also the debouncer's coalescing window — propagation latency below it is structural, not a sign of trouble.",
       "title": "Permission propagation lag"
     },
+    "pwpol": {
+      "admin_only": "Password policy is an administrator surface.",
+      "change_on_admin_set": "Users created with a password must choose their own at first sign-in",
+      "change_on_admin_set_hint": "The default for accounts an administrator creates with a password. It can be changed for each account when it is created.",
+      "description": "The rules every new password in this organization must meet: invitations, resets, password changes and passwords an administrator sets.",
+      "digit": "Require a number",
+      "first_signin_title": "First sign-in",
+      "load_failed": "Could not load the password policy.",
+      "lower": "Require a lowercase letter",
+      "min_length": "Minimum length",
+      "min_length_error": "Enter a whole number from {{min}} to {{max}}.",
+      "min_length_hint": "From {{min}} to {{max}} bytes. Most Arabic letters take two bytes, so they count double.",
+      "note": "A change applies to new passwords only. Passwords already set stay valid, and nobody is asked to change theirs.",
+      "rules_title": "Password rules",
+      "save": "Save policy",
+      "save_failed": "Could not save the password policy",
+      "saved": "Password policy saved",
+      "special": "Require a special character",
+      "special_hint": "One of <0>{{chars}}</0>",
+      "upper": "Require an uppercase letter"
+    },
     "rec": {
       "act_destroy": "Destroy",
       "act_permanent": "Permanent",
@@ -3536,7 +3609,18 @@
       "col_position": "Sync position",
       "col_status": "Status",
       "collapse": "Collapse",
+      "command": "Command",
+      "connect_agent_hint": "The dms-sync agent ships in the SeDoc release package. Add the -once flag to run a single cycle and exit.",
+      "connect_intro": "Run the sync agent on the machine to start mirroring. It checks SeDoc every 15 seconds, so changes flow both ways.",
+      "connect_key_hint": "Replace the key placeholder with an API key from <1>API keys</1> that has the scopes documents:read, documents:write and upload. Create it signed in as the user who registered this device — the server only accepts a device from its owner.",
+      "connect_title": "Connect {{device}}",
+      "connect_workspace_hint": "Replace the workspace placeholder with the ID of the workspace to mirror.",
+      "copied": "Copied",
+      "copy_command": "Copy command",
+      "copy_failed": "Could not copy",
+      "copy_id": "Copy device ID",
       "description": "Register and manage the headless clients that mirror folders to a device via selective sync.",
+      "device_id": "Device ID",
       "devices": "Devices",
       "expand": "Expand folder picker",
       "explainer": "Each device here is a <1>headless sync client</1> (the selective-sync agent) that mirrors a chosen set of folders down to a machine using a per-device cursor. This is the current sync surface. The native desktop drive / tray client — a mounted virtual drive with on-demand hydration — is a separate, deferred client and is not managed from this page. Register a device, pick the folders it should mirror, and revoke it to cut off access if the machine is lost or rotated.",
@@ -3736,8 +3820,8 @@
     "anomaly_reviewed": "Anomaly reviewed",
     "audit_esign_event": "Audit esign event",
     "audit_mcp_tool_invoked": "Audit mcp tool invoked",
-    "audit_qes_signed": "Audit qes signed",
-    "audit_qes_started": "Audit qes started",
+    "audit_qes_signed": "Qualified signature created",
+    "audit_qes_started": "Qualified signing started",
     "auth_api_key_issued": "Auth API key issued",
     "auth_api_key_revoked": "Auth API key revoked",
     "auth_login_failed": "Auth login failed",
@@ -3814,7 +3898,7 @@
     "notify_dsr_verify": "Notify dsr verify",
     "notify_report_ready": "Notify report ready",
     "notify_saved_search_match": "Notify saved search match",
-    "notify_signature_requested": "Notify signature requested",
+    "notify_signature_requested": "Signers asked to sign",
     "notify_task_assigned": "Notify task assigned",
     "notify_task_completed": "Notify task completed",
     "notify_task_due_soon": "Notify task due soon",
@@ -3894,7 +3978,9 @@
     "workspace_owner_transferred": "Workspace owner transferred",
     "workspace_updated": "Workspace updated",
     "signature_signed": "Signature recorded",
-    "notify_signature_completed": "Requester notified of signature"
+    "notify_signature_completed": "Requester notified of signature",
+    "signature_cancelled": "Signature request cancelled",
+    "notify_signature_cancelled": "Signers told of the cancellation"
   },
   "resource": {
     "annotation": "Annotation",
@@ -4437,7 +4523,9 @@
       "saved_search_matches": "New matches for \"{{name}}\"",
       "report_ready": "Report \"{{name}}\" is ready",
       "digest_one": "{{count, number}} new: {{kind}}",
-      "digest_other": "{{count, number}} new: {{kind}}"
+      "digest_other": "{{count, number}} new: {{kind}}",
+      "signature_cancelled": "Signature request cancelled",
+      "approval_cancelled": "Approval cancelled"
     },
     "body": {
       "document_ready": "\"{{file}}\" v{{n}} is ready.",
@@ -4457,7 +4545,11 @@
       "compliance_flagged": "Document {{id}} flagged with {{risk}} compliance risk: {{types}}",
       "redaction_failed": "The redaction on document {{id}} failed and was not applied. The document still contains the unredacted content. Reason: {{reason}}",
       "digest_more_one": "…and {{count, number}} more",
-      "digest_more_other": "…and {{count, number}} more"
+      "digest_more_other": "…and {{count, number}} more",
+      "sign_titled": "Please sign \"{{file}}\".",
+      "signature_cancelled": "The signature request for \"{{file}}\" was cancelled.",
+      "signature_cancelled_untitled": "A signature request was cancelled.",
+      "approval_cancelled": "\"{{file}}\" v{{n}} was added during review, so its approval was cancelled."
     },
     "action": {
       "view": "view",
@@ -4489,5 +4581,22 @@
     "stay": "Stay",
     "error": "Couldn't save {{sections}}. Try again.",
     "check": "Check {{section}}: {{reason}}"
+  },
+  "ai_notice": {
+    "ask": "Your question, matching excerpts and document titles are sent to <name>{{provider}} ({{model}})</name> to answer.",
+    "qa": "Your question and excerpts from this document are sent to <name>{{provider}} ({{model}})</name> to answer.",
+    "translate": "The document's full text is sent to <name>{{provider}} ({{model}})</name> to translate.",
+    "summarize": "The document's text is sent to <name>{{provider}} ({{model}})</name> to summarise.",
+    "local": "Document text stays on this server.",
+    "unknown": "Document text may be sent to the AI provider your administrator set up.",
+    "custom_provider": "an external AI service"
+  },
+  "signing": {
+    "send": {
+      "email_invalid": "Enter a valid email address, like name@example.com."
+    },
+    "sign": {
+      "not_signer": "This signature is for {{email}}. Sign in with that account, or open the link in the signature email."
+    }
   }
 }

@@ -32,11 +32,14 @@ vi.mock('@/hooks/useWebSocket', () => ({
 import { CommentsPanel } from '../CommentsPanel'
 
 type Wire = Record<string, unknown>
+// Real ids are UUIDs, and the wire format only recognises a 36-character one.
+const ALICE = '00000000-0000-4000-8000-000000000002'
+const BOB = '00000000-0000-4000-8000-000000000003'
 const comment = (over: Wire = {}): Wire => ({
   tenant_id: 't-1',
   id: 'c1',
   document_id: 'd1',
-  author_id: 'u-2',
+  author_id: ALICE,
   body: 'Please check clause 4',
   is_resolved: false,
   created_at: '2026-01-05T09:00:00Z',
@@ -83,8 +86,8 @@ beforeEach(() => {
       queries.push(new URL(request.url).searchParams.get('q') ?? '')
       return HttpResponse.json({
         users: [
-          { id: 'u-2', email: 'alice@example.com', display_name: 'Alice' },
-          { id: 'u-3', email: 'bob@example.com', display_name: 'Bob' },
+          { id: ALICE, email: 'alice@example.com', display_name: 'Alice' },
+          { id: BOB, email: 'bob@example.com', display_name: 'Bob' },
         ],
       })
     }),
@@ -194,7 +197,7 @@ describe('<CommentsPanel> composer', () => {
     expect(posted).toEqual([{ body: 'Only once' }])
   })
 
-  it('offers people to mention after an @, and inserts the wire token', async () => {
+  it('offers people to mention after an @, and shows the pick as @name, not the wire token', async () => {
     const user = userEvent.setup()
     renderWithProviders(panel())
     const input = await screen.findByTestId('new-comment-input')
@@ -202,7 +205,42 @@ describe('<CommentsPanel> composer', () => {
     const list = await screen.findByTestId('new-comment-mentions')
     expect(queries).toContain('al')
     await user.click(within(list).getByRole('button', { name: /Alice/ }))
-    expect(input).toHaveValue('Hey @[Alice](u-2) ')
+    expect(input).toHaveValue('Hey @Alice ')
+    expect((input as HTMLTextAreaElement).value).not.toContain(ALICE)
+  })
+
+  it('still posts the wire token, so the person is notified', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(panel())
+    const input = await screen.findByTestId('new-comment-input')
+    await user.type(input, '@al')
+    await user.click(within(await screen.findByTestId('new-comment-mentions')).getByRole('button', { name: /Alice/ }))
+    await user.type(input, 'please check the quote')
+    expect(input).toHaveValue('@Alice please check the quote')
+    await user.click(screen.getByTestId('new-comment-submit'))
+    await waitFor(() => expect(posted).toEqual([{ body: `@[Alice](${ALICE}) please check the quote` }]))
+  })
+
+  it('keeps the mention when text is typed before it, and drops it when its name is edited', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(panel())
+    const input = await screen.findByTestId('new-comment-input')
+    await user.type(input, '@al')
+    await user.click(within(await screen.findByTestId('new-comment-mentions')).getByRole('button', { name: /Alice/ }))
+    // Text typed in front of the mention leaves it a mention.
+    await user.type(input, 'Hi ', { initialSelectionStart: 0, initialSelectionEnd: 0 })
+    expect(input).toHaveValue('Hi @Alice ')
+    await user.click(screen.getByTestId('new-comment-submit'))
+    await waitFor(() => expect(posted).toEqual([{ body: `Hi @[Alice](${ALICE}) ` }]))
+    posted = []
+    await user.clear(input)
+    await user.type(input, '@al')
+    await user.click(within(await screen.findByTestId('new-comment-mentions')).getByRole('button', { name: /Alice/ }))
+    // The caret is after "@Alice ": edit the name's last letter away.
+    await user.type(input, '{Backspace}{Backspace}x')
+    expect(input).toHaveValue('@Alicx')
+    await user.click(screen.getByTestId('new-comment-submit'))
+    await waitFor(() => expect(posted).toEqual([{ body: '@Alicx' }]))
   })
 
   // C-M-10: the pattern was ASCII letters only, so an Arabic name closed the list at its first letter.
@@ -214,7 +252,7 @@ describe('<CommentsPanel> composer', () => {
     const list = await screen.findByTestId('new-comment-mentions')
     expect(queries).toContain('أح')
     await user.click(within(list).getByRole('button', { name: /Bob/ }))
-    expect(input).toHaveValue('مرحبا @[Bob](u-3) ')
+    expect(input).toHaveValue('مرحبا @Bob ')
   })
 })
 
@@ -270,8 +308,8 @@ describe('<CommentsPanel> threads', () => {
     server.use(
       http.get('*/api/v1/comments/c1/reactions', () =>
         HttpResponse.json([
-          { emoji: '👍', count: 2, users: [fixtures.userId, 'u-2'] },
-          { emoji: '🎉', count: 1, users: ['u-2'] },
+          { emoji: '👍', count: 2, users: [fixtures.userId, ALICE] },
+          { emoji: '🎉', count: 1, users: [ALICE] },
         ]),
       ),
     )
@@ -457,6 +495,20 @@ describe('<CommentsPanel> in Arabic', () => {
     expect(screen.getByTestId('new-comment-submit')).toHaveAccessibleName(c.submit)
     expect(await screen.findByTestId('resolve-c1')).toHaveTextContent(c.mark_resolved)
     expect(screen.getByRole('checkbox', { name: c.show_resolved })).toBeInTheDocument()
+  })
+
+  // QA 2026-11-07: "+971…" read "…971+" inside an Arabic sentence.
+  it('holds a phone number and an email in an Arabic comment left to right, mentions untouched', async () => {
+    document.documentElement.setAttribute('dir', 'rtl')
+    await i18n.changeLanguage('ar')
+    comments = [comment({ body: 'اتصل على +971 55 808 6462 أو sales@acme.ae' })]
+    renderWithProviders(panel())
+    const thread = await screen.findByTestId('thread-c1')
+    const p = [...thread.querySelectorAll('p')].find((el) => el.textContent?.startsWith('اتصل على'))
+    if (!p) throw new Error('the comment body is not shown')
+    expect([...p.querySelectorAll('bdi[dir="ltr"]')].map((b) => b.textContent)).toEqual(['+971 55 808 6462', 'sales@acme.ae'])
+    expect(p).toHaveTextContent('اتصل على +971 55 808 6462 أو sales@acme.ae')
+    document.documentElement.removeAttribute('dir')
   })
 
   it('shows the Arabic empty state', async () => {

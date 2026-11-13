@@ -20,6 +20,7 @@ const noResponse: Row[] = [
   ['no response, MFA', axiosNetworkFailure, 'mfa', 'network'],
   ['no response, reset', axiosNetworkFailure, 'reset', 'network'],
   ['no response, invite', axiosNetworkFailure, 'invite', 'network'],
+  ['no response, change', axiosNetworkFailure, 'change', 'network'],
   ['no response during a passkey post stays a network failure', axiosNetworkFailure, 'passkey', 'network'],
   ['NotAllowedError on passkey', domError('NotAllowedError'), 'passkey', 'passkey_cancelled'],
   ['NotAllowedError from the picker, on any flow', domError('NotAllowedError'), 'mfa', 'passkey_cancelled'],
@@ -43,6 +44,9 @@ const unauthorized: Row[] = [
   ['unsigned proxy on MFA', fail(401, b.gatewayUnsigned), 'mfa', 'server'],
   ['unsigned proxy on passkey', fail(401, b.gatewayUnsigned), 'passkey', 'server'],
   ['unsigned proxy on reset', fail(401, b.gatewayUnsigned), 'reset', 'server'],
+  // One generic 401 for an unknown, expired, used or burned change token (handler/password_change.go).
+  ['401 on change, a dead change token', fail(401, b.unauthorized), 'change', 'change_expired'],
+  ['unsigned proxy on change: an outage, not an expired sign-in', fail(401, b.gatewayUnsigned), 'change', 'server'],
 ]
 
 const forbidden: Row[] = [
@@ -65,6 +69,7 @@ const conflictAndGone: Row[] = [
   ['409 on an MFA start', fail(409, b.methodUnavailable), 'mfa', 'method_unavailable'],
   ['410 on reset', fail(410, b.resetGone), 'reset', 'reset_expired'],
   ['410 elsewhere', fail(410, b.resetGone), 'login', 'server'],
+  ['410 on change, which the handler never sends', fail(410, b.resetGone), 'change', 'server'],
 ]
 
 const limited: Row[] = [
@@ -74,6 +79,7 @@ const limited: Row[] = [
   ['IP limiter on passkey', fail(429, b.ipLimited), 'passkey', 'rate_limited'],
   ['IP limiter on reset', fail(429, b.ipLimited), 'reset', 'rate_limited'],
   ['IP limiter on invite', fail(429, b.ipLimited), 'invite', 'rate_limited'],
+  ['IP limiter on change', fail(429, b.ipLimited), 'change', 'rate_limited'],
   ['tenant limiter, JSON', fail(429, b.tenantLimited), 'login', 'rate_limited'],
   ['Kong, JSON', fail(429, b.kongLimited), 'login', 'rate_limited'],
 ]
@@ -88,6 +94,11 @@ const validation: Row[] = [
   ['reset: password length', fail(400, b.passwordLength), 'reset', 'password_policy'],
   ['reset: password mix', fail(400, b.passwordMix), 'reset', 'password_policy'],
   ['reset: a broken body', fail(400, b.invalidBody), 'reset', 'server'],
+  ['change: password length', fail(400, b.passwordLength), 'change', 'password_policy'],
+  ['change: password mix', fail(400, b.passwordMix), 'change', 'password_policy'],
+  // The same field and the same kind as a policy refusal: the page cannot tell them apart.
+  ['change: the temporary password reused', fail(400, b.passwordSameAsTemporary), 'change', 'password_policy'],
+  ['change: a broken body is our fault, not their password', fail(400, b.invalidBody), 'change', 'server'],
   ['login: a broken body', fail(400, b.invalidBody), 'login', 'server'],
   ['MFA: a broken body', fail(400, b.invalidBody), 'mfa', 'server'],
 ]
@@ -98,6 +109,7 @@ const serverFaults: Row[] = [
   ['500 on MFA', fail(500, b.internal), 'mfa', 'server'],
   ['500 on reset', fail(500, b.internal), 'reset', 'server'],
   ['500 on invite', fail(500, b.internal), 'invite', 'server'],
+  ['500 on change', fail(500, b.internal), 'change', 'server'],
   ['502 with an empty body from the edge', fail(502, ''), 'login', 'server'],
 ]
 
@@ -158,6 +170,7 @@ const ENGLISH: Record<Exclude<AuthErrorKind, 'rate_limited'>, string> = {
   code_invalid: "That code didn't work. Check it and try again.",
   method_unavailable: "That method isn't available right now. Choose another.",
   reset_expired: 'This reset link has expired or was already used.',
+  change_expired: 'This sign-in has expired. Sign in again.',
   invite_invalid: 'This activation link is invalid, expired or already used. Ask your administrator for help.',
   password_policy: "That password doesn't meet the rules below.",
   server: "SeDoc couldn't sign you in right now. Try again in a moment.",
@@ -186,6 +199,10 @@ describe('authReference', () => {
     const unknown = shown(fail(401, b.unauthorized), 'reset')
     expect(unknown).toEqual(shown(fail(410, b.resetGone), 'reset'))
     expect(unknown).toEqual({ kind: 'reset_expired', reference: null })
+  })
+
+  it('shows the same for every bad change token: the one generic 401', () => {
+    expect(shown(fail(401, b.unauthorized), 'change')).toEqual({ kind: 'change_expired', reference: null })
   })
 
   const otherKinds = [...Object.keys(ENGLISH), 'rate_limited'].filter((k) => k !== 'server') as AuthErrorKind[]

@@ -957,8 +957,8 @@ func (s *Service) ingestSignedDocument(ctx context.Context, tenantID, requestID,
 		}
 		evt := database.NewOutboxEvent(tenantUUID, subjectSignatureCompleted,
 			"signature_request", reqUUID, completedPayload)
-		if err := s.outbox.Insert(ctx, tx, evt); err != nil {
-			return err
+		if insErr := s.outbox.Insert(ctx, tx, evt); insErr != nil {
+			return insErr
 		}
 		return s.insertCompletionNotice(ctx, tx, tenantUUID, reqUUID, existing)
 	})

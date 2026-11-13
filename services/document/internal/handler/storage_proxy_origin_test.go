@@ -48,7 +48,7 @@ func TestStorageProxy_ClientCannotClaimTheSigningOrigin(t *testing.T) {
 	user := auth.UserInfo{ID: uuid.New(), TenantID: uuid.New(), Role: "member"}
 	for _, path := range []string{"/api/v1/storage/uploads/initiate", "/api/v1/storage/uploads/" + uuid.NewString() + "/complete"} {
 		body := `{"filename":"a.pdf","size_bytes":10,"x-upload-origin":"signature","upload_origin":"signature"}`
-		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
 		r = r.WithContext(auth.WithUser(r.Context(), user))
 		r.Header.Set("Grpc-Metadata-"+middleware.UploadOriginMetadataKey, middleware.UploadOriginSignature)
 		r.Header.Set(middleware.UploadOriginMetadataKey, middleware.UploadOriginSignature)

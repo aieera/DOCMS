@@ -4,14 +4,28 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 )
+
+// Stamped at release time: -ldflags "-X main.version=... -X main.commit=..."
+// (the repo Makefile and scripts/release-dms-sync.sh both do this).
+var (
+	version = "dev"
+	commit  = "none"
+)
+
+// versionLine is what -version prints; support asks for it first.
+func versionLine() string {
+	return "dms-sync " + version + " (" + commit + ") " + runtime.GOOS + "/" + runtime.GOARCH
+}
 
 func main() {
 	var (
@@ -23,8 +37,13 @@ func main() {
 		device    = flag.String("device", hostname(), "device display name (for conflicted-copy labels)")
 		interval  = flag.Duration("interval", 15*time.Second, "poll interval")
 		once      = flag.Bool("once", false, "run one sync cycle and exit")
+		showVer   = flag.Bool("version", false, "print the version and exit")
 	)
 	flag.Parse()
+	if *showVer {
+		fmt.Println(versionLine())
+		return
+	}
 	if *key == "" || *dir == "" || *workspace == "" {
 		log.Fatal("dms-sync: -key, -dir and -workspace are required (see -help)")
 	}
@@ -105,10 +124,27 @@ func (a *agent) cycle(ctx context.Context) error {
 func (a *agent) pull(ctx context.Context) (map[string]Remote, error) {
 	remote := map[string]Remote{}
 	cursor := a.state.Cursor
+	selection := a.state.Selection
+	restarted := false
 	for {
 		d, err := a.client.Delta(ctx, a.ws, a.deviceID, cursor)
 		if err != nil {
 			return nil, err
+		}
+		// The device's selective-sync folder set changed since the cursor was
+		// issued: folders that just joined the set hold rows older than the
+		// cursor, which the server would never send again. Start over from an
+		// empty cursor (once). Files already mirrored come back at the version
+		// we hold, so the re-pull is metadata only; files outside the new set
+		// are left on disk untouched.
+		if !restarted && d.Selection != selection {
+			restarted = true
+			selection = d.Selection
+			if cursor != "" {
+				log.Printf("dms-sync: selective-sync folders changed on the server; re-scanning from the start")
+				cursor = ""
+				continue
+			}
 		}
 		for _, ch := range d.Changes {
 			switch ch.Kind {
@@ -144,6 +180,7 @@ func (a *agent) pull(ctx context.Context) (map[string]Remote, error) {
 		}
 	}
 	a.state.Cursor = cursor
+	a.state.Selection = selection
 	return remote, nil
 }
 

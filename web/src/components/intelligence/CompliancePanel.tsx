@@ -20,6 +20,7 @@ import { useAppMutation } from '@/hooks/useAppMutation'
 import { formatDateTime, formatNumber, formatRelativeTime } from '@/lib/formatters'
 import { refusalMessage } from '@/lib/refusals'
 import type { DotTone } from '@/lib/tones'
+import { BidiText } from '@/components/shared/BidiText'
 
 interface Props {
   documentId: string
@@ -224,7 +225,7 @@ function FindingRow({
       {expanded && (
         <div className="mt-2 rounded-lg bg-muted px-3 py-2 text-xs">
           <div className="mb-2 font-medium text-muted-foreground">{t('viewer.findings.sample')}</div>
-          <div dir="auto" className="font-mono break-words text-foreground">{f.sample_context || '—'}</div>
+          <div dir="auto" className="font-mono break-words text-foreground">{f.sample_context ? <BidiText text={f.sample_context} /> : '—'}</div>
           {f.remediation_status === 'open' ? (
             <div className="mt-3 flex flex-wrap gap-2">
               <Button size="sm" variant="outline" disabled={busy} onClick={() => onReview('acknowledged')}>

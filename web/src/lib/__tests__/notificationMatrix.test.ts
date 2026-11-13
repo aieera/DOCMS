@@ -33,10 +33,13 @@ const forEvent = (cells: PrefCell[], event: string) => cells.filter((c) => c.eve
 const shape = (cells: PrefCell[]) =>
   Object.fromEntries(cells.map((c) => [c.channel, c.is_enabled]))
 
+// Rows beyond the design canvas: the signature notices the server sends.
+const EXTRA_ROWS = ['signature.completed', 'signature.cancelled']
+
 describe('MATRIX_EVENTS', () => {
   it('is the API list, one list, in canvas order', () => {
     expect(MATRIX_EVENTS).toBe(EVENT_TYPES)
-    expect((MATRIX_EVENTS as readonly string[]).filter((e) => e !== 'signature.completed')).toEqual([
+    expect((MATRIX_EVENTS as readonly string[]).filter((e) => !EXTRA_ROWS.includes(e))).toEqual([
       'comment.mention',
       'comment.reply',
       'task.mention',

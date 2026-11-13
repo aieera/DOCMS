@@ -16,8 +16,11 @@ import (
 // change table. Device rows only track the client's cursor + selective-sync set.
 type SyncRepository interface {
 	// Delta pages the feed for one reader: rows outside the reader's set
-	// are filtered in SQL, so keyset pagination stays exact.
-	Delta(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, workspaceID *uuid.UUID, token string, limit int, reader SyncReader) ([]model.SyncChange, string, bool, error)
+	// are filtered in SQL, so keyset pagination stays exact. A non-empty
+	// selected set (a device's selective-sync folders) further narrows the
+	// feed to those folders' subtrees, plus the selected folders' ancestors
+	// as folder rows only so a client can rebuild full paths.
+	Delta(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, workspaceID *uuid.UUID, token string, limit int, reader SyncReader, selected []uuid.UUID) ([]model.SyncChange, string, bool, error)
 
 	// DocSensitivity returns the classification inputs for the given
 	// documents (deleted rows included) so the service can apply the
@@ -83,7 +86,7 @@ func SyncCursorEncode(t time.Time, id uuid.UUID) string {
 	return encodeCursor(cursor{Sort: "sync", Time: t, ID: id})
 }
 
-func (r *syncRepo) Delta(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, workspaceID *uuid.UUID, token string, limit int, reader SyncReader) (changes []model.SyncChange, nextToken string, more bool, err error) {
+func (r *syncRepo) Delta(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, workspaceID *uuid.UUID, token string, limit int, reader SyncReader, selected []uuid.UUID) (changes []model.SyncChange, nextToken string, more bool, err error) {
 	limit = clampPageSize(limit)
 	var curTime *time.Time
 	var curID uuid.UUID
@@ -110,6 +113,11 @@ func (r *syncRepo) Delta(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, wor
 			             WHERE fg.tenant_id = f.tenant_id AND fg.folder_id = f.id
 			               AND ((fg.grantee_type = 'user'  AND fg.grantee_id = $7)
 			                 OR (fg.grantee_type = 'group' AND fg.grantee_id = ANY($8::uuid[])))))
+			  AND (cardinality($9::uuid[]) = 0
+			       OR EXISTS (
+			            SELECT 1 FROM folders sf
+			             WHERE sf.tenant_id = f.tenant_id AND sf.id = ANY($9::uuid[])
+			               AND (f.path <@ sf.path OR sf.path <@ f.path)))
 			UNION ALL
 			SELECT 'document'::text AS kind, d.id, d.updated_at, (d.deleted_at IS NOT NULL) AS is_deleted,
 			       d.folder_id AS parent, d.title AS name, ''::text AS path,
@@ -126,12 +134,17 @@ func (r *syncRepo) Delta(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, wor
 			             WHERE fg.tenant_id = d.tenant_id AND fg.folder_id = d.folder_id
 			               AND ((fg.grantee_type = 'user'  AND fg.grantee_id = $7)
 			                 OR (fg.grantee_type = 'group' AND fg.grantee_id = ANY($8::uuid[])))))
+			  AND (cardinality($9::uuid[]) = 0
+			       OR EXISTS (
+			            SELECT 1 FROM folders sf
+			             WHERE sf.tenant_id = d.tenant_id AND sf.id = ANY($9::uuid[])
+			               AND pf.path <@ sf.path))
 		) u
 		WHERE ($3::timestamptz IS NULL OR (u.updated_at, u.id) > ($3, $4))
 		ORDER BY u.updated_at ASC, u.id ASC
 		LIMIT $5`,
 		tenantID, workspaceID, curTime, curID, limit+1,
-		reader.All, reader.UserID, uuidSlice(reader.Groups))
+		reader.All, reader.UserID, uuidSlice(reader.Groups), uuidSlice(selected))
 	if err != nil {
 		return nil, "", false, mapPgError(err)
 	}

@@ -1,7 +1,8 @@
-// ADR 0084 — global CommandPalette autocomplete journey.
+// ADR 0084 — global search autocomplete journey (the header search field and its dropdown).
 //
 // Mocks /search/suggest and asserts:
-//   - Cmd+K opens the palette; Esc closes it
+//   - clicking the field, or Ctrl+K, opens a dropdown directly under it (no dialog);
+//     Esc closes it and keeps focus, a second Esc leaves the field
 //   - typing a 2-char prefix triggers a /suggest fetch
 //   - the four groups (Recent, Documents, Tags, People) render with
 //     the right counts + icons
@@ -45,21 +46,59 @@ test.describe('Journey 40 — Global autocomplete', () => {
 
     await page.goto('/login')
     await signInWithPassword(page, { email: 'alice@example.com', password: 'correct-horse-battery-staple' })
-    // Land on dashboard so Cmd+K is available globally.
+    // Land on the dashboard: the header (and its search field) is on every page of the shell.
     await page.waitForURL((url) => !url.pathname.includes('/login'))
   })
 
-  test('Cmd+K opens palette; navigation group visible without typing', async ({ page }) => {
-    await page.keyboard.press('Control+k')
-    await expect(page.getByTestId('command-palette')).toBeVisible()
+  test('clicking the field opens a dropdown right under it, not a dialog; Esc closes it and keeps focus', async ({ page }) => {
+    const field = page.getByTestId('header-search-input')
+    await field.click()
+    const dropdown = page.getByTestId('search-dropdown')
+    await expect(dropdown).toBeVisible()
     await expect(page.getByTestId('suggest-group-nav')).toBeVisible()
     // Search-driven groups absent before the user types.
     await expect(page.getByTestId('suggest-group-documents')).toHaveCount(0)
-    // Esc closes, on the first press: the palette handles Escape itself, once
-    // focus is in it (the dialog moves focus to the input as it opens).
-    await expect(page.getByTestId('command-palette-input')).toBeFocused()
+
+    // No popup: no dialog, no backdrop, the field is the only text input and holds focus.
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(field).toBeFocused()
+    await expect(field).toHaveAttribute('aria-expanded', 'true')
+
+    // Directly under the bar, its start edge on the bar's, at least as wide as the bar.
+    const bar = (await page.getByTestId('header-search-bar').boundingBox())!
+    const box = (await dropdown.boundingBox())!
+    expect(box.y).toBeGreaterThanOrEqual(bar.y + bar.height)
+    expect(box.y - (bar.y + bar.height)).toBeLessThan(16)
+    expect(Math.abs(box.x - bar.x)).toBeLessThanOrEqual(1)
+    expect(box.width).toBeGreaterThanOrEqual(bar.width - 1)
+    expect(box.width).toBeLessThanOrEqual(561)
+    const vw = page.viewportSize()!.width
+    expect(box.x + box.width).toBeLessThanOrEqual(vw)
+
+    // Not modal: the page behind is neither inert nor hidden from assistive technology.
+    await expect(page.locator('body')).not.toHaveCSS('pointer-events', 'none')
+    await expect(page.locator('[aria-hidden="true"] [data-testid="app-sidebar"]')).toHaveCount(0)
+
+    // Esc closes, on the first press, and the focus stays in the field; a second Esc leaves it.
     await page.keyboard.press('Escape')
-    await expect(page.getByTestId('command-palette')).toHaveCount(0)
+    await expect(dropdown).toHaveCount(0)
+    await expect(field).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(field).not.toBeFocused()
+  })
+
+  test('Ctrl+K focuses the field and opens the dropdown from anywhere', async ({ page }) => {
+    await page.keyboard.press('Control+k')
+    await expect(page.getByTestId('header-search-input')).toBeFocused()
+    await expect(page.getByTestId('search-dropdown')).toBeVisible()
+    await expect(page.getByTestId('suggest-group-nav')).toBeVisible()
+  })
+
+  test('a click outside closes the dropdown', async ({ page }) => {
+    await page.getByTestId('header-search-input').click()
+    await expect(page.getByTestId('search-dropdown')).toBeVisible()
+    await page.getByRole('main').click({ position: { x: 5, y: 5 } })
+    await expect(page.getByTestId('search-dropdown')).toHaveCount(0)
   })
 
   test('typing 2+ chars fetches /suggest and renders all four groups', async ({ page }) => {
@@ -81,8 +120,7 @@ test.describe('Journey 40 — Global autocomplete', () => {
       })
     })
 
-    await page.keyboard.press('Control+k')
-    await page.getByTestId('command-palette-input').fill('acm')
+    await page.getByTestId('header-search-input').fill('acm')
 
     // Recent comes first per §7.5 ordering.
     await expect(page.getByTestId('suggest-group-recent')).toBeVisible()
@@ -115,8 +153,7 @@ test.describe('Journey 40 — Global autocomplete', () => {
         body: JSON.stringify({ documents: [], tags: [], people: [], recent: [] }),
       })
     })
-    await page.keyboard.press('Control+k')
-    await page.getByTestId('command-palette-input').fill('a')
+    await page.getByTestId('header-search-input').fill('a')
     // Wait a beat to make sure no fetch fired despite the keystroke.
     await page.waitForTimeout(400)
     expect(fetchCount).toBe(0)
@@ -147,8 +184,7 @@ test.describe('Journey 40 — Global autocomplete', () => {
       }),
     )
 
-    await page.keyboard.press('Control+k')
-    await page.getByTestId('command-palette-input').fill('urg')
+    await page.getByTestId('header-search-input').fill('urg')
     await page.getByTestId('suggest-tag-urgent').click()
 
     // The router serialises an array search param as JSON (tag=["urgent"]).
@@ -173,9 +209,8 @@ test.describe('Journey 40 — Global autocomplete', () => {
       })
     })
 
-    await page.keyboard.press('Control+k')
-    await page.getByTestId('command-palette-input').fill('zzz')
-    // Loading flicker — palette shows the input but no "no matches" yet.
+    await page.getByTestId('header-search-input').fill('zzz')
+    // Loading flicker — the dropdown shows its rows but no "no matches" yet.
     await expect(page.getByText(/No matches/i)).toHaveCount(0)
 
     // After the response settles, the empty state surfaces.

@@ -53,7 +53,13 @@ import (
 //     dict comparison alone never covers a stream: that is where page
 //     content, images and form XObjects live);
 //   - /Annots and /Fields only grow, and every added entry is a
-//     signature field or a widget of one.
+//     signature field or a widget of one;
+//   - a signature field that paints on the page (an appearance and a
+//     rectangle with area), added or given its appearance after signing,
+//     is signed by a later signature whose signed range contains it.
+//     Otherwise it can draw anything over the signed page: that one change
+//     is reported on its own (errVisibleFieldAdded), when nothing else is
+//     wrong.
 //
 // New objects are not inspected: they can only change the document if an
 // existing object is changed to reference them, and those changes are
@@ -238,11 +244,16 @@ type revIndex struct {
 	inflated   int
 	packedDone bool
 	packedErr  error
+
+	// sigs are the document's signatures: a field added after signing may
+	// paint on the page only when one of them signed it (coveredBySignature).
+	sigs []signatureBlock
 }
 
 func (d *parsedDoc) revisions(ctx context.Context) *revIndex {
 	if d.rev == nil {
 		d.rev = buildRevIndex(ctx, d.Bytes)
+		d.rev.sigs = d.Signatures
 	}
 	d.rev.ctx = ctx
 	return d.rev
@@ -708,6 +719,10 @@ func laterRevisionsAllowed(ctx context.Context, doc *parsedDoc, from int) error 
 	if err := ix.dssRefsAllowed(ctx, raw, rc, root, from); err != nil {
 		return err
 	}
+	// A visible signature field added unsigned is its own verdict, reported
+	// only when nothing else changed: the walk goes on, and any other change
+	// it finds is returned instead.
+	var overlay error
 	seen := map[int]bool{}
 	for _, d := range tail {
 		if seen[d.off] {
@@ -728,10 +743,22 @@ func laterRevisionsAllowed(ctx context.Context, doc *parsedDoc, from int) error 
 			return fmt.Errorf("later revision redefines object %d, and the signed cross-reference does not name its last definition", d.num)
 		}
 		if err := ix.redefinitionAllowed(raw, rc, d.num, prevOff, d.off, from); err != nil {
+			if errors.Is(err, errVisibleFieldAdded) {
+				overlay = cmpOr(overlay, err)
+				continue
+			}
 			return err
 		}
 	}
-	return nil
+	return overlay
+}
+
+// cmpOr returns the first non-nil error.
+func cmpOr(a, b error) error {
+	if a != nil {
+		return a
+	}
+	return b
 }
 
 // signedXref is what a reader resolved in the signed revision.
@@ -983,6 +1010,11 @@ func (ix *revIndex) redefinitionAllowed(raw []byte, rc *revCtx, num, prevOff, cu
 		if !equalExcept(prev, cur, "/V", "/AP", "/Rect", "/F", "/P") {
 			return fmt.Errorf("later revision changes signature field %d beyond signing it", num)
 		}
+		// Those keys may change only to sign the field: painting it unsigned
+		// is the overlay (S-12 follow-up, owner decision 6).
+		if !equalExcept(prev, cur) && ix.paints(raw, cur) && !ix.coveredBySignature(raw, ix.fieldValue(raw, cur), curOff) {
+			return fmt.Errorf("%w: signature field %d now paints on the page unsigned", errVisibleFieldAdded, num)
+		}
 		return nil
 	case pt == "/Page" && ct == "/Page":
 		if !equalExcept(prev, cur, "/Annots") {
@@ -1178,27 +1210,176 @@ func (ix *revIndex) listGrowsWithSigFields(raw []byte, pv, cv pdfValue, key stri
 		}
 		was[r] = true
 	}
+	// Every added entry is checked for the hard refusals first; a visible
+	// unsigned one (the overlay) is returned only when none applies.
+	var overlay error
 	for _, r := range cur {
 		if was[r] {
 			continue
 		}
-		d := ix.latestDict(raw, r)
+		off, d := ix.latestDef(raw, r)
 		if d == nil {
 			return fmt.Errorf("later revision adds unreadable object %d to %s", r, key)
 		}
-		if isSigField(d) {
+		if !isSigField(d) && !ix.isSigWidget(raw, d) {
+			return fmt.Errorf("later revision adds non-signature object %d to %s", r, key)
+		}
+		if overlay == nil && ix.paints(raw, d) && !ix.coveredBySignature(raw, ix.fieldValue(raw, d), off) {
+			overlay = fmt.Errorf("%w: object %d added to %s", errVisibleFieldAdded, r, key)
+		}
+	}
+	return overlay
+}
+
+// errVisibleFieldAdded is the one later-revision change the report names on
+// its own: a signature field (or a widget of one) that paints on the page,
+// added or given its appearance after signing, which no later signature
+// signed. Anything can be drawn in such an appearance, over the signed page,
+// so it is never intact; but nothing else changed, and the report says
+// exactly that ("visible_field_added_after_signing").
+var errVisibleFieldAdded = errors.New("a visible signature field was added after signing")
+
+// isSigWidget reports whether d is a widget annotation whose parent is a
+// signature field.
+func (ix *revIndex) isSigWidget(raw []byte, d *pdfValue) bool {
+	if d.nameOf("/Subtype") != "/Widget" {
+		return false
+	}
+	p, ok := d.dict["/Parent"]
+	if !ok || p.kind != 'r' {
+		return false
+	}
+	return isSigField(ix.latestDict(raw, p.ref))
+}
+
+// latestDef returns the offset and dict of an object's last definition.
+func (ix *revIndex) latestDef(raw []byte, num int) (int, *pdfValue) {
+	off, ok := ix.lastDefBefore(num, len(raw)+1)
+	if !ok {
+		return 0, nil
+	}
+	return off, ix.dictAt(raw, num, off)
+}
+
+// paints reports whether a field or widget draws on the page: it has an
+// appearance that draws something, and its rectangle is not provably empty.
+// An absent or unreadable /Rect counts as painting, and so does a hidden
+// flag: a later update may clear the flag, and viewers differ on honouring
+// it.
+func (ix *revIndex) paints(raw []byte, d *pdfValue) bool {
+	ap, ok := d.dict["/AP"]
+	if !ok || (ap.kind == 'k' && ap.canon == "null") {
+		return false
+	}
+	return !emptyRect(d.dict["/Rect"]) && !ix.blankAppearance(raw, ap)
+}
+
+// blankAppearance reports whether an /AP dictionary provably draws nothing:
+// every appearance in it (normal, rollover, down; a stream, or a dictionary
+// of appearance states) is a stream whose body is only white space, with a
+// /Length that lands on endstream. Anything else, a filter on the body
+// included, counts as drawing: the check fails closed.
+func (ix *revIndex) blankAppearance(raw []byte, ap pdfValue) bool { //nolint:gocritic // hugeParam: callers pass non-addressable map entries (dict[key])
+	d := ix.resolveDict(raw, ap, len(raw)+1)
+	if d == nil || len(d.dict) == 0 {
+		return false
+	}
+	blankStream := func(v pdfValue) bool {
+		if v.kind != 'r' {
+			return false
+		}
+		_, s := ix.latestDef(raw, v.ref)
+		return s != nil && s.stream && s.spanOK && len(bytes.TrimFunc(s.body, isPDFWhiteRune)) == 0
+	}
+	for _, v := range d.dict {
+		if blankStream(v) {
 			continue
 		}
-		if d.nameOf("/Subtype") == "/Widget" {
-			if p, ok := d.dict["/Parent"]; ok && p.kind == 'r' {
-				if parent := ix.latestDict(raw, p.ref); parent != nil && isSigField(parent) {
-					continue
-				}
+		states := ix.resolveDict(raw, v, len(raw)+1)
+		if states == nil || states.stream || len(states.dict) == 0 {
+			return false
+		}
+		for _, sv := range states.dict {
+			if !blankStream(sv) {
+				return false
 			}
 		}
-		return fmt.Errorf("later revision adds non-signature object %d to %s", r, key)
 	}
-	return nil
+	return true
+}
+
+// emptyRect reports whether v is a direct [x1 y1 x2 y2] with no area.
+func emptyRect(v pdfValue) bool { //nolint:gocritic // hugeParam: callers pass non-addressable map entries (dict[key])
+	if v.kind != 'a' || len(v.items) != 4 {
+		return false
+	}
+	var n [4]float64
+	for i, it := range v.items {
+		f, err := strconv.ParseFloat(it.canon, 64)
+		if it.kind != 'N' || err != nil {
+			return false
+		}
+		n[i] = f
+	}
+	return n[0] == n[2] || n[1] == n[3]
+}
+
+// fieldValue returns a field's /V, or for a widget (or kid field) without
+// one, its parent's: the value is inherited down the field tree.
+func (ix *revIndex) fieldValue(raw []byte, d *pdfValue) pdfValue {
+	if v, ok := d.dict["/V"]; ok {
+		return v
+	}
+	if p, ok := d.dict["/Parent"]; ok && p.kind == 'r' {
+		if parent := ix.latestDict(raw, p.ref); parent != nil {
+			return parent.dict["/V"]
+		}
+	}
+	return pdfValue{}
+}
+
+// coveredBySignature reports whether v, a field's value, is a signature of
+// this document whose signed range contains the definition at off: then that
+// signer signed the field's appearance, and the field is a later signature,
+// not an overlay. The value must be a /Type /Sig dictionary, so the verifier
+// found and checks it as a signature of its own, and its /ByteRange must be
+// one of those signatures', with the gap exactly its /Contents.
+func (ix *revIndex) coveredBySignature(raw []byte, v pdfValue, off int) bool { //nolint:gocritic // hugeParam: callers pass non-addressable map entries (dict[key])
+	sig := ix.resolveDict(raw, v, len(raw)+1)
+	if sig == nil || sig.nameOf("/Type") != "/Sig" {
+		return false
+	}
+	br, ok := byteRangeOf(sig.dict["/ByteRange"])
+	if !ok {
+		return false
+	}
+	at := int64(off)
+	for i := range ix.sigs {
+		s := &ix.sigs[i]
+		if s.Unreadable != nil || s.ByteRange != br || !gapIsContents(raw, s) {
+			continue
+		}
+		if at < br[1] || (at >= br[2] && at < br[2]+br[3]) {
+			return true
+		}
+	}
+	return false
+}
+
+// byteRangeOf reads a direct /ByteRange array of four integers.
+func byteRangeOf(v pdfValue) ([4]int64, bool) { //nolint:gocritic // hugeParam: callers pass non-addressable map entries (dict[key])
+	var br [4]int64
+	if v.kind != 'a' || len(v.items) != 4 {
+		return br, false
+	}
+	for i, it := range v.items {
+		n, ok := intOf(it)
+		if !ok {
+			return br, false
+		}
+		br[i] = int64(n)
+	}
+	return br, true
 }
 
 // refsOf returns the object numbers of an absent value or an array of

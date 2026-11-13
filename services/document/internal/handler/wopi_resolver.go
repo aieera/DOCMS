@@ -84,26 +84,37 @@ func NewDBWOPIResolver(
 // identityCtx rebuilds the request-scoped caller identity from the WOPI
 // claims. WOPI calls arrive from the editor with no session cookie, so
 // the normal SessionAuth middleware never fires; the HMAC token is the
-// auth boundary and its claims are the caller. D-12: the identity must be
-// the same shape SessionAuth produces — the user's current role and status
-// (re-read from users; the token's role is only a fallback when no pool is
-// wired), and the user's group memberships (loaded here, inside
-// the tenant transaction, so the FORCE-RLS group_members table is read
-// under the tenant policy) — or every policy check treats a group- or
-// role-entitled editor as a bare member and the editor 404s.
+// auth boundary and its claims are the caller.
 func (res *DBWOPIResolver) identityCtx(ctx context.Context, c *WOPIClaims) (context.Context, error) {
+	u, err := loadActingUser(ctx, res.pool, c.TenantID, c.UserID, c.Role)
+	if err != nil {
+		return nil, err
+	}
+	return auth.WithUser(ctx, u), nil
+}
+
+// loadActingUser builds the identity of a user that a trusted caller acts
+// for without a session: a WOPI token's user, or the editing user that the
+// collaboration service names for a note's automatic save. D-12: it must be
+// the same shape SessionAuth produces — the user's current role and status
+// (re-read from users; fallbackRole is used only when no pool is wired), and
+// the user's group memberships (loaded inside the tenant transaction, so the
+// FORCE-RLS group_members table is read under the tenant policy) — or every
+// policy check treats a group- or role-entitled editor as a bare member.
+// A user who does not exist or is not active is errWOPIUserInactive.
+func loadActingUser(ctx context.Context, pool *pgxpool.Pool, tenantID, userID uuid.UUID, fallbackRole string) (auth.UserInfo, error) {
 	var groups []uuid.UUID
-	role := c.Role
-	if res.pool != nil {
-		err := database.WithTenantTx(ctx, res.pool, c.TenantID, func(tx pgx.Tx) error {
-			// The token is a 1 h bearer credential; the user behind it must
-			// still exist and be active, and the CURRENT role applies (a
-			// demotion or suspension takes effect immediately).
+	role := fallbackRole
+	if pool != nil {
+		err := database.WithTenantTx(ctx, pool, tenantID, func(tx pgx.Tx) error {
+			// The caller's user must still exist and be active, and the
+			// CURRENT role applies (a demotion or suspension takes effect
+			// immediately).
 			var status, current string
 			if err := tx.QueryRow(ctx, `
 				SELECT status, role FROM users
 				 WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`,
-				c.TenantID, c.UserID).Scan(&status, &current); err != nil {
+				tenantID, userID).Scan(&status, &current); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return errWOPIUserInactive
 				}
@@ -115,7 +126,7 @@ func (res *DBWOPIResolver) identityCtx(ctx context.Context, c *WOPIClaims) (cont
 			role = current
 			rows, err := tx.Query(ctx,
 				`SELECT group_id FROM group_members WHERE tenant_id = $1 AND user_id = $2`,
-				c.TenantID, c.UserID)
+				tenantID, userID)
 			if err != nil {
 				return err
 			}
@@ -130,13 +141,13 @@ func (res *DBWOPIResolver) identityCtx(ctx context.Context, c *WOPIClaims) (cont
 			return rows.Err()
 		})
 		if err != nil {
-			return nil, fmt.Errorf("load wopi caller groups: %w", err)
+			return auth.UserInfo{}, fmt.Errorf("load wopi caller groups: %w", err)
 		}
 	}
-	return auth.WithUser(ctx, auth.UserInfo{ID: c.UserID, TenantID: c.TenantID, Role: role, Groups: groups}), nil
+	return auth.UserInfo{ID: userID, TenantID: tenantID, Role: role, Groups: groups}, nil
 }
 
-// errWOPIUserInactive: the token's user no longer exists or is not active.
+// errWOPIUserInactive: the acting user no longer exists or is not active.
 var errWOPIUserInactive = errors.New("wopi: user is not active")
 
 // wopiVersionRow is the joined (document, version) view every operation
@@ -389,28 +400,73 @@ func (res *DBWOPIResolver) saveVersion(parent context.Context, claims *WOPIClaim
 	return nil
 }
 
-// uploadBlob pushes the bytes through the storage service pipeline:
-// InitiateUpload (permission + dedup) → direct S3 put at the returned
-// coordinates → CompleteUpload (hash verify, MIME sniff, virus scan,
-// envelope encryption, content_blobs row). On a dedup hit the existing
-// blob is reused and no bytes move.
+// uploadBlob pushes the edited bytes through the storage service pipeline
+// (storeVersionBlob), scoped to the document being edited.
 func (res *DBWOPIResolver) uploadBlob(ctx context.Context, claims *WOPIClaims, row *wopiVersionRow, sha string, data []byte) (uuid.UUID, error) {
+	return storeVersionBlob(ctx, blobStore{pool: res.pool, s3: res.s3, storage: res.storage}, blobUpload{
+		TenantID:   claims.TenantID,
+		UserID:     claims.UserID,
+		DocumentID: row.DocID,
+		RegionPin:  row.RegionPin,
+		Filename:   wopiFileName(row.Title, row.MimeType),
+		MimeType:   row.MimeType,
+		SHA256:     sha,
+		Data:       data,
+	})
+}
+
+// blobStore is what a server-side version write needs to store bytes.
+type blobStore struct {
+	pool    *pgxpool.Pool
+	s3      *pkgstorage.S3Client
+	storage sedocv1.StorageServiceClient
+}
+
+// blobUpload is one server-side upload: who, for which document, and what.
+type blobUpload struct {
+	TenantID, UserID, DocumentID uuid.UUID
+	RegionPin                    string
+	Filename, MimeType           string
+	// ObjectContentType is the object's Content-Type in the bucket, when it
+	// differs from MimeType (a text type with its charset). Empty = MimeType.
+	ObjectContentType string
+	SHA256            string
+	Data              []byte
+}
+
+// storeVersionBlob is the server-side upload core shared by the office
+// save-backs and the note saves: InitiateUpload (permission + dedup) →
+// direct S3 put at the returned coordinates → CompleteUpload (hash verify,
+// MIME sniff, virus scan, envelope encryption, content_blobs row). On a
+// dedup hit the existing blob is reused and no bytes move. Errors from the
+// storage service come back as they are (gRPC status errors).
+func storeVersionBlob(ctx context.Context, st blobStore, up blobUpload) (uuid.UUID, error) {
 	md := metadata.Pairs(
-		middleware.TenantMetadataKey, claims.TenantID.String(),
-		"x-user-id", claims.UserID.String(),
+		middleware.TenantMetadataKey, up.TenantID.String(),
+		"x-user-id", up.UserID.String(),
 		// Scope the storage-side permission check to the document being
-		// edited — same key the browser upload proxy forwards.
-		"x-document-id", row.DocID.String(),
+		// written — same key the browser upload proxy forwards.
+		"x-document-id", up.DocumentID.String(),
 	)
+	// Storage asks the policy service whether this caller may write the
+	// document, and an owner or admin is allowed by role (Rule 6), not by a
+	// grant: without the role, an owner saving a note they created was
+	// refused. The name lands on storage's audit rows.
+	if role := auth.GetUserRole(ctx); role != "" {
+		md.Set(middleware.UserRoleMetadataKey, role)
+	}
+	if name := auth.GetUserName(ctx); name != "" {
+		md.Set(middleware.UserNameMetadataKey, name)
+	}
 	octx, cancel := context.WithTimeout(metadata.NewOutgoingContext(ctx, md), 60*time.Second)
 	defer cancel()
 
-	initResp, err := res.storage.InitiateUpload(octx, &sedocv1.InitiateUploadRequest{
-		RegionPin:      row.RegionPin,
-		Filename:       wopiFileName(row.Title, row.MimeType),
-		MimeType:       row.MimeType,
-		SizeBytes:      int64(len(data)),
-		ChecksumSha256: sha,
+	initResp, err := st.storage.InitiateUpload(octx, &sedocv1.InitiateUploadRequest{
+		RegionPin:      up.RegionPin,
+		Filename:       up.Filename,
+		MimeType:       up.MimeType,
+		SizeBytes:      int64(len(up.Data)),
+		ChecksumSha256: up.SHA256,
 	})
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("initiate upload: %w", err)
@@ -427,17 +483,21 @@ func (res *DBWOPIResolver) uploadBlob(ctx context.Context, claims *WOPIClaims, r
 	// URL in the response is signed for the browser-facing endpoint;
 	// in-cluster we hold S3 credentials and write the same object the
 	// URL points at, then CompleteUpload verifies + owns it.
-	if res.s3 == nil {
-		return uuid.Nil, errors.New("wopi: s3 client not configured for save")
+	if st.s3 == nil {
+		return uuid.Nil, errors.New("s3 client not configured for a server-side save")
 	}
-	if err := res.s3.PutObject(ctx, initResp.GetStorageBucket(), initResp.GetStorageKey(),
-		bytes.NewReader(data), int64(len(data)), row.MimeType); err != nil {
+	contentType := up.ObjectContentType
+	if contentType == "" {
+		contentType = up.MimeType
+	}
+	if err := st.s3.PutObject(ctx, initResp.GetStorageBucket(), initResp.GetStorageKey(),
+		bytes.NewReader(up.Data), int64(len(up.Data)), contentType); err != nil {
 		return uuid.Nil, fmt.Errorf("put object: %w", err)
 	}
-	if _, err := res.storage.CompleteUpload(octx, &sedocv1.CompleteUploadRequest{
+	if _, err := st.storage.CompleteUpload(octx, &sedocv1.CompleteUploadRequest{
 		UploadId:       initResp.GetUploadId(),
-		ChecksumSha256: sha,
-		SizeBytes:      int64(len(data)),
+		ChecksumSha256: up.SHA256,
+		SizeBytes:      int64(len(up.Data)),
 	}); err != nil {
 		return uuid.Nil, fmt.Errorf("complete upload: %w", err)
 	}
@@ -445,12 +505,12 @@ func (res *DBWOPIResolver) uploadBlob(ctx context.Context, claims *WOPIClaims, r
 	// CompleteUpload's proto doesn't return the blob id; resolve it by
 	// (tenant, sha) exactly like the browser upload proxy does.
 	var blobID uuid.UUID
-	err = database.WithTenantTx(ctx, res.pool, claims.TenantID, func(tx pgx.Tx) error {
+	err = database.WithTenantTx(ctx, st.pool, up.TenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 			SELECT id FROM content_blobs
 			WHERE tenant_id = $1 AND sha256_hash = $2
 			ORDER BY created_at DESC LIMIT 1
-		`, claims.TenantID, sha).Scan(&blobID)
+		`, up.TenantID, up.SHA256).Scan(&blobID)
 	})
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("resolve blob id by sha: %w", err)

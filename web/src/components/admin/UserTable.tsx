@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useAppMutation } from '@/hooks/useAppMutation'
 import { type ColumnDef } from '@tanstack/react-table'
 import { toast } from 'sonner'
-import { MoreHorizontal, Shield, Ban, KeyRound, UserCheck } from 'lucide-react'
+import { MoreHorizontal, Shield, Ban, KeyRound, LockKeyhole, UserCheck } from 'lucide-react'
 
 import { DataTable } from '@/components/ui/DataTable'
 import { Badge } from '@/components/ui/shadcn/badge'
@@ -27,8 +27,10 @@ import {
   DialogFooter,
 } from '@/components/ui/shadcn/dialog'
 import { LabeledSelect as Select } from '@/components/ui/shadcn/select'
-import { changeUserRole, resetMFA, suspendUser, reactivateUser } from '@/api/admin'
+import { changeUserRole, issueResetLink, resetMFA, suspendUser, reactivateUser } from '@/api/admin'
 import { readErrorMessage } from '@/api/client'
+import { ResetLinkDialog } from '@/components/admin/ResetLinkDialog'
+import { useAuthStore } from '@/store/authStore'
 import type { User } from '@/types/api'
 import { formatRelativeTime } from '@/lib/formatters'
 
@@ -52,6 +54,22 @@ interface ActionState {
   kind: 'role' | 'mfa' | 'suspend' | 'reactivate'
 }
 
+// Who may be offered "Reset password" on whose row. It mirrors the server's rule (an owner resets
+// anyone but themselves; an admin only the roles below admin) so a refusal is not a click away; the
+// server stays the authority and answers 403 / 409 whatever this says.
+function canResetPasswordOf(caller: User | null, target: User): boolean {
+  if (!caller || caller.id === target.id) return false
+  if (caller.role === 'owner') return true
+  return caller.role === 'admin' && target.role !== 'owner' && target.role !== 'admin'
+}
+
+// Who may be offered "Edit role" on an admin's row: an owner only, as the server rules (an admin who
+// could demote another admin could then reset the "member" and promote the account back). Other rows
+// keep the action; the server stays the authority there too.
+function canEditRoleOf(caller: User | null, target: User): boolean {
+  return target.role !== 'admin' || caller?.role === 'owner'
+}
+
 // UserTable renders the admin user list and wires the dropdown
 // actions (Edit role, Reset MFA, Suspend) into real backend calls.
 // Previously the dropdown items had no onSelect handlers — clicking
@@ -62,6 +80,7 @@ export function UserTable({ users, isLoading }: { users: User[]; isLoading?: boo
   // Single-slot action state — only one dialog open at a time.
   const [action, setAction] = useState<ActionState | null>(null)
   const [pendingRole, setPendingRole] = useState<string>('member')
+  const caller = useAuthStore((s) => s.user)
 
   const close = () => setAction(null)
 
@@ -101,6 +120,19 @@ export function UserTable({ users, isLoading }: { users: User[]; isLoading?: boo
     },
     onError: (e: unknown) => toast.error(readErrorMessage(e) ?? 'Could not reactivate user'),
   })
+
+  // The reset link is held by this mutation alone (its result and the user it was asked for); closing
+  // the dialog resets it, and `gcTime: 0` lets the client forget the result at once, so a closed
+  // dialog leaves no token behind. Issuing changes nothing until the link is used: no confirm step.
+  const resetLinkMut = useAppMutation({
+    mutationFn: (u: User) => issueResetLink(u.id),
+    gcTime: 0,
+    // The request is silent (api/admin.ts), so this is the one message for any failure.
+    onError: (e: unknown) => toast.error(readErrorMessage(e) ?? t('identity.users.reset_link_failed')),
+  })
+  const issued = resetLinkMut.isSuccess
+    ? { email: resetLinkMut.variables.email, ...resetLinkMut.data }
+    : null
 
   const columns: ColumnDef<User, unknown>[] = [
     {
@@ -205,13 +237,15 @@ export function UserTable({ users, isLoading }: { users: User[]; isLoading?: boo
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                onSelect={() => { setPendingRole(u.role); setAction({ user: u, kind: 'role' }) }}
-                data-testid={`edit-role-${u.id}`}
-              >
-                <Shield className="h-4 w-4" />
-                {t('identity.users.edit_role')}
-              </DropdownMenuItem>
+              {canEditRoleOf(caller, u) && (
+                <DropdownMenuItem
+                  onSelect={() => { setPendingRole(u.role); setAction({ user: u, kind: 'role' }) }}
+                  data-testid={`edit-role-${u.id}`}
+                >
+                  <Shield className="h-4 w-4" />
+                  {t('identity.users.edit_role')}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
                 onSelect={() => setAction({ user: u, kind: 'mfa' })}
                 data-testid={`reset-mfa-${u.id}`}
@@ -219,6 +253,16 @@ export function UserTable({ users, isLoading }: { users: User[]; isLoading?: boo
                 <KeyRound className="h-4 w-4" />
                 Reset MFA
               </DropdownMenuItem>
+              {canResetPasswordOf(caller, u) && (
+                <DropdownMenuItem
+                  onSelect={() => resetLinkMut.mutate(u)}
+                  disabled={resetLinkMut.isPending}
+                  data-testid={`reset-password-${u.id}`}
+                >
+                  <LockKeyhole className="h-4 w-4" />
+                  {t('identity.users.reset_password')}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuSeparator />
               {u.status === 'suspended' ? (
                 <DropdownMenuItem
@@ -311,6 +355,8 @@ export function UserTable({ users, isLoading }: { users: User[]; isLoading?: boo
         loading={reactivateMut.isPending}
         onConfirm={() => action && reactivateMut.mutate(action.user.id)}
       />
+
+      <ResetLinkDialog issued={issued} onClose={resetLinkMut.reset} />
     </>
   )
 }
