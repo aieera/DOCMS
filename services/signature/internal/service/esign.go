@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/aieera/sedoc/pkg/auth"
 	"github.com/aieera/sedoc/pkg/database"
 	"github.com/aieera/sedoc/pkg/esign"
 	"github.com/aieera/sedoc/services/signature/internal/repository"
@@ -892,9 +893,17 @@ func (s *Service) ingestSignedDocument(ctx context.Context, tenantID, requestID,
 			Msg("esign ingest: cannot resolve residency region; skipping signed-PDF hand-off (no default-region write)")
 	}
 	if s.ingest != nil && regionErr == nil {
+		// The hand-off runs as the system, with the requester acting, as the
+		// seal consumer writes its sealed copy (seal_consumer.go). A poll or a
+		// vendor webhook carries no session, so without a role storage and the
+		// document service judge the requester by grants alone and refuse an
+		// owner/admin whose right on the document is their org role.
+		actor, _ := uuid.Parse(existing.CreatedBy)
+		sysTenant, _ := uuid.Parse(tenantID)
+		sysCtx := auth.WithUser(ctx, auth.UserInfo{TenantID: sysTenant, ID: actor, Role: "admin"})
 		filename := "signed.pdf"
 		change := fmt.Sprintf("Signed via %s envelope %s", provider, envelopeID)
-		vID, blobID, err := s.ingest.PutAndCreateVersion(ctx, PutSignedBlobInput{
+		vID, blobID, err := s.ingest.PutAndCreateVersion(sysCtx, PutSignedBlobInput{
 			TenantID: tenantID, UserID: existing.CreatedBy,
 			Filename: filename, MimeType: "application/pdf",
 			Bytes: got.SignedPDF, RegionPin: region,
@@ -915,7 +924,7 @@ func (s *Service) ingestSignedDocument(ctx context.Context, tenantID, requestID,
 		// for future retrieval and embed the blob_id in the audit
 		// event. Best-effort; failure here doesn't gate completion.
 		if len(got.CoCPDF) > 0 {
-			cocPut, err := s.ingest.client.PutSignedBlob(ctx, PutSignedBlobInput{
+			cocPut, err := s.ingest.client.PutSignedBlob(sysCtx, PutSignedBlobInput{
 				TenantID: tenantID, UserID: existing.CreatedBy,
 				Filename: "certificate-of-completion.pdf",
 				MimeType: "application/pdf",
