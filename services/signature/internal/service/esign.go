@@ -903,14 +903,14 @@ func (s *Service) ingestSignedDocument(ctx context.Context, tenantID, requestID,
 		sysCtx := auth.WithUser(ctx, auth.UserInfo{TenantID: sysTenant, ID: actor, Role: "admin"})
 		filename := "signed.pdf"
 		change := fmt.Sprintf("Signed via %s envelope %s", provider, envelopeID)
-		vID, blobID, err := s.ingest.PutAndCreateVersion(sysCtx, PutSignedBlobInput{
+		vID, blobID, handoffErr := s.ingest.PutAndCreateVersion(sysCtx, PutSignedBlobInput{
 			TenantID: tenantID, UserID: existing.CreatedBy,
 			Filename: filename, MimeType: "application/pdf",
 			Bytes: got.SignedPDF, RegionPin: region,
 			SourceVersionID: existing.VersionID,
 		}, existing.DocumentID, existing.CreatedBy, change)
-		if err != nil {
-			s.log.Error().Err(err).Str("request_id", requestID).Msg("esign ingest: signed PDF hand-off failed")
+		if handoffErr != nil {
+			s.log.Error().Err(handoffErr).Str("request_id", requestID).Msg("esign ingest: signed PDF hand-off failed")
 			// Don't return — proceed to mark completed + emit the
 			// audit event so the signature isn't stranded as
 			// in_progress. The version-create failure is observable
@@ -924,14 +924,14 @@ func (s *Service) ingestSignedDocument(ctx context.Context, tenantID, requestID,
 		// for future retrieval and embed the blob_id in the audit
 		// event. Best-effort; failure here doesn't gate completion.
 		if len(got.CoCPDF) > 0 {
-			cocPut, err := s.ingest.client.PutSignedBlob(sysCtx, PutSignedBlobInput{
+			cocPut, cocErr := s.ingest.client.PutSignedBlob(sysCtx, PutSignedBlobInput{
 				TenantID: tenantID, UserID: existing.CreatedBy,
 				Filename: "certificate-of-completion.pdf",
 				MimeType: "application/pdf",
 				Bytes:    got.CoCPDF, RegionPin: region,
 			})
-			if err != nil {
-				s.log.Warn().Err(err).Str("request_id", requestID).Msg("esign ingest: CoC upload failed")
+			if cocErr != nil {
+				s.log.Warn().Err(cocErr).Str("request_id", requestID).Msg("esign ingest: CoC upload failed")
 			} else {
 				cocBlobID = cocPut.ContentBlobID
 			}
